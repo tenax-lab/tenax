@@ -632,7 +632,8 @@ A, env, E = optimize_gs_ad(sublattice_rotate_gate(heisenberg_gate()),
 - A forward with no element-wise fixed point raises `CTMNotConvergedError`;
   the loop resets to the best point within `gs_stall_recovery_retries`. A
   line-search trial without a fixed point is a bad point.
-- The loop keeps an L-BFGS pair (s, y) when s·y > 1e-8 |s||y|. At D=3,
+- The loop keeps an L-BFGS pair (s, y) when s·y > 1e-8 |s||y|, the rule of
+  every L-BFGS loop (see L-BFGS + Hager-Zhang Line Search). At D=3,
   χ=36, once |s||y| fell to about 1e-9, an absolute floor s·y > 1e-10
   stopped keeping pairs: in a 16-step restart from a run's end state it kept
   the first pair and dropped the next 14, and |g| alternated between about
@@ -1245,6 +1246,21 @@ rank-deficient matrices during AD).
 Second-order optimization with approximate Wolfe conditions. Metric
 preconditioning (Rader et al., arxiv:2511.09546) uses the environment metric
 tensor as a natural gradient preconditioner.
+
+The L-BFGS loops that `optimize_gs_ad` runs itself keep a curvature pair
+(s, y) when s·y > 1e-8 |s||y|: the angle of s and y decides, not their size.
+These are the dense 1x1, 2-site and multisite loops with
+`gs_metric_precond=True` (the default), and the charged C4v loop (Path 4b).
+With `gs_metric_precond=False`, optax's `scale_by_lbfgs` keeps its own pairs.
+
+The dense loops used an absolute floor, s·y > 1e-10, before. Measured at D=2
+Heisenberg, χ=16 with `gs_grad_norm_tol=1e-7`, that floor dropped every pair
+below |g| ≈ 8e-6, all with s·y > 0 and cos(s, y) = 0.26–0.99. With the
+relative rule the smallest |g| fell 1.4× (1x1 with C4v) and 5.7× (2-site
+with C4v), at the same energy (within 6e-12). At the default
+`gs_grad_norm_tol=1e-5` the two rules took the same decision at every pair,
+at D=2 (1x1 with C4v, 1x1 with the metric H0, 2-site with C4v) and at D=3
+(both 1x1 configurations). The multisite loop was not measured.
 
 ### 6. C4v Symmetry Enforcement
 

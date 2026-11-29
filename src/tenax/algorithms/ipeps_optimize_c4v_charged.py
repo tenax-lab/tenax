@@ -49,6 +49,7 @@ from tenax.algorithms._ipeps_optimize_shared import (
     _should_accept_best,
 )
 from tenax.algorithms._line_search import LineSearchAborted, hager_zhang_line_search
+from tenax.algorithms._metric_precond import keep_lbfgs_pair as _keep_lbfgs_pair
 from tenax.algorithms._metric_precond import lbfgs_two_loop
 from tenax.core.tensor import SymmetricTensor, Tensor
 
@@ -69,7 +70,6 @@ __all__ = [
 _logger = logging.getLogger(__name__)
 _BACKEND = "1site-c4v-charged"
 _LBFGS_MEMORY = 10  # curvature pairs kept, as in the 1x1 loop
-_PAIR_RTOL = 1e-8  # a pair enters when s.y > _PAIR_RTOL |s| |y| (_keep_lbfgs_pair)
 
 # What this path does with each CTMConfig field, so that no setting is ignored
 # without a name in the docs.  Data only: no code reads these sets.  A test in
@@ -295,17 +295,6 @@ def _trial_energy(A, warm, layout, ctm, gate, d) -> float:
     return E if math.isfinite(E) else float("inf")
 
 
-def _keep_lbfgs_pair(s, y) -> bool:
-    """Whether the curvature pair (s, y) enters the L-BFGS history.
-
-    Yes when s.y > ``_PAIR_RTOL`` |s| |y|: the angle of s and y decides,
-    not their size.  A negative, a zero or a nearly orthogonal pair is
-    dropped.
-    """
-    sy = float(jnp.vdot(s, y))
-    return sy > _PAIR_RTOL * float(jnp.linalg.norm(s)) * float(jnp.linalg.norm(y))
-
-
 def _free_layout(A, C, T, chi) -> BondLayout | None:
     """The layout that a free ranking keeps at e* = (C, T); None if it refuses."""
     Qf = _c4v_staggered_enlarged_corner(C, T, _build_double_layer_tensor(A))
@@ -500,10 +489,10 @@ def optimize_gs_ad_c4v_charged(hamiltonian_gate, A_init, config):
             break
 
         # The L-BFGS direction, identity H0.  The pair rule is relative
-        # (_keep_lbfgs_pair).  The absolute floor s.y > 1e-10 of the dense
-        # 1x1 loop drops every pair once |s| |y| ~ 1e-9.  At D=3, chi=36, in
-        # a 16-step restart from a run's end state, it kept the step-2 pair
-        # (s.y = 1.08e-10) and dropped steps 3-16 (s.y = 6.5e-11,
+        # (_keep_lbfgs_pair, the rule of every L-BFGS loop).  An absolute
+        # floor s.y > 1e-10 drops every pair once |s| |y| ~ 1e-9.  At D=3,
+        # chi=36, in a 16-step restart from a run's end state, it kept the
+        # step-2 pair (s.y = 1.08e-10) and dropped steps 3-16 (s.y = 6.5e-11,
         # cos(s, y) = 0.07-0.08).  The loop then sat in a 2-cycle on that one
         # stale pair: |g| alternated 8.6e-6 / 2.2e-5, and E fell 3.3e-10 per
         # step.
