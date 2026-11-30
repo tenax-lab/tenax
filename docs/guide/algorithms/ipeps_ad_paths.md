@@ -73,7 +73,8 @@ scales well to chi=64 (2.5x slower than chi=8), and never NaNs.
 | eigh + sigma (explicit AD) | -0.6601 | 1234s | Slower than phase |
 | svd + sigma (two-proj) | -0.6623 | 1124s | Slower than phase |
 | eigh + sigma (GMRES implicit) | -0.6601 | — | **Config no longer accepted** — see below |
-| Converged D=2 χ=16 (recommended config, 2026-10-30) | -0.660231 | — | — |
+| Converged D=2 χ=16, C4v (recommended config, 2026-10-30) | -0.660231 | — | — |
+| Converged D=2 χ=16, unconstrained 1x1 (#1072, 2026-11-30) | -0.6625143 | — | breaks C4v |
 | Exact (QMC, chi→∞) | -0.6694 | — | — |
 
 Historical: phase gauge measured **6-9x faster** than sigma gauge for
@@ -87,6 +88,39 @@ configuration **no longer runs**: `validate_ctm_for_implicit_ad` accepts
 outright. The number is kept because it was measured; do not copy the config.
 Sigma gauge is applied only by the legacy ``ad_utils`` explicit-AD paths
 and by ``ctm_energy_implicit`` called directly; under ``optimize_gs_ad`` it is refused on implicit AD and ignored by the explicit-AD energy (#1074).
+
+### C4v versus the unconstrained 1x1 ansatz at D=2 (#1072)
+
+`gs_c4v=True`, as in the recommended configuration, optimizes inside the fully
+symmetric (A1) subspace of C4v. At D=2 its optimum lies 2.3e-3 above the
+optimum of the unconstrained 1x1 ansatz:
+
+| Ansatz (sublattice-rotated gate, D=2, chi=16) | E/site | Measured |
+|---|---|---|
+| `gs_c4v=True` | −0.660231 | recommended configuration, 2026-10-30 |
+| `gs_c4v=False`, random complex start | −0.6625143 | 2026-11-30; chi=16 to 64 agree to 4e-10; variPEPS gives −0.66251430 |
+
+- **The unconstrained optimum breaks C4v.** It keeps one mirror and breaks the
+  90° and 180° rotations. In the sublattice-rotated frame, one bond direction
+  carries a vector chirality |⟨S_i × S_j⟩| = 3.9e-5 parallel to the
+  magnetization, and E_h − E_v = ±7.8e-5. The square-lattice Néel state keeps
+  the site-centred C4v, so this breaking is an effect of the small D.
+- **The C4v path does not cause the gap.** The same code path, with the A1
+  subspace replaced by the full tensor space, reaches −0.6625143. The C4v
+  tensor also gives −0.660231 on the general (non-C4v) CTM.
+- **The C4v optimum is a saddle of the unconstrained energy.** A
+  `gs_c4v=False` run that starts on it stops at once (the gradient is zero
+  there); a random kick of relative size 1e-3 takes it to −0.6625143. From the
+  simple-update start of the recommended configuration (200 steps of
+  `dt=0.05`), a `gs_c4v=False` run at chi=16 also ended at −0.660231 (11
+  steps, 2026-11-27).
+- Quote each energy with its ansatz. For the lowest D=2 energy, use
+  `gs_c4v=False` with `su_init=False`: 3 of 4 random starts reached
+  −0.6625143, and the fourth raised `CTMNotConvergedError` at the final
+  energy. D ≥ 3 was not measured.
+
+Measured with the protocol of `benchmarks/varipeps_compare`
+(`projector_method="svd"`, implicit AD, L-BFGS), CPU, complex128.
 
 ## Working AD Paths
 
@@ -115,8 +149,9 @@ Backward: dE/dA via backprop through all N sweeps
 
 **Strengths** (historical, measured before #1074's routing, under which
 this path applies no forward gauge): best reported energy at chi=16
-(-0.6628 with qr+phase — below the converged D=2 χ=16 optimum −0.660231, so
-not a converged variational value), scales cleanly to chi=64+, never NaNs,
+(-0.6628 with qr+phase — below both converged D=2 χ=16 optima, −0.660231 for
+C4v and −0.6625143 for the unconstrained 1x1 ansatz (#1072), so not a converged
+variational value), scales cleanly to chi=64+, never NaNs,
 and was 6–9× faster than sigma gauge.
 
 **Configuration**:
@@ -1039,8 +1074,9 @@ gate_1x1 = sublattice_rotate_gate(gate)
 # "phase" but has no effect -- ctm_energy_explicit applies no forward gauge,
 # so the sweeps are ungauged (#1074).  (On implicit AD "auto" runs
 # "bond_phase", #841.)  Reaches E=-0.6628 at D=2, chi=16, below the
-# converged D=2, chi=16 optimum of -0.660231 (the recommended configuration
-# above, 2026-10-30), so not a converged variational energy.
+# converged D=2, chi=16 C4v optimum of -0.660231 (the recommended
+# configuration above, 2026-10-30) and the unconstrained 1x1 optimum of
+# -0.6625143 (#1072), so not a converged variational energy.
 config = iPEPSConfig(
     max_bond_dim=2,
     ctm=CTMConfig(
@@ -1123,7 +1159,8 @@ A_opt, env, E_gs = optimize_gs_ad(gate_1x1, None, config_reference)
 ```
 
 The explicit-AD configuration reaches E=-0.6628 at D=2, chi=16, below the
-converged D=2, chi=16 optimum of -0.660231. The chi-ramping schedule runs internally as a single
+converged D=2, chi=16 C4v optimum of -0.660231 and the unconstrained 1x1
+optimum of -0.6625143 (#1072). The chi-ramping schedule runs internally as a single
 `optimize_gs_ad` call with envs padded to `max(chi)` from step 1, so the
 JIT-compiled CTM / energy / backward kernels never see a shape change
 (issue #453). For excitations, run `compute_spectrum` on a converged ground

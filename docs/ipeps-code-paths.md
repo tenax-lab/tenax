@@ -498,17 +498,19 @@ problem.  PR #301 (adaptive Lorentzian broadening in the
 
 | D | chi | Path                                        | E (best)   | Literature / exact |
 |---|-----|---------------------------------------------|------------|--------------------|
-| 2 | 16  | qr + phase + explicit AD (1-site C4v)       | -0.6628    | -0.660231 (converged D=2 χ=16, 2026-10-30) |
+| 2 | 16  | qr + phase + explicit AD (1-site C4v)       | -0.6628    | -0.660231 (converged D=2 χ=16 C4v optimum, 2026-10-30) |
 | 2 | 8   | qr + phase + explicit AD (1-site C4v)       | -0.6610    | —                  |
 | 2 | 8   | svd + phase + implicit AD (2-site C4v)      | -0.6602    | —                  |
 | 3 | 16  | svd + phase + implicit AD (2-site C4v)      | -0.6521    | (50 steps, monotonic, 7.9 s/step) |
 | 2 | 16  | svd + phase + implicit AD (2-site, complex128, non-C4v) | -0.6406 | variational; ≈1 min/step on GPU |
+| 2 | 16  | svd + bond_phase + implicit AD (1x1, no C4v) | -0.6625143 | -0.66251430 (variPEPS 1x1); breaks C4v (#1072) |
 | — | —   | QMC exact                                   | -0.66944   | Sandvik, PRB 56, 11678 (1997) |
 
-Historical numbers.  The converged D=2, χ=16 optimum is −0.660231 (the
+Historical numbers.  The converged D=2, χ=16 C4v optimum is −0.660231 (the
 recommended implicit-AD configuration, every route measured 2026-10-30), not
-the "−0.6548" or "−0.66251" formerly quoted.  The explicit-AD rows predate #1074 (the explicit energy
-now applies no forward gauge), and −0.6628 lies *below* that optimum, so it
+the "−0.6548" formerly quoted.  The unconstrained 1x1 optimum is −0.6625143
+(#1072, 2026-11-30); it breaks C4v, so no C4v path reaches it.  The explicit-AD rows predate #1074 (the explicit energy
+now applies no forward gauge), and −0.6628 lies *below* both optima, so it
 is not a converged variational energy.
 
 The 2-site non-C4v entry requires ``complex128`` site tensors —
