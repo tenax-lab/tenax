@@ -215,7 +215,7 @@ with the plain Heisenberg gate the 1x1 optimizer starts from a ferromagnet
 The simple-update start needs enough imaginary time. With the `iPEPSConfig`
 defaults (100 steps of `dt=0.01`) this block raises `CTMNotConvergedError` at
 step 1, because the first CTM at chi=16 does not converge; with 200 steps of
-`dt=0.05` it reaches E = −0.660231 (measured 2026-11-18). The "Recommended
+`dt=0.05` it reaches E = −0.660231, the C4v optimum (measured 2026-11-18). The "Recommended
 Configuration" of `docs/guide/algorithms/ipeps_ad_paths.md` uses the same
 start, with QR projectors and a chi schedule of 8 then 16.
 
@@ -245,7 +245,7 @@ config = iPEPSConfig(
 
 # Can start from scratch or from simple-update result
 A_opt, env, E_gs = optimize_gs_ad(H_rot, None, config)  # 1x1: (A, env, E)
-print(f"Ground-state energy: {E_gs:.6f}")  # D=2, chi=16 optimum ≈ -0.6602
+print(f"Ground-state energy: {E_gs:.6f}")  # D=2, chi=16 C4v optimum ≈ -0.6602
 ```
 
 ### Explicit AD configuration (alternative; no forward gauge is applied, #1074)
@@ -335,6 +335,11 @@ prefer `ctmrg_heuristic_increase_chi`.
   initialization often converges to excited states. Give it enough
   imaginary time: the defaults (100 steps of `dt=0.01`) are too short for
   the recommended configuration above, which starts at chi=16.
+- **`gs_c4v=True` gives the C4v optimum, not the unconstrained one** (#1072).
+  At D=2, χ=16 it gives −0.660231; the 1x1 ansatz without C4v reaches
+  −0.6625143 from a random start by breaking C4v down to one mirror. The C4v
+  optimum is a saddle of the unconstrained energy: a `gs_c4v=False` run from
+  the SU start also ended there. Say which ansatz an energy belongs to.
 - **Use L-BFGS with Hager-Zhang line search** (`gs_optimizer="lbfgs"`,
   `gs_line_search_method="hager_zhang"`) for best convergence. CG also
   works but requires more steps.
@@ -694,7 +699,7 @@ print(f"Final energy: {E:.8f}")
 
 | Model | iPEPS D=2 | iPEPS D→∞ (extrap.) | QMC/exact |
 |-------|-----------|-------------------|-----------|
-| 2D Heisenberg | ≈ −0.6602 (AD, χ=16; −0.660231 measured); −0.6593 (SU, measured with `ctm_tensor_2site`) | ≈ −0.6694 | −0.6694 |
+| 2D Heisenberg | −0.660231 (AD, C4v, χ=16); −0.6625143 (AD, 1x1 without C4v, breaks C4v, #1072); −0.6593 (SU, measured with `ctm_tensor_2site`) | ≈ −0.6694 | −0.6694 |
 | J1-J2 at J2/J1=0.5 | model-dependent | — | Debated |
 
 ---
