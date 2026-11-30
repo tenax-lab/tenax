@@ -3134,7 +3134,7 @@ def _optimize_gs_ad_tensor(
             prev_grad = grads
             direction = cg_direction
         elif is_metric_lbfgs:
-            from tenax.algorithms._metric_precond import lbfgs_two_loop
+            from tenax.algorithms._metric_precond import keep_lbfgs_pair, lbfgs_two_loop
 
             if use_c4v:
                 # Plain L-BFGS in coefficient space (already reduced)
@@ -3153,7 +3153,7 @@ def _optimize_gs_ad_tensor(
                 s = p_flat - prev_A_flat
                 y = g_flat - prev_grad_flat
                 sy = float(jnp.real(jnp.vdot(s, y)))
-                if sy > 1e-10:
+                if keep_lbfgs_pair(s, y):
                     rho = 1.0 / sy
                     lbfgs_history.append((s, y, rho))
                     if len(lbfgs_history) > 10:
@@ -5303,7 +5303,10 @@ def _optimize_gs_ad_tensor_2site(
                 prev_grad = grads
                 direction = cg_direction
             elif is_metric_lbfgs:
-                from tenax.algorithms._metric_precond import lbfgs_two_loop
+                from tenax.algorithms._metric_precond import (
+                    keep_lbfgs_pair,
+                    lbfgs_two_loop,
+                )
 
                 if use_c4v:
                     p_flat = params
@@ -5332,7 +5335,7 @@ def _optimize_gs_ad_tensor_2site(
                     s = p_flat - prev_params_flat
                     y = g_flat - prev_grad_flat
                     sy = float(jnp.real(jnp.vdot(s, y)))
-                    if sy > 1e-10:
+                    if keep_lbfgs_pair(s, y):
                         rho = 1.0 / sy
                         lbfgs_history.append((s, y, rho))
                         if len(lbfgs_history) > 10:
@@ -6570,6 +6573,7 @@ def _optimize_gs_ad_multisite(
             direction = cg_direction
         elif is_metric_lbfgs:
             from tenax.algorithms._metric_precond import (
+                keep_lbfgs_pair,
                 lbfgs_two_loop,
                 precondition_gradient_multisite,
             )
@@ -6582,7 +6586,7 @@ def _optimize_gs_ad_multisite(
                 s = p_flat - prev_params_flat
                 y = g_flat - prev_grad_flat
                 sy = float(jnp.real(jnp.vdot(s, y)))
-                if sy > 1e-10:
+                if keep_lbfgs_pair(s, y):
                     rho = 1.0 / sy
                     lbfgs_history.append((s, y, rho))
                     if len(lbfgs_history) > 10:

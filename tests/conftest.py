@@ -934,6 +934,11 @@ _FILE_MARKERS = {
     # ``core``: diagnostics on the HZ probe path.  Mechanism tests only
     # (scripted line search, D=2 chi=4), one optimizer step each.
     "test_ipeps_probe_log.py": "core",
+    # Every L-BFGS loop keeps a curvature pair when s.y > 1e-8 |s| |y|.
+    # ``core``: the rule shapes every default (gs_optimizer="lbfgs") direction.
+    # Mechanism tests only (a scripted rule, a spied two-loop), D=2 chi=4,
+    # three steps per loop.
+    "test_lbfgs_pair_rule.py": "core",
 }
 
 
