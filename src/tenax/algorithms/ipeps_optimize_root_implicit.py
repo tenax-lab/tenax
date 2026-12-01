@@ -635,7 +635,7 @@ def optimize_gs_ad_root_implicit(
     jit_compile_time = 0.0
     first_step = True
 
-    def _with_history(A_t, env, E, *, converged):
+    def _with_history(A_t, env, E, *, converged, stop_reason):
         if not config.return_history:
             return A_t, env, E
         return (
@@ -648,12 +648,13 @@ def optimize_gs_ad_root_implicit(
                 "jit_compile_time": jit_compile_time,
                 "num_steps": len(history_energies),
                 "converged": converged,
+                "stop_reason": stop_reason,
             },
         )
 
     if config.gs_num_steps == 0:
         A_t, env, E = _final_env(params)
-        return _with_history(A_t, env, E, converged=False)
+        return _with_history(A_t, env, E, converged=False, stop_reason="max_steps")
 
     optimizer = _build_optimizer(config)
     use_cg = optimizer is None
@@ -666,6 +667,7 @@ def optimize_gs_ad_root_implicit(
     steps_run = 0
 
     converged_flag = False
+    stop_reason = "max_steps"  # each exit sets its own (#1220)
     # A simple-update start is never accepted on its first evaluation (#1075);
     # this engine builds its own SU state, so the provenance is decided here.
     # No stall recovery on this path: skip-and-continue.
@@ -796,6 +798,7 @@ def optimize_gs_ad_root_implicit(
             # optimization" once any step was contaminated, so reporting
             # converged=True here would contradict it.
             converged_flag = nonfinite_grad_steps == 0
+            stop_reason = "converged"  # even when converged_flag is False (#792)
             break
 
         if use_cg:
@@ -833,4 +836,6 @@ def optimize_gs_ad_root_implicit(
         )
 
     A_opt, env, E = _final_env(best_params)
-    return _with_history(A_opt, env, E, converged=converged_flag)
+    return _with_history(
+        A_opt, env, E, converged=converged_flag, stop_reason=stop_reason
+    )

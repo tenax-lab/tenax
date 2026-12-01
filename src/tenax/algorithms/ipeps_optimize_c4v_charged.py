@@ -374,7 +374,8 @@ def optimize_gs_ad_c4v_charged(hamiltonian_gate, A_init, config):
     )
     hist: dict = {key: [] for key in per_step}
     mismatch_steps: list[int] = []
-    state = {"converged": False}
+    # Why the loop ended (#1220): each exit sets its own.
+    state = {"converged": False, "stop_reason": "max_steps"}
 
     def finish(x_, warm_, E_):
         A_ = site(x_)
@@ -475,6 +476,7 @@ def optimize_gs_ad_c4v_charged(hamiltonian_gate, A_init, config):
             prev_E = float("inf")  # a masked gradient must not pass the exit test
         elif _converged_outer(config, delta, grad_norm):
             state["converged"] = True
+            state["stop_reason"] = "converged"
             if config.gs_verbose:
                 _log_ad_converged(
                     _BACKEND,
@@ -572,6 +574,7 @@ def optimize_gs_ad_c4v_charged(hamiltonian_gate, A_init, config):
                         flush=True,
                     )
                 hist["step_times"].append(time.perf_counter() - t0)
+                state["stop_reason"] = "stall_budget"
                 break
             x, warm = best_x, best_warm
             lbfgs_history.clear()

@@ -513,6 +513,7 @@ def test_zero_steps_returns_the_converged_start():
     env_cold = _c4v_staggered_to_full_env(C, T)
     assert abs(E - float(compute_energy_ctm_tensor(A, env_cold, GATE, d=2))) < 1e-9
     assert hist["num_steps"] == 0 and hist["energies"] == []
+    assert hist["stop_reason"] == "max_steps"
     assert hist["ctm_converged"] == []
     assert hist["layout"] == BondLayout.from_dims({-1: 2, 0: 2, 1: 2}).dims
     assert set(hist) == {
@@ -521,6 +522,7 @@ def test_zero_steps_returns_the_converged_start():
         "step_times",
         "num_steps",
         "converged",
+        "stop_reason",
         "ctm_converged",
         "forward_sweeps",
         "adjoint_matvecs",
@@ -720,6 +722,7 @@ def test_layout_mismatch_is_recorded(monkeypatch):
         "step_times",
         "num_steps",
         "converged",
+        "stop_reason",
         "ctm_converged",
         "forward_sweeps",
         "adjoint_matvecs",
@@ -904,6 +907,27 @@ def test_layout_record_in_the_required_gate(monkeypatch):
     assert calls[0] >= 2, "vacuous: the check of step 2 did not run"
     assert hist["layout_mismatch_steps"] == [2]
     assert hist["layout"] == BondLayout.from_dims({-1: 2, 0: 2, 1: 2}).dims
+
+
+@pytest.mark.parametrize("exit_", ["converged", "max_steps", "stall_budget"])
+def test_the_stop_reason_names_the_exit(monkeypatch, exit_):
+    """``history["stop_reason"]`` names the exit that ended the loop (#1220).
+    With the mocked engine the run passes a mocked convergence test, uses its
+    three steps, or finds no finite trial with no retry left."""
+    _mock_engine(monkeypatch, charged_d2(T_EXACT)._data)
+    kw = {"gs_grad_norm_tol": 1e-30}
+    if exit_ == "converged":
+        monkeypatch.setattr(opt, "_converged_outer", lambda *args: True)
+    elif exit_ == "stall_budget":
+        monkeypatch.setattr(opt, "_trial_energy", lambda *args: float("inf"))
+        kw["gs_stall_recovery_retries"] = 0
+    _A, _env, _E, hist = opt.optimize_gs_ad_c4v_charged(
+        GATE, _site("d2_off"), _config(return_history=True, **kw)
+    )
+    steps = {"converged": 1, "max_steps": 3, "stall_budget": 1}[exit_]
+    assert hist["num_steps"] == steps, f"vacuous: {hist['num_steps']} steps"
+    assert hist["stop_reason"] == exit_
+    assert hist["converged"] is (exit_ == "converged")
 
 
 # ------------------------------------------------------------------ #
