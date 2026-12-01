@@ -835,11 +835,11 @@ class iPEPSConfig:
                                and can stop on a plateau below the fixed
                                point.  A rejection rolls back to
                                ``best_params`` and clears the optimizer
-                               history, and the next line search is the
-                               retry.  The run ends with ``best_params``
-                               when the energy rises on the retry too (a
-                               further rollback restores the same start, so
-                               the next retry repeats it, #1220), or after
+                               history, and the next step is the retry.
+                               The run ends with ``best_params`` when the
+                               energy rises on the retry too (a further
+                               rollback restores the same start, so the
+                               next retry repeats it, #1220), or after
                                ``gs_stall_recovery_retries + 1``
                                consecutive rejections.  Default ``True``;
                                ``False`` restores the old behaviour.

@@ -242,11 +242,13 @@ resets the environment, and clears the L-BFGS / CG / optax state.
   the two energies are not comparable then. With
   `ctmrg_heuristic_increase_chi=True`, the chi of the CTM environment is
   compared (the CTM grows it without changing `CTMConfig.chi`).
-- The line search after a rollback is the retry. It starts from
+- The step after a rollback is the retry. Its line search starts from
   `best_params` with a cold environment and no history, so it can take a
   different step. If the energy rises on the retry too, the run stops and
   returns `best_params`: a further rollback restores the same start, so
-  the next retry repeats the step (#1220). In the D=3 C4v run of #1219
+  the next retry repeats the step (#1220). If the retry makes no line
+  search (for example, it converges and the chi schedule moves to the
+  next stage), the next accept is a new attempt again. In the D=3 C4v run of #1219
   at chi=32 (CPU), rejects 3 to 6 repeated reject 2 (the same φ0, α and
   rise, +5.657e-11): 8 steps, about 6 min, that this rule now skips.
 - `gs_stall_recovery_retries` limits the number of consecutive rejects:

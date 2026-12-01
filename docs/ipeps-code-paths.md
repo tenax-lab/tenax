@@ -443,7 +443,7 @@ step is a forward-only CTM, and it can stop on a plateau below the fixed
 point.  If the converged energy of the step (the forward of the next
 gradient) is above that line search's φ0, the optimizer rolls back to
 ``best_params`` and clears its history.  The run ends with ``best_params``
-when the energy rises again on the retry (the line search right after the
+when the energy rises again on the retry (the step right after the
 rollback; a further retry repeats it, #1220), or after
 ``gs_stall_recovery_retries + 1`` consecutive rejections.
 

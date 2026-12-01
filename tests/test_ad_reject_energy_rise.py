@@ -231,6 +231,46 @@ def test_a_held_decrease_resets_the_reject_count(monkeypatch, unit_cell, retries
 
 
 @pytest.mark.core
+@pytest.mark.parametrize("unit_cell", UNIT_CELLS)
+def test_a_stage_advance_ends_the_retry_status(monkeypatch, unit_cell):
+    """The retry step converges and the χ schedule moves on: no retry left.
+
+    The retry status belongs to the step right after a reject's rollback.
+    Here that step converges, so the in-loop χ schedule (#455) advances
+    before its line search runs, and the next stage's first accept is a new
+    attempt.  Its reject must roll back and retry (3 line searches, 3
+    rejects), not end the run and the rest of the schedule (2 and 2).
+    """
+    calls, rejects, bumps = {"n": 0}, {"n": 0}, []
+    _patch_uphill_accept(monkeypatch, "hager_zhang", calls)
+    log_reject = _opt._log_energy_rise_reject
+    advance = _opt._advance_chi_stage_if_due
+
+    def _count_reject(*args, **kwargs):
+        rejects["n"] += 1
+        return log_reject(*args, **kwargs)
+
+    def _converged(_config, delta_energy, _grad_norm):
+        # Only at the re-measure after the first rollback (dE is inf there).
+        return rejects["n"] == 1 and math.isinf(delta_energy)
+
+    def _spy_advance(*args, **kwargs):
+        out = advance(*args, **kwargs)
+        bumps.append(out[3])  # bump_fired
+        return out
+
+    monkeypatch.setattr(_opt, "_log_energy_rise_reject", _count_reject)
+    monkeypatch.setattr(_opt, "_converged_outer", _converged)
+    monkeypatch.setattr(_opt, "_advance_chi_stage_if_due", _spy_advance)
+    _run(_config(unit_cell, "hager_zhang", gs_chi_schedule_steps=[(4, 50), (6, 50)]))
+
+    # Regime: one χ bump, at the converged retry step.
+    assert bumps.count(True) == 1, (unit_cell, bumps)
+    assert calls["n"] == 3, (unit_cell, calls["n"], rejects["n"])
+    assert rejects["n"] == 3, (unit_cell, calls["n"], rejects["n"])
+
+
+@pytest.mark.core
 @pytest.mark.parametrize(
     ("retries", "steps_a", "calls_a", "calls_b"),
     [
