@@ -1033,6 +1033,26 @@ def _log_energy_rise_reject(
         print(msg, flush=True)
 
 
+def _energy_rise_stop(n: int, retries: int, *, on_retry: bool) -> str | None:
+    """Why a ``gs_reject_energy_rise`` reject ends the run, or ``None``.
+
+    ``n`` counts the consecutive rejects, this one included; past ``retries``
+    (``gs_stall_recovery_retries``) the budget is spent.  A reject of an
+    accept made by the retry, the step right after the previous reject's
+    rollback, also ends the run (#1220): a rollback restores the start of
+    that retry (``best_params``, a cold env, no curvature history), so the
+    next retry repeats it, on a deterministic backend to the last digit.
+    """
+    if n > retries:
+        return f"energy-rise budget exhausted after {n} rejections"
+    if on_retry:
+        return (
+            "energy rose again on the retry from best_params; "
+            "a further retry repeats it"
+        )
+    return None
+
+
 def _random_noise(key, shape, dtype):
     """Generate noise matching the dtype of the parameter (real or complex)."""
     if jnp.issubdtype(dtype, jnp.complexfloating):
@@ -2273,6 +2293,10 @@ def _optimize_gs_ad_tensor(
     # current point, checked against the next converged energy.
     _rise_pending = None
     _rise_rejects = 0  # consecutive rejections
+    # #1220: a reject's rollback makes the next step the retry, and
+    # ``_rise_pending_retry`` marks a pending accept that the retry made.
+    _rise_retry = False
+    _rise_pending_retry = False
     prev_grad = None
     cg_direction = None
     prev_precond_grad = None  # for preconditioned CG beta
@@ -2525,6 +2549,9 @@ def _optimize_gs_ad_tensor(
         # consecutive-reject count.  Old checkpoints have neither: no check.
         _rise_pending = bundle.get("rise_pending")
         _rise_rejects = int(bundle.get("rise_rejects", 0))
+        # The retry status (#1220); an older checkpoint has none: no retry.
+        _rise_retry = bool(bundle.get("rise_retry", False))
+        _rise_pending_retry = bool(bundle.get("rise_pending_retry", False))
 
         if _opt_compat:
             if optimizer is not None and bundle.get("opt_state") is not None:
@@ -2613,6 +2640,8 @@ def _optimize_gs_ad_tensor(
             "stall_count": stall_count,
             "rise_pending": _rise_pending,
             "rise_rejects": _rise_rejects,
+            "rise_retry": _rise_retry,
+            "rise_pending_retry": _rise_pending_retry,
             "current_stage_idx": current_stage_idx,
             "stage_start_step": stage_start_step,
             "ctm_cfg_chi": ctm_cfg.chi,
@@ -2827,6 +2856,10 @@ def _optimize_gs_ad_tensor(
         # plateau below the fixed point).  Roll back before the bad point can
         # update the env cache, best-state tracking or the curvature history.
         _pending, _rise_pending = _rise_pending, None
+        # #1220: the step after a reject's rollback is the retry.  The status
+        # ends here, so a step that skips its line search (convergence, a chi
+        # stage advance) does not hand it on.
+        _retry_step, _rise_retry = _rise_retry, False
         if config.gs_reject_energy_rise and _accepted_step_rose(
             energy_float,
             _pending,
@@ -2845,16 +2878,20 @@ def _optimize_gs_ad_tensor(
                 config.gs_verbose,
             )
             params = best_params
-            if _rise_rejects > config.gs_stall_recovery_retries:
+            _stop = _energy_rise_stop(
+                _rise_rejects,
+                config.gs_stall_recovery_retries,
+                on_retry=_rise_pending_retry,
+            )
+            if _stop is not None:
                 if config.gs_verbose:
                     print(
-                        f"[iPEPS-AD] energy-rise budget exhausted after "
-                        f"{_rise_rejects} rejections, "
-                        f"returning best E={best_energy:.10f}",
+                        f"[iPEPS-AD] {_stop}, returning best E={best_energy:.10f}",
                         flush=True,
                     )
                 break
             _rolled_back = True  # next step re-measures best_params
+            _rise_retry = True  # and the next step is the retry (#1220)
             _drop_env_cache_for_reset(_env_cache)
             if is_metric_lbfgs:
                 lbfgs_history.clear()
@@ -3308,6 +3345,7 @@ def _optimize_gs_ad_tensor(
                     stall_count += 1
 
             _restore_env_cache_after_line_search(_env_cache, _ls_env_snap)
+            _rise_pending_retry = _retry_step  # #1220
 
             # Noise recovery on persistent stall (legacy; see issue #298).
             if (
@@ -4288,6 +4326,10 @@ def _optimize_gs_ad_tensor_2site(
     # current point, checked against the next converged energy.
     _rise_pending = None
     _rise_rejects = 0  # consecutive rejections
+    # #1220: a reject's rollback makes the next step the retry, and
+    # ``_rise_pending_retry`` marks a pending accept that the retry made.
+    _rise_retry = False
+    _rise_pending_retry = False
     prev_grad = None
     cg_direction = None
     prev_precond_grad = None
@@ -4562,6 +4604,9 @@ def _optimize_gs_ad_tensor_2site(
         # consecutive-reject count.  Old checkpoints have neither: no check.
         _rise_pending = bundle.get("rise_pending")
         _rise_rejects = int(bundle.get("rise_rejects", 0))
+        # The retry status (#1220); an older checkpoint has none: no retry.
+        _rise_retry = bool(bundle.get("rise_retry", False))
+        _rise_pending_retry = bool(bundle.get("rise_pending_retry", False))
 
         if _opt_compat:
             if optimizer is not None and bundle.get("opt_state") is not None:
@@ -4661,6 +4706,8 @@ def _optimize_gs_ad_tensor_2site(
             "stall_count": stall_count,
             "rise_pending": _rise_pending,
             "rise_rejects": _rise_rejects,
+            "rise_retry": _rise_retry,
+            "rise_pending_retry": _rise_pending_retry,
             "current_stage_idx": current_stage_idx,
             "stage_start_step": stage_start_step,
             "ctm_cfg_chi": ctm_cfg_2s.chi,
@@ -4971,6 +5018,10 @@ def _optimize_gs_ad_tensor_2site(
             # plateau below the fixed point).  Roll back before the bad point can
             # update the env cache, best-state tracking or the curvature history.
             _pending, _rise_pending = _rise_pending, None
+            # #1220: the step after a reject's rollback is the retry.  The status
+            # ends here, so a step that skips its line search (convergence, a chi
+            # stage advance) does not hand it on.
+            _retry_step, _rise_retry = _rise_retry, False
             if config.gs_reject_energy_rise and _accepted_step_rose(
                 energy_float,
                 _pending,
@@ -4989,16 +5040,20 @@ def _optimize_gs_ad_tensor_2site(
                     config.gs_verbose,
                 )
                 params = best_params
-                if _rise_rejects > config.gs_stall_recovery_retries:
+                _stop = _energy_rise_stop(
+                    _rise_rejects,
+                    config.gs_stall_recovery_retries,
+                    on_retry=_rise_pending_retry,
+                )
+                if _stop is not None:
                     if config.gs_verbose:
                         print(
-                            f"[iPEPS-AD] energy-rise budget exhausted after "
-                            f"{_rise_rejects} rejections, "
-                            f"returning best E={best_energy:.10f}",
+                            f"[iPEPS-AD] {_stop}, returning best E={best_energy:.10f}",
                             flush=True,
                         )
                     break
                 _rolled_back = True  # next step re-measures best_params
+                _rise_retry = True  # and the next step is the retry (#1220)
                 _reset_env_cache_2s()  # #518 / R17
                 if is_metric_lbfgs:
                     lbfgs_history.clear()
@@ -5534,6 +5589,7 @@ def _optimize_gs_ad_tensor_2site(
                         stall_count += 1
 
                 _restore_env_cache_after_line_search(_env_cache_2s, _ls_env_snap)
+                _rise_pending_retry = _retry_step  # #1220
 
                 # Noise recovery on persistent stall (legacy; see issue #298).
                 # Only used by the non-C4v path; C4v defaults to "reset".
@@ -6142,6 +6198,10 @@ def _optimize_gs_ad_multisite(
     # current point, checked against the next converged energy.
     _rise_pending = None
     _rise_rejects = 0  # consecutive rejections
+    # #1220: a reject's rollback makes the next step the retry, and
+    # ``_rise_pending_retry`` marks a pending accept that the retry made.
+    _rise_retry = False
+    _rise_pending_retry = False
     prev_grad = None
     cg_direction = None
     prev_precond_grad = None
@@ -6340,6 +6400,10 @@ def _optimize_gs_ad_multisite(
         # plateau below the fixed point).  Roll back before the bad point can
         # update the env cache, best-state tracking or the curvature history.
         _pending, _rise_pending = _rise_pending, None
+        # #1220: the step after a reject's rollback is the retry.  The status
+        # ends here, so a step that skips its line search (convergence, a chi
+        # stage advance) does not hand it on.
+        _retry_step, _rise_retry = _rise_retry, False
         if config.gs_reject_energy_rise and _accepted_step_rose(
             energy_float,
             _pending,
@@ -6358,16 +6422,20 @@ def _optimize_gs_ad_multisite(
                 config.gs_verbose,
             )
             params = best_params
-            if _rise_rejects > config.gs_stall_recovery_retries:
+            _stop = _energy_rise_stop(
+                _rise_rejects,
+                config.gs_stall_recovery_retries,
+                on_retry=_rise_pending_retry,
+            )
+            if _stop is not None:
                 if config.gs_verbose:
                     print(
-                        f"[iPEPS-AD] energy-rise budget exhausted after "
-                        f"{_rise_rejects} rejections, "
-                        f"returning best E={best_energy:.10f}",
+                        f"[iPEPS-AD] {_stop}, returning best E={best_energy:.10f}",
                         flush=True,
                     )
                 break
             _rolled_back = True  # next step re-measures best_params
+            _rise_retry = True  # and the next step is the retry (#1220)
             _drop_env_cache_for_reset(_env_cache)
             if is_metric_lbfgs:
                 lbfgs_history.clear()
@@ -6757,6 +6825,7 @@ def _optimize_gs_ad_multisite(
                     stall_count += 1
 
             _restore_env_cache_after_line_search(_env_cache, _ls_env_snap)
+            _rise_pending_retry = _retry_step  # #1220
 
             # Stall recovery
             if config.gs_stall_recovery == "reset" and stall_count > 0:

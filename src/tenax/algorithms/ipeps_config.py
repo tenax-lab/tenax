@@ -835,10 +835,14 @@ class iPEPSConfig:
                                and can stop on a plateau below the fixed
                                point.  A rejection rolls back to
                                ``best_params`` and clears the optimizer
-                               history; ``gs_stall_recovery_retries + 1``
-                               consecutive rejections end the run with
-                               ``best_params``.  Default ``True``; ``False``
-                               restores the old behaviour.
+                               history, and the next step is the retry.
+                               The run ends with ``best_params`` when the
+                               energy rises on the retry too (a further
+                               rollback restores the same start, so the
+                               next retry repeats it, #1220), or after
+                               ``gs_stall_recovery_retries + 1``
+                               consecutive rejections.  Default ``True``;
+                               ``False`` restores the old behaviour.
         gs_energy_floor:       Optional variational sanity floor on in-loop
                                best-state tracking (issue #298).  Candidate
                                energies strictly below this value are

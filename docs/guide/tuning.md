@@ -242,10 +242,21 @@ resets the environment, and clears the L-BFGS / CG / optax state.
   the two energies are not comparable then. With
   `ctmrg_heuristic_increase_chi=True`, the chi of the CTM environment is
   compared (the CTM grows it without changing `CTMConfig.chi`).
-- `gs_stall_recovery_retries` limits the number of consecutive rejects.
-  After that many, the run stops. A step that keeps its decrease sets
-  the count back to zero.
-- The pending φ0 and the reject count are saved in checkpoints.
+- The step after a rollback is the retry. Its line search starts from
+  `best_params` with a cold environment and no history, so it can take a
+  different step. If the energy rises on the retry too, the run stops and
+  returns `best_params`: a further rollback restores the same start, so
+  the next retry repeats the step (#1220). If the retry makes no line
+  search (for example, it converges and the chi schedule moves to the
+  next stage), the next accept is a new attempt again. In the D=3 C4v run of #1219
+  at chi=32 (CPU), rejects 3 to 6 repeated reject 2 (the same φ0, α and
+  rise, +5.657e-11): 8 steps, about 6 min, that this rule now skips.
+- `gs_stall_recovery_retries` limits the number of consecutive rejects:
+  after `gs_stall_recovery_retries + 1` of them, the run stops. A step
+  that keeps its decrease sets the count back to zero. With
+  `gs_stall_recovery_retries=0` there is no retry.
+- The pending φ0, the reject count and the retry status are saved in
+  checkpoints.
 - Applies to the 1-site, 2-site and multisite AD optimizers, with HZ
   and Armijo line searches. The `ctm_ad_mode` engines do not use it.
 
