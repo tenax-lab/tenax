@@ -8,6 +8,11 @@ forward gave -0.5728248944).  With ``gs_reject_energy_rise`` (default on)
 the next step compares its converged energy with the φ0 of the line search
 that produced the point, and rolls back to ``best_params`` on a rise.
 
+A reject rolls back to ``best_params`` with a cold env and no curvature
+history, and the next line search is the retry.  If the retry's accept rises
+too, the run stops: a further rollback restores the same start, so the next
+retry would repeat this one (#1220).
+
 The tests mock the line search to "accept" a step taken UPHILL (negative α
 along a descent direction) with a fake decrease, so every accepted point is
 a false accept.  They test the mechanism, not convergence: D=2, χ=4.
@@ -106,22 +111,35 @@ METHODS = ["hager_zhang", "armijo"]
 @pytest.mark.parametrize("method", METHODS)
 @pytest.mark.parametrize("unit_cell", UNIT_CELLS)
 def test_false_accept_is_rolled_back(monkeypatch, unit_cell, method):
-    """Each false accept is rejected; RETRIES + 1 in a row end the run."""
+    """Each false accept is rejected; a rise on the retry ends the run (#1220).
+
+    Accept, reject, then the retry from ``best_params`` accepts and rises
+    too: 2 line searches and 4 steps, not the RETRIES + 1 the budget allows.
+    """
     calls = {"n": 0}
     _patch_uphill_accept(monkeypatch, method, calls)
     history = _run(_config(unit_cell, method))
     energies = history["energies"]
 
-    # Regime: the mocked accept really moved uphill (else the test is vacuous).
-    assert energies[1] > energies[0] + 1e-9, energies[:2]
-    # Accept, reject, (rolled back) accept, reject, ... until RETRIES + 1
-    # consecutive rejects: RETRIES + 1 line searches, 2 * (RETRIES + 1) steps.
-    assert calls["n"] == RETRIES + 1, (unit_cell, method, calls["n"], energies)
-    assert len(energies) == 2 * (RETRIES + 1), (unit_cell, method, energies)
-    # Every step after a reject re-measures the best (first) point.
-    for e in energies[2::2]:
-        assert e == pytest.approx(energies[0], abs=1e-7)
+    # Regime: both mocked accepts really moved uphill (else the test is vacuous).
+    assert energies[1] > energies[0] + 1e-9, energies
+    assert energies[3] > energies[2] + 1e-9, energies
+    assert calls["n"] == 2, (unit_cell, method, calls["n"], energies)
+    assert len(energies) == 4, (unit_cell, method, energies)
+    # The step after the reject re-measures the best (first) point.
+    assert energies[2] == pytest.approx(energies[0], abs=1e-7)
     assert history["converged"] is False
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("unit_cell", UNIT_CELLS)
+def test_a_zero_budget_stops_at_the_first_reject(monkeypatch, unit_cell):
+    """``gs_stall_recovery_retries=0`` allows no retry: the budget still caps."""
+    calls = {"n": 0}
+    _patch_uphill_accept(monkeypatch, "hager_zhang", calls)
+    history = _run(_config(unit_cell, "hager_zhang", gs_stall_recovery_retries=0))
+    assert calls["n"] == 1, (unit_cell, calls["n"])
+    assert len(history["energies"]) == 2, (unit_cell, history["energies"])
 
 
 @pytest.mark.core
@@ -164,13 +182,29 @@ def test_helper_skips_without_a_comparable_phi0():
     )
 
 
+def test_stop_helper_names_the_budget_then_the_retry():
+    stop = _opt._energy_rise_stop
+    # Within the budget and not on the retry: roll back and retry.
+    assert stop(1, 3, on_retry=False) is None
+    assert "budget exhausted after 4 rejections" in stop(4, 3, on_retry=False)
+    # A reject of the retry ends the run within the budget (#1220).
+    assert "retry" in stop(2, 3, on_retry=True)
+    # Both apply: the budget is named, as before #1220.
+    assert "budget" in stop(2, 1, on_retry=True)
+
+
 @pytest.mark.core
+@pytest.mark.parametrize("retries", [1, RETRIES])
 @pytest.mark.parametrize("unit_cell", UNIT_CELLS)
-def test_a_held_decrease_resets_the_reject_count(monkeypatch, unit_cell):
+def test_a_held_decrease_resets_the_reject_count(monkeypatch, unit_cell, retries):
     """Uphill, downhill, then uphill: the real decrease restarts the count.
 
-    The budget counts CONSECUTIVE rejections, so the one before the real
-    decrease must not count toward the RETRIES + 1 that end the run.
+    1 reject, its retry holds a real decrease, then 1 reject and a rise on
+    its retry: 4 line searches for both budgets.  The budget counts
+    CONSECUTIVE rejections: with ``retries=1``, a count kept across the held
+    decrease ends the run at the next reject (3 line searches).  The retry
+    status (#1220) belongs to the one line search after a reject: kept past
+    the held decrease, it ends the run at the next reject (3 line searches).
     """
     calls = {"n": 0}
 
@@ -180,44 +214,72 @@ def test_a_held_decrease_resets_the_reject_count(monkeypatch, unit_cell):
         return sign * kwargs["alpha_init"], phi0 - 1.0, True
 
     monkeypatch.setattr(_ls_mod, "hager_zhang_line_search", _hz)
-    history = _run(_config(unit_cell, "hager_zhang", gs_num_steps=20))
+    history = _run(
+        _config(
+            unit_cell,
+            "hager_zhang",
+            gs_num_steps=20,
+            gs_stall_recovery_retries=retries,
+        )
+    )
     energies = history["energies"]
 
     # Regime: step 1 rose (rejected), step 3 held a real decrease.
     assert energies[1] > energies[0] + 1e-9, energies[:4]
     assert energies[3] < energies[2] - 1e-9, energies[:4]
-    # 1 reject, 1 held accept, then RETRIES + 1 rejects.
-    assert calls["n"] == RETRIES + 3, (unit_cell, calls["n"], energies)
+    assert calls["n"] == 4, (unit_cell, retries, calls["n"], energies)
 
 
 @pytest.mark.core
+@pytest.mark.parametrize(
+    ("retries", "steps_a", "calls_a", "calls_b"),
+    [
+        pytest.param(1, 3, 2, 0, id="count"),
+        pytest.param(RETRIES, 3, 2, 0, id="pending-retry"),
+        pytest.param(RETRIES, 2, 1, 1, id="next-retry"),
+    ],
+)
 @pytest.mark.parametrize("unit_cell", ["1x1", "2site"])
-def test_guard_state_survives_checkpoint_resume(monkeypatch, tmp_path, unit_cell):
+def test_guard_state_survives_checkpoint_resume(
+    monkeypatch, tmp_path, unit_cell, retries, steps_a, calls_a, calls_b
+):
     """A checkpoint written after a false accept carries the guard state.
 
-    RETRIES = 1.  Phase A: accept (uphill), reject, accept (uphill), then
-    checkpoint, so one reject is counted and a φ0 is pending.  Phase B
-    resumes: its first step must reject the pending accept (needs the saved
-    φ0), and that second consecutive reject must end the run (needs the
-    saved count), so phase B runs no line search.  (Multisite has no
-    checkpointing.)
+    Phase A accepts (uphill) and rejects.  With 3 steps its retry then
+    accepts (uphill), so a φ0 is pending; with 2 steps the run ends on the
+    reject's rollback.  Phase B resumes and must end on its first reject:
+
+    - ``count`` (one retry allowed): the reject of the pending accept (needs
+      the saved φ0) exhausts the budget (needs the saved count), so phase B
+      runs no line search;
+    - ``pending-retry``: that reject is a reject of the retry (needs the
+      saved retry status of the pending accept, #1220): no line search;
+    - ``next-retry``: phase B's first line search is the retry (needs the
+      saved retry status of the next line search, #1220), so its reject
+      ends the run after 1 line search, not 2.
+
+    (Multisite has no checkpointing.)
     """
     calls = {"n": 0}
     _patch_uphill_accept(monkeypatch, "hager_zhang", calls)
     common = dict(
-        gs_stall_recovery_retries=1,
+        gs_stall_recovery_retries=retries,
         gs_checkpoint_path=str(tmp_path / f"ckpt_{unit_cell}"),
         gs_checkpoint_every=1,
     )
 
-    _run(_config(unit_cell, "hager_zhang", gs_num_steps=3, gs_resume=False, **common))
-    assert calls["n"] == 2, "phase A must end on its second (uphill) accept"
+    _run(
+        _config(
+            unit_cell, "hager_zhang", gs_num_steps=steps_a, gs_resume=False, **common
+        )
+    )
+    assert calls["n"] == calls_a, f"phase A ran {calls['n']} line searches"
 
     calls["n"] = 0
     _run(_config(unit_cell, "hager_zhang", gs_num_steps=8, gs_resume=True, **common))
-    assert calls["n"] == 0, (
-        f"{unit_cell}: the resumed run ran {calls['n']} line searches -- the "
-        f"pending φ0 or the reject count was not checkpointed/restored"
+    assert calls["n"] == calls_b, (
+        f"{unit_cell}: the resumed run ran {calls['n']} line searches, not "
+        f"{calls_b} -- the guard state was not checkpointed/restored"
     )
 
 
@@ -263,10 +325,11 @@ def test_a_steady_env_chi_off_nominal_still_rejects(monkeypatch, unit_cell, meth
     """The env chi (1000) is not ``ctm_cfg.chi`` (4) but does not change.
 
     Both the accept and the check must key on ``_rise_chi``; a site that
-    keys on the nominal chi would disarm every check.
+    keys on the nominal chi would disarm every check (NUM_STEPS line
+    searches, not the 2 of a reject and a reject of its retry).
     """
     calls = {"n": 0}
     _patch_uphill_accept(monkeypatch, method, calls)
     monkeypatch.setattr(_opt, "_rise_chi", lambda _cfg, _envs: 1000)
     _run(_config(unit_cell, method))
-    assert calls["n"] == RETRIES + 1, (unit_cell, method, calls["n"])
+    assert calls["n"] == 2, (unit_cell, method, calls["n"])
