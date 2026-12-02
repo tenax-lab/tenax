@@ -188,7 +188,9 @@ Exit test for the outer loop.  `"grad_norm"` (default since v0.9.0) stops at
 `‖∇E‖` between `1e-2` and `0.69` in all four D=2/3 square-Heisenberg
 validation runs.  `"both"` needs both.  `gs_conv_tol` is read only by `"dE"`
 and `"both"`.  Runs that never reach the tolerance stop at `gs_num_steps`
-and report `converged=False`.
+and report `converged=False`.  With `return_history=True`,
+`history["stop_reason"]` names the exit that ended the run (section "Why
+a run stopped" in `docs/guide/algorithms/ipeps_ad_paths.md`).
 
 ### `iPEPSConfig.gs_metric_precond` (default `True`)
 
@@ -245,15 +247,17 @@ resets the environment, and clears the L-BFGS / CG / optax state.
 - The step after a rollback is the retry. Its line search starts from
   `best_params` with a cold environment and no history, so it can take a
   different step. If the energy rises on the retry too, the run stops and
-  returns `best_params`: a further rollback restores the same start, so
+  returns `best_params` (`history["stop_reason"]` is
+  `"energy_rise_retry"`): a further rollback restores the same start, so
   the next retry repeats the step (#1220). If the retry makes no line
   search (for example, it converges and the chi schedule moves to the
   next stage), the next accept is a new attempt again. In the D=3 C4v run of #1219
   at chi=32 (CPU), rejects 3 to 6 repeated reject 2 (the same φ0, α and
   rise, +5.657e-11): 8 steps, about 6 min, that this rule now skips.
 - `gs_stall_recovery_retries` limits the number of consecutive rejects:
-  after `gs_stall_recovery_retries + 1` of them, the run stops. A step
-  that keeps its decrease sets the count back to zero. With
+  after `gs_stall_recovery_retries + 1` of them, the run stops
+  (`"energy_rise_budget"`). A step that keeps its decrease sets the
+  count back to zero. With
   `gs_stall_recovery_retries=0` there is no retry.
 - The pending φ0, the reject count and the retry status are saved in
   checkpoints.

@@ -1034,7 +1034,7 @@ def _log_energy_rise_reject(
 
 
 def _energy_rise_stop(n: int, retries: int, *, on_retry: bool) -> str | None:
-    """Why a ``gs_reject_energy_rise`` reject ends the run, or ``None``.
+    """The ``stop_reason`` that ends the run at this reject, or ``None``.
 
     ``n`` counts the consecutive rejects, this one included; past ``retries``
     (``gs_stall_recovery_retries``) the budget is spent.  A reject of an
@@ -1044,13 +1044,26 @@ def _energy_rise_stop(n: int, retries: int, *, on_retry: bool) -> str | None:
     next retry repeats it, on a deterministic backend to the last digit.
     """
     if n > retries:
-        return f"energy-rise budget exhausted after {n} rejections"
+        return "energy_rise_budget"
     if on_retry:
-        return (
+        return "energy_rise_retry"
+    return None
+
+
+def _log_energy_rise_stop(
+    reason: str, n: int, best_energy: float, verbose: bool
+) -> None:
+    """Print why ``reason`` (from ``_energy_rise_stop``) ends the run."""
+    if not verbose:
+        return
+    if reason == "energy_rise_budget":
+        why = f"energy-rise budget exhausted after {n} rejections"
+    else:
+        why = (
             "energy rose again on the retry from best_params; "
             "a further retry repeats it"
         )
-    return None
+    print(f"[iPEPS-AD] {why}, returning best E={best_energy:.10f}", flush=True)
 
 
 def _random_noise(key, shape, dtype):
@@ -1358,6 +1371,15 @@ def optimize_gs_ad(
         charged C4v path the only ``ctm_*`` list is ``ctm_converged``, and
         the path adds the per-step lists ``forward_sweeps``,
         ``adjoint_matvecs`` and ``adjoint_residual``.
+
+        ``history["stop_reason"]`` (str) names the exit that ended the
+        loop (#1220): ``"converged"``, ``"max_steps"``,
+        ``"stall_budget"``, ``"ctm_error_budget"``,
+        ``"energy_rise_budget"``, ``"energy_rise_retry"`` or
+        ``"chi_ceiling_bailout"``.  ``converged`` still says whether to
+        trust the result; on ``ctm_ad_mode="root_implicit"`` a run whose
+        test passed after a masked gradient step has
+        ``stop_reason="converged"`` and ``converged=False`` (#792).
     """
     # First, ahead of the root-implicit dispatch (which refuses every Lattice
     # for its own reason) and of every warning: the multisite energy sums the
@@ -2379,6 +2401,8 @@ def _optimize_gs_ad_tensor(
     _jit_compile_time: float = 0.0
     _first_step = True
     _converged = False
+    # Why the loop ended, for the history (#1220): each exit sets its own.
+    _stop_reason = "max_steps"
     # Site 1 of #1059: per-step gradient-forward convergence verdicts.
     _hist_ctm_converged: list[bool] = []
     _hist_ctm_sv_diff: list[float] = []
@@ -2818,6 +2842,7 @@ def _optimize_gs_ad_tensor(
                             f"returning best E={best_energy:.10f}",
                             flush=True,
                         )
+                    _stop_reason = "ctm_error_budget"
                     break
                 params = best_params
                 _rolled_back = True  # next step's dE cannot converge
@@ -2884,11 +2909,10 @@ def _optimize_gs_ad_tensor(
                 on_retry=_rise_pending_retry,
             )
             if _stop is not None:
-                if config.gs_verbose:
-                    print(
-                        f"[iPEPS-AD] {_stop}, returning best E={best_energy:.10f}",
-                        flush=True,
-                    )
+                _log_energy_rise_stop(
+                    _stop, _rise_rejects, best_energy, config.gs_verbose
+                )
+                _stop_reason = _stop
                 break
             _rolled_back = True  # next step re-measures best_params
             _rise_retry = True  # and the next step is the retry (#1220)
@@ -3132,6 +3156,7 @@ def _optimize_gs_ad_tensor(
                     criterion=config.gs_conv_criterion,
                 )
             _converged = True
+            _stop_reason = "converged"
             break
 
         # Compute search direction
@@ -3481,6 +3506,7 @@ def _optimize_gs_ad_tensor(
                             f"returning best E={best_energy:.10f}",
                             flush=True,
                         )
+                    _stop_reason = "stall_budget"
                     break
                 params = best_params
                 _rolled_back = True  # next step's dE cannot converge
@@ -3700,6 +3726,7 @@ def _optimize_gs_ad_tensor(
             "jit_compile_time": _jit_compile_time,
             "num_steps": len(_history_energies),
             "converged": _converged,
+            "stop_reason": _stop_reason,
             "ctm_converged": _hist_ctm_converged,
             "ctm_sv_diff": _hist_ctm_sv_diff,
             "ctm_step_multiplier": _hist_ctm_mult,
@@ -4402,6 +4429,8 @@ def _optimize_gs_ad_tensor_2site(
     _jit_compile_time: float = 0.0
     _first_step = True
     _converged = False
+    # Why the loop ended, for the history (#1220): each exit sets its own.
+    _stop_reason = "max_steps"
     # Site 1 of #1059: per-step gradient-forward convergence verdicts.
     _hist_ctm_converged: list[bool] = []
     _hist_ctm_sv_diff: list[float] = []
@@ -4976,6 +5005,7 @@ def _optimize_gs_ad_tensor_2site(
                                 f"returning best E={best_energy:.10f}",
                                 flush=True,
                             )
+                        _stop_reason = "ctm_error_budget"
                         break
                     params = best_params
                     _rolled_back = True  # next step's dE cannot converge
@@ -5046,11 +5076,10 @@ def _optimize_gs_ad_tensor_2site(
                     on_retry=_rise_pending_retry,
                 )
                 if _stop is not None:
-                    if config.gs_verbose:
-                        print(
-                            f"[iPEPS-AD] {_stop}, returning best E={best_energy:.10f}",
-                            flush=True,
-                        )
+                    _log_energy_rise_stop(
+                        _stop, _rise_rejects, best_energy, config.gs_verbose
+                    )
+                    _stop_reason = _stop
                     break
                 _rolled_back = True  # next step re-measures best_params
                 _rise_retry = True  # and the next step is the retry (#1220)
@@ -5309,6 +5338,7 @@ def _optimize_gs_ad_tensor_2site(
                         criterion=config.gs_conv_criterion,
                     )
                 _converged = True
+                _stop_reason = "converged"
                 break
 
             # Compute search direction
@@ -5719,6 +5749,7 @@ def _optimize_gs_ad_tensor_2site(
                                 f"returning best E={best_energy:.10f}",
                                 flush=True,
                             )
+                        _stop_reason = "stall_budget"
                         break
                     params = best_params
                     _rolled_back = True  # next step's dE cannot converge
@@ -5878,6 +5909,7 @@ def _optimize_gs_ad_tensor_2site(
                         _maybe_save_2s_checkpoint(
                             step, chi_before, _best_energy_at_step_start
                         )
+                        _stop_reason = "chi_ceiling_bailout"
                         break
                 else:
                     chi_ceiling_consecutive_2s = 0
@@ -5992,6 +6024,7 @@ def _optimize_gs_ad_tensor_2site(
                 "jit_compile_time": _jit_compile_time,
                 "num_steps": len(_history_energies),
                 "converged": _converged,
+                "stop_reason": _stop_reason,
                 "ctm_converged": _hist_ctm_converged,
                 "ctm_sv_diff": _hist_ctm_sv_diff,
                 "ctm_step_multiplier": _hist_ctm_mult,
@@ -6236,6 +6269,8 @@ def _optimize_gs_ad_multisite(
     _jit_compile_time: float = 0.0
     _first_step = True
     _converged = False
+    # Why the loop ended, for the history (#1220): each exit sets its own.
+    _stop_reason = "max_steps"
 
     def _get_scheduled_conv_tol(step_idx, num_steps):
         if _conv_tol_schedule is None:
@@ -6341,6 +6376,7 @@ def _optimize_gs_ad_multisite(
                             f"returning best E={best_energy:.10f}",
                             flush=True,
                         )
+                    _stop_reason = "ctm_error_budget"
                     break
                 params = best_params
                 _rolled_back = True  # next step's dE cannot converge
@@ -6428,11 +6464,10 @@ def _optimize_gs_ad_multisite(
                 on_retry=_rise_pending_retry,
             )
             if _stop is not None:
-                if config.gs_verbose:
-                    print(
-                        f"[iPEPS-AD] {_stop}, returning best E={best_energy:.10f}",
-                        flush=True,
-                    )
+                _log_energy_rise_stop(
+                    _stop, _rise_rejects, best_energy, config.gs_verbose
+                )
+                _stop_reason = _stop
                 break
             _rolled_back = True  # next step re-measures best_params
             _rise_retry = True  # and the next step is the retry (#1220)
@@ -6601,6 +6636,7 @@ def _optimize_gs_ad_multisite(
                     criterion=config.gs_conv_criterion,
                 )
             _converged = True
+            _stop_reason = "converged"
             break
 
         # ── Search direction ─────────────────────────────────────────────
@@ -6916,6 +6952,7 @@ def _optimize_gs_ad_multisite(
                             f"returning best E={best_energy:.10f}",
                             flush=True,
                         )
+                    _stop_reason = "stall_budget"
                     break
                 params = best_params
                 _rolled_back = True  # next step's dE cannot converge
@@ -7113,6 +7150,7 @@ def _optimize_gs_ad_multisite(
             "jit_compile_time": _jit_compile_time,
             "num_steps": len(_history_energies),
             "converged": _converged,
+            "stop_reason": _stop_reason,
         }
         if _plog.enabled:
             history["probes"] = _plog.records

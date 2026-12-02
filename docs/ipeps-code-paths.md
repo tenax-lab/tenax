@@ -445,7 +445,9 @@ gradient) is above that line search's φ0, the optimizer rolls back to
 ``best_params`` and clears its history.  The run ends with ``best_params``
 when the energy rises again on the retry (the step right after the
 rollback; a further retry repeats it, #1220), or after
-``gs_stall_recovery_retries + 1`` consecutive rejections.
+``gs_stall_recovery_retries + 1`` consecutive rejections;
+``history["stop_reason"]`` is ``"energy_rise_retry"`` or
+``"energy_rise_budget"``.
 
 Issue #299 tracked a separate 2-site L-BFGS gap at χ=8 (``E ≈ -0.558``
 against the literature ``-0.6548``) that was **not** a stall-recovery

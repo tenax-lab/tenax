@@ -186,11 +186,24 @@ def test_stop_helper_names_the_budget_then_the_retry():
     stop = _opt._energy_rise_stop
     # Within the budget and not on the retry: roll back and retry.
     assert stop(1, 3, on_retry=False) is None
-    assert "budget exhausted after 4 rejections" in stop(4, 3, on_retry=False)
+    assert stop(4, 3, on_retry=False) == "energy_rise_budget"
     # A reject of the retry ends the run within the budget (#1220).
-    assert "retry" in stop(2, 3, on_retry=True)
+    assert stop(2, 3, on_retry=True) == "energy_rise_retry"
     # Both apply: the budget is named, as before #1220.
-    assert "budget" in stop(2, 1, on_retry=True)
+    assert stop(2, 1, on_retry=True) == "energy_rise_budget"
+
+
+def test_the_stop_log_keeps_its_text(capsys):
+    """The history holds the code; the verbose log keeps the #1220 text."""
+    _opt._log_energy_rise_stop("energy_rise_budget", 4, -0.5, True)
+    _opt._log_energy_rise_stop("energy_rise_retry", 2, -0.5, True)
+    _opt._log_energy_rise_stop("energy_rise_retry", 2, -0.5, False)
+    assert capsys.readouterr().out.splitlines() == [
+        "[iPEPS-AD] energy-rise budget exhausted after 4 rejections, "
+        "returning best E=-0.5000000000",
+        "[iPEPS-AD] energy rose again on the retry from best_params; a further "
+        "retry repeats it, returning best E=-0.5000000000",
+    ]
 
 
 @pytest.mark.core

@@ -188,6 +188,7 @@ def test_return_history_yields_the_documented_four_tuple():
         "jit_compile_time",
         "num_steps",
         "converged",
+        "stop_reason",
     }, sorted(hist)
     assert hist["num_steps"] == len(hist["energies"])
     assert hist["energies"], "no energies recorded"

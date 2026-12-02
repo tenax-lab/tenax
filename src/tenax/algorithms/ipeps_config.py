@@ -1009,11 +1009,11 @@ class iPEPSConfig:
     # This comment said "sigma gauge" until #808; sigma is an
     # *explicit*-AD option.
     gs_implicit_ad: bool = True
-    # When True, optimize_gs_ad appends a trajectory dict
-    # ``{energies, step_times, jit_compile_time, num_steps, converged}``
-    # to its return tuple.  Default is False so existing callers see the
-    # same return shape.  Currently supported only on the 1-site
-    # (non-C4v-reference) and 2-site Tensor-protocol AD paths.
+    # When True, optimize_gs_ad appends a trajectory dict (``energies``,
+    # ``step_times``, ``jit_compile_time``, ``num_steps``, ``converged``,
+    # ``stop_reason`` and per-path diagnostics) to its return tuple.
+    # Default is False so existing callers see the same return shape.
+    # Every AD path supports it; ``ctm_ad_mode="c4v_reference"`` raises.
     return_history: bool = False
     # Deprecated alias — use gs_implicit_ad instead.  Accepted for backwards
     # compatibility; mapped to gs_implicit_ad in __post_init__.

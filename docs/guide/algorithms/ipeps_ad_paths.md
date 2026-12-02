@@ -1421,6 +1421,37 @@ states arising from the ``_rdm2x1_tensor_2site`` trace-normalization
 at near-zero trace. The check is off by default
 (``gs_energy_floor=None``).
 
+## Why a run stopped (`history["stop_reason"]`)
+
+With `return_history=True`, `history["stop_reason"]` names the exit that
+ended the optimizer loop (#1220). Before it, only the verbose log said why:
+a run that spent a recovery budget and a run that used all its steps both
+return `converged=False`.
+
+| `stop_reason` | The loop ended because | Optimizers |
+|---|---|---|
+| `"converged"` | the `gs_conv_criterion` test passed | all |
+| `"max_steps"` | it ran all `gs_num_steps` steps (also `gs_num_steps=0`) | all |
+| `"stall_budget"` | failed line searches spent `gs_stall_recovery_retries` | 1-site, 2-site, multisite, charged C4v |
+| `"ctm_error_budget"` | `CTMRGGradientError` resets (Arnoldi precheck) spent the same budget | 1-site, 2-site, multisite |
+| `"energy_rise_budget"` | `gs_reject_energy_rise` rejects spent the same budget | 1-site, 2-site, multisite |
+| `"energy_rise_retry"` | the energy rose again on the retry from `best_params` | 1-site, 2-site, multisite |
+| `"chi_ceiling_bailout"` | chi stayed at `chi_max` for `gs_chi_ceiling_bailout` steps | 2-site |
+
+"All" is the 1-site, 2-site and multisite optimizers (C4v or not, implicit
+or explicit AD), the charged C4v path (Path 4b) and the root-implicit
+engines (Path 5). The reference-mode dense C4v path (Path 4) refuses
+`return_history`.
+
+- A run that raises (for example `CTMNotConvergedError` with no retry
+  left) returns no history.
+- A chi stage that converges under `gs_chi_schedule_steps` moves to the
+  next stage. That is not an exit.
+- `stop_reason` names the exit; `converged` says whether to trust the
+  result. On the root-implicit engines, a run whose test passed after a
+  step with a masked (non-finite) gradient has `stop_reason="converged"`
+  and `converged=False` (#792).
+
 ## Known open problems
 
 - **2-site L-BFGS convergence gap at χ=8** — The 2-site AD path with

@@ -920,6 +920,10 @@ _FILE_MARKERS = {
     # above φ0 is rolled back.  ``core``: it gates every AD optimizer step.
     # Mechanism tests only (a mocked uphill accept), D=2 chi=4.
     "test_ad_reject_energy_rise.py": "core",
+    # history["stop_reason"] names the exit that ended the AD loop (#1220).
+    # ``core``: it reads every exit of the three default AD loops.  Mechanism
+    # tests only (mocked line searches, a raised CTM error), D=2 chi=4.
+    "test_ad_stop_reason.py": "core",
     # The metric preconditioner normalises N by <A|N|A> so g' is invariant to
     # the CTM environment's arbitrary overall scale (phase vs bond_phase
     # differed by ~40%).  ``core``: it shapes every default (gs_metric_precond
