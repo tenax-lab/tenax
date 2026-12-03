@@ -13,6 +13,11 @@ history, and the next line search is the retry.  If the retry's accept rises
 too, the run stops: a further rollback restores the same start, so the next
 retry would repeat this one (#1220).
 
+A rise counts only above ``_energy_rise_threshold``: ``conv_tol`` (the larger
+of the tolerances in force at the accept and at the check), never below the
+1e-12 stall noise floor.  Two converged CTMs at one point give energies up to
+0.071 × ``conv_tol`` apart (#1224), so a smaller rise is CTM noise.
+
 The tests mock the line search to "accept" a step taken UPHILL (negative α
 along a descent direction) with a fake decrease, so every accepted point is
 a false accept.  They test the mechanism, not convergence: D=2, χ=4.
@@ -103,6 +108,21 @@ def _patch_uphill_accept(monkeypatch, method, calls):
         monkeypatch.setattr(_opt, "_backtracking_line_search", _bt)
 
 
+_LOG_REJECT = _opt._log_energy_rise_reject
+
+
+def _spy_rejects(monkeypatch):
+    """Record ``(step, rise)`` of every reject; ``step`` is 0-based."""
+    rejects = []
+
+    def _spy(tag, step, num_steps, phi0, energy, *args, **kwargs):
+        rejects.append((step, energy - phi0))
+        return _LOG_REJECT(tag, step, num_steps, phi0, energy, *args, **kwargs)
+
+    monkeypatch.setattr(_opt, "_log_energy_rise_reject", _spy)
+    return rejects
+
+
 UNIT_CELLS = ["1x1", "2site", "multisite"]
 METHODS = ["hager_zhang", "armijo"]
 
@@ -162,11 +182,45 @@ def test_helper_flags_a_rise():
 
 
 def test_helper_ignores_noise_and_decrease():
-    noise = _opt._STALL_NOISE_FLOOR
+    """A rise within the threshold is CTM noise (#1224); a decrease is none."""
+    tol = 1e-8
+    pending = (-0.6, 4, tol)
     assert not _opt._accepted_step_rose(
-        -0.6 + 0.5 * noise, (-0.6, 4), chi=4, rolled_back=False
+        -0.6 + 0.5 * tol, pending, chi=4, rolled_back=False, threshold=tol
     )
-    assert not _opt._accepted_step_rose(-0.7, (-0.6, 4), chi=4, rolled_back=False)
+    assert _opt._accepted_step_rose(
+        -0.6 + 2 * tol, pending, chi=4, rolled_back=False, threshold=tol
+    )
+    assert not _opt._accepted_step_rose(
+        -0.7, pending, chi=4, rolled_back=False, threshold=tol
+    )
+
+
+def test_threshold_is_the_larger_conv_tol():
+    """The two energies were converged at the tolerances in force at the
+    accept and at the check, so the larger one sets the threshold (#1224)."""
+    threshold = _opt._energy_rise_threshold
+    floor = _opt._STALL_NOISE_FLOOR
+    assert threshold((-0.6, 4, 1e-8), 1e-8) == 1e-8
+    assert threshold((-0.6, 4, 1e-6), 1e-8) == 1e-6
+    assert threshold((-0.6, 4, 1e-8), 1e-6) == 1e-6
+    # A φ0 checkpointed before #1224 is ``(φ0, χ)``: the check's tolerance.
+    assert threshold((-0.6, 4), 1e-8) == 1e-8
+    # Never below the stall noise floor, and the floor when nothing is known.
+    assert threshold((-0.6, 4, 1e-14), 1e-15) == floor
+    assert threshold((-0.6, 4), None) == floor
+    assert threshold(None, None) == floor
+
+
+def test_the_reject_log_names_the_threshold(capsys):
+    _opt._log_energy_rise_reject(
+        "1site-tensor", 1, 12, -0.6, -0.5, 1, 3, True, threshold=1e-8
+    )
+    assert capsys.readouterr().out.splitlines() == [
+        "[iPEPS-AD:1site-tensor] step 2/12 energy rose after an accepted line "
+        "search: phi0=-0.6000000000 -> E=-0.5000000000 (+1.000e-01 > threshold "
+        "1.0e-08); rollback to best, clear history (reject 1/4)",
+    ]
 
 
 def test_helper_skips_without_a_comparable_phi0():
@@ -386,3 +440,108 @@ def test_a_steady_env_chi_off_nominal_still_rejects(monkeypatch, unit_cell, meth
     monkeypatch.setattr(_opt, "_rise_chi", lambda _cfg, _envs: 1000)
     _run(_config(unit_cell, method))
     assert calls["n"] == 2, (unit_cell, method, calls["n"])
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("unit_cell", UNIT_CELLS)
+def test_each_loop_rejects_above_the_threshold_only(monkeypatch, unit_cell):
+    """Each loop compares the rise with ``_RISE_NOISE_PER_CONV_TOL × conv_tol``.
+
+    The mock's first rise (0.04 to 0.2) is far above the default threshold,
+    1e-8.  Scaling the factor puts the threshold at twice that rise, where the
+    step is kept, and at half of it, where it is rejected.  A loop that
+    compares with the 1e-12 floor (the rule before #1224) fails the first; a
+    threshold off by a factor of 2 fails one of the two.
+    """
+    conv_tol = _config(unit_cell, "hager_zhang").ctm.conv_tol
+    _patch_uphill_accept(monkeypatch, "hager_zhang", {"n": 0})
+    first = _run(_config(unit_cell, "hager_zhang"))["energies"]
+    rise = first[1] - first[0]
+    assert rise > 1e3 * conv_tol, rise  # regime: the default threshold rejects it
+
+    for scale, kept in ((2.0, True), (0.5, False)):
+        rejects = _spy_rejects(monkeypatch)
+        monkeypatch.setattr(_opt, "_RISE_NOISE_PER_CONV_TOL", scale * rise / conv_tol)
+        energies = _run(_config(unit_cell, "hager_zhang"))["energies"]
+        # The factor acts only at the check: the first rise does not change.
+        assert energies[1] - energies[0] == pytest.approx(rise, rel=1e-9)
+        # The first check is at step 1 (0-based).
+        assert (1 in dict(rejects)) is not kept, (unit_cell, scale, rejects)
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(
+    ("tol_accept", "tol_check"),
+    [(1e-6, 1e-9), (1e-9, 1e-6)],
+    ids=["tightens", "loosens"],
+)
+@pytest.mark.parametrize("method", METHODS)
+@pytest.mark.parametrize("unit_cell", UNIT_CELLS)
+def test_the_larger_tolerance_sets_the_threshold(
+    monkeypatch, unit_cell, method, tol_accept, tol_check
+):
+    """``gs_ctm_conv_tol_schedule`` changes ``conv_tol`` between an accept
+    (step 0) and its check (step 1): the larger tolerance applies.
+
+    With the factor at 1e6 the threshold is 1.0 at 1e-6 and 1e-3 at 1e-9, and
+    the mock's first rise lies in between, so the step is kept.  An accept
+    that does not record its tolerance fails ``tightens``; a check that does
+    not pass its own fails ``loosens``.
+    """
+    rejects = _spy_rejects(monkeypatch)
+    _patch_uphill_accept(monkeypatch, method, {"n": 0})
+    monkeypatch.setattr(_opt, "_RISE_NOISE_PER_CONV_TOL", 1e6)
+    # Of NUM_STEPS=12 steps, step 0 is at fraction 0 and step 1 at 0.083.
+    schedule = [(0.0, tol_accept), (0.05, tol_check)]
+    history = _run(_config(unit_cell, method, gs_ctm_conv_tol_schedule=schedule))
+    energies = history["energies"]
+    rise = energies[1] - energies[0]
+    assert 1e-3 < rise < 1.0, rise  # regime: between the two thresholds
+    assert 1 not in dict(rejects), (unit_cell, method, rejects)
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("unit_cell", ["1x1", "2site"])
+def test_the_recorded_tolerance_survives_checkpoint_resume(
+    monkeypatch, tmp_path, unit_cell
+):
+    """A φ0 checkpointed with its tolerance keeps it on resume (#1224).
+
+    Phase A accepts once at ``conv_tol=1e-6`` and stops.  Phase B resumes at
+    ``conv_tol=1e-9``, twice from copies of that checkpoint.  With the factor
+    at 1e6 the recorded 1e-6 sets a threshold of 1.0, and the mock's rise is
+    kept; a checkpoint that lost it would leave 1e-3, and a reject.  The
+    control, with the factor at 1, rejects at that check: the φ0 was restored
+    and the rise lies between 1e-3 and 1.0.
+
+    (Multisite has no checkpointing.)
+    """
+    import shutil
+
+    _patch_uphill_accept(monkeypatch, "hager_zhang", {"n": 0})
+
+    def phase(steps, tol, path, *, resume):
+        _run(
+            _config(
+                unit_cell,
+                "hager_zhang",
+                gs_num_steps=steps,
+                gs_resume=resume,
+                gs_ctm_conv_tol_schedule=[(0.0, tol)],
+                gs_checkpoint_path=str(path),
+                gs_checkpoint_every=1,
+            )
+        )
+
+    phase(1, 1e-6, tmp_path / "a", resume=False)
+    shutil.copytree(tmp_path / "a", tmp_path / "control")
+
+    rejects = _spy_rejects(monkeypatch)
+    monkeypatch.setattr(_opt, "_RISE_NOISE_PER_CONV_TOL", 1.0)
+    phase(3, 1e-9, tmp_path / "control", resume=True)
+    assert 1e-3 < dict(rejects).get(1, 0.0) < 1.0, (unit_cell, rejects)
+
+    rejects = _spy_rejects(monkeypatch)
+    monkeypatch.setattr(_opt, "_RISE_NOISE_PER_CONV_TOL", 1e6)
+    phase(3, 1e-9, tmp_path / "a", resume=True)
+    assert 1 not in dict(rejects), (unit_cell, rejects)
