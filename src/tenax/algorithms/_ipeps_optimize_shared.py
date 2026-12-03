@@ -342,6 +342,11 @@ typical -0.6 energy.  Not exposed as config: the existing
 ``gs_stall_count_threshold`` / ``gs_stall_recovery_retries`` knobs control
 how the trigger interacts with recovery — the floor itself is a noise level,
 not a tuning parameter.
+
+The ``gs_reject_energy_rise`` test compares two converged CTM energies, whose
+noise is linear in ``CTMConfig.conv_tol`` and far above this floor at the
+default 1e-8 (#1224).  It uses ``_energy_rise_threshold`` in
+``ipeps_optimize``, which never goes below this floor.
 """
 
 

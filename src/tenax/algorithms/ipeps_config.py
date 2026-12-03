@@ -830,16 +830,23 @@ class iPEPSConfig:
         gs_reject_energy_rise:
                                Roll back a line-search-accepted step whose
                                converged energy (the next step's gradient
-                               forward) is above that line search's φ0.  The
-                               φ probe that accepted α is a forward-only CTM
-                               and can stop on a plateau below the fixed
-                               point.  A rejection rolls back to
-                               ``best_params`` and clears the optimizer
-                               history, and the next step is the retry.
-                               The run ends with ``best_params`` when the
-                               energy rises on the retry too (a further
-                               rollback restores the same start, so the
-                               next retry repeats it, #1220), or after
+                               forward) is above that line search's φ0 by
+                               more than ``ctm.conv_tol``.  The φ probe that
+                               accepted α is a forward-only CTM and can stop
+                               on a plateau below the fixed point.  Two
+                               converged CTMs at one point differ by up to
+                               0.071 × ``conv_tol`` (#1224, Heisenberg J=1),
+                               so a smaller rise is CTM noise.  If
+                               ``gs_ctm_conv_tol_schedule`` changes
+                               ``conv_tol`` between the accept and the
+                               check, the larger value applies; the
+                               threshold is never below 1e-12.  A rejection
+                               rolls back to ``best_params`` and clears the
+                               optimizer history, and the next step is the
+                               retry.  The run ends with ``best_params``
+                               when the energy rises on the retry too (a
+                               further rollback restores the same start, so
+                               the next retry repeats it, #1220), or after
                                ``gs_stall_recovery_retries + 1``
                                consecutive rejections.  Default ``True``;
                                ``False`` restores the old behaviour.

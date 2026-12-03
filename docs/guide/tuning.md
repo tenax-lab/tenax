@@ -236,10 +236,28 @@ have. In the symmetric S5 run (chi=8), the probe was below
 -0.5728248944.
 
 With this flag on, each step compares its converged energy with the φ0
-of the line search that made the point. If the energy rose (by more than
-the stall noise floor), the optimizer rolls back to `best_params`,
+of the line search that made the point. If the energy rose by more than
+the threshold below, the optimizer rolls back to `best_params`,
 resets the environment, and clears the L-BFGS / CG / optax state.
 
+- **Threshold (#1224).** A rise counts only if it is larger than
+  `CTMConfig.conv_tol`, and never below 1e-12. Two converged CTMs at one
+  point do not give the same energy: the element-wise stop leaves the
+  tail of a geometric series, and the start (cold, or warm from a nearby
+  point) sets its sign. A scan of `conv_tol` from 1e-6 to 1e-12
+  (Heisenberg J=1, 1x1 states at D=2 and D=3, chi=16 to 48) measured a
+  spread of at most 0.071 × `conv_tol` (D=3 C4v state, chi=24). The
+  threshold is 14 times that. At the default `conv_tol=1e-8`, the rises
+  rejected in #1219 (+1.9e-11 to +1.2e-10) pass, and a false accept like
+  the +1.5e-4 of #1166 is still rejected. If `gs_ctm_conv_tol_schedule`
+  changes `conv_tol` between the accept and the check, the larger of the
+  two applies. The reject log prints the threshold.
+- The threshold is absolute and assumes couplings of order 1. The CTM
+  energy noise scales with the gate, so normalise a gate with much larger
+  couplings to J=1. The accept test of the line search and the stall
+  test keep the 1e-12 floor: in steps 75 to 81 of the chi=32 run of
+  #1219, the accepted steps lowered E by 2.5e-10 to 6.7e-9 each, all
+  below 1e-8.
 - The check is skipped after a rollback and after a chi change, because
   the two energies are not comparable then. With
   `ctmrg_heuristic_increase_chi=True`, the chi of the CTM environment is
@@ -253,14 +271,17 @@ resets the environment, and clears the L-BFGS / CG / optax state.
   search (for example, it converges and the chi schedule moves to the
   next stage), the next accept is a new attempt again. In the D=3 C4v run of #1219
   at chi=32 (CPU), rejects 3 to 6 repeated reject 2 (the same φ0, α and
-  rise, +5.657e-11): 8 steps, about 6 min, that this rule now skips.
+  rise, +5.657e-11): 8 steps, about 6 min, that this rule skips. That
+  rise is CTM noise, below the threshold of #1224, so these rejects no
+  longer occur at the default `conv_tol`.
 - `gs_stall_recovery_retries` limits the number of consecutive rejects:
   after `gs_stall_recovery_retries + 1` of them, the run stops
   (`"energy_rise_budget"`). A step that keeps its decrease sets the
   count back to zero. With
   `gs_stall_recovery_retries=0` there is no retry.
-- The pending φ0, the reject count and the retry status are saved in
-  checkpoints.
+- The pending φ0 (with its chi and `conv_tol`), the reject count and the
+  retry status are saved in checkpoints. A φ0 saved before #1224 has no
+  `conv_tol`; the check then uses the current one.
 - Applies to the 1-site, 2-site and multisite AD optimizers, with HZ
   and Armijo line searches. The `ctm_ad_mode` engines do not use it.
 
