@@ -296,7 +296,7 @@ graph in memory).
 > accepts it but applies no forward gauge (#1074); only the legacy
 > ``ad_utils`` paths apply sigma alignment.
 
-**Adjoint residual ceiling** (`adjoint_residual_ceiling`, default `1e-2`,
+**Adjoint residual ceiling** (`adjoint_residual_ceiling`, default `1.0`,
 #1004):
 
 The backward solves (I − Jᵀ)λ = b, with b = ∂E/∂env, and records the
@@ -316,15 +316,26 @@ not use the gradient:
 - A Hager-Zhang dφ probe gives no gradient. The line search stops and returns
   the best φ point that it found, as when its iterations run out.
 
-A residual of 1.0 means that the solve did no better than λ = 0, which drops
-the response of the environment from the gradient. In the 2026-11-20 replay
-of #1004 (3-site cell, D=2, χ=8), 21 of the 24 adjoint warnings were at 1.0,
-and the optimizer accepted every step. On an A100 the original report showed
-residuals of 1e+44. Between `gmres_tol` and the ceiling the gradient is used,
-as before. `None` turns the check off, and a ceiling below `gmres_tol` raises
-`ValueError`. Only the fused engine of this path reads the setting: the split
-CTM (`fuse_virtual_legs=False`) records no residual, and the other paths do
-not use this backward.
+The GMRES solve keeps the best of its iterates, with λ = 0 as the incumbent.
+So λ = 0 records exactly 1.0, and a finite residual is never above 1.0. A
+gradient at 1.0 has no response of the environment, but steps on it can still
+lower the energy. So the default refuses only a NaN residual and a λ worse
+than λ = 0. On an A100 the original report of #1004 showed residuals of 1e+44
+(2026-09-16, older code).
+
+A lower ceiling also refuses solves that beat λ = 0 but did not converge. The
+2026-12-04 replay of #1004 used a 3-site cell, D=2, χ=8, 16 steps and
+`gs_stall_recovery="noise"`. With `1e-2` the optimizer refused residuals of
+0.29, 0.24 and 0.012, and the lowest energy stayed at −0.5286 (step 11).
+Without the ceiling it used gradients at 0.29 to 1.0 and reached −0.5684 at
+step 16. Under `"reset"`, `1e-2` refused the same point again after each
+rollback.
+
+Between `gmres_tol` and the ceiling the gradient is used, as before. `None`
+turns the check off, and a ceiling below `gmres_tol` raises `ValueError`. Only
+the fused engine of this path reads the setting: the split CTM
+(`fuse_virtual_legs=False`) records no residual, and the other paths do not
+use this backward.
 
 **Arnoldi spectral-radius precheck** (not run by `optimize_gs_ad`):
 

@@ -104,17 +104,8 @@ def _run(loop):
         extra = {"unit_cell": checkerboard()}
     cfg = iPEPSConfig(
         max_bond_dim=2,
-        # chi=4 does not always reach conv_tol, and then the adjoint solve can
-        # fail too: residual 2.1e-1 at step 2 of the 1x1 run (2026-12-04).
-        # The #1004 ceiling would refuse that gradient and skip a step; the
-        # spies, not the gradient, are tested here, so the ceiling is off.
         ctm=CTMConfig(
-            chi=4,
-            max_iter=300,
-            min_iter=1,
-            conv_tol=1e-8,
-            on_unconverged="warn",
-            adjoint_residual_ceiling=None,
+            chi=4, max_iter=300, min_iter=1, conv_tol=1e-8, on_unconverged="warn"
         ),
         gs_num_steps=NUM_STEPS,
         gs_optimizer="lbfgs",

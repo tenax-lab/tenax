@@ -209,7 +209,10 @@ class CTMConfig:
                             ``||(I - J^T) lam - b|| / ||b||`` of the
                             implicit-AD adjoint solve at which the 1x1,
                             2-site and multisite optimizers still use the
-                            gradient (default ``1e-2``, #1004).  Above it a
+                            gradient (#1004).  The default ``1.0`` refuses
+                            a NaN residual and a ``lam`` worse than
+                            ``lam = 0``; ``lam = 0`` itself records exactly
+                            ``1.0`` and is used.  Above the ceiling a
                             step gradient goes to the gradient-error
                             recovery (``stop_reason="ctm_error_budget"``
                             once ``gs_stall_recovery_retries`` is spent)
@@ -511,12 +514,16 @@ class CTMConfig:
     # gradient goes to the gradient-error recovery (rollback to the best point,
     # or a noise kick; stop_reason "ctm_error_budget" once the retry budget is
     # spent), and a Hager-Zhang dphi probe ends the line search with the best
-    # converged phi point.  At 1.0 the solve did no better than lam = 0, which
-    # drops the environment's response from the gradient.
+    # converged phi point.  The default 1.0 refuses a NaN residual and a lam
+    # worse than lam = 0.  The GMRES solve keeps the best of its iterates,
+    # with lam = 0 as the incumbent, so lam = 0 records exactly 1.0 and its
+    # gradient (the frozen-environment one) is used.  A lower ceiling also
+    # refuses solves that beat lam = 0 without converging: 1e-2 stalled the
+    # #1004 replay (docs/guide/tuning.md).
     # None turns the check off.  Must not be below gmres_tol.  Read by the
     # fused implicit-AD engine only.  Appended at the end to preserve
     # positional CTMConfig ABI.
-    adjoint_residual_ceiling: float | None = 1e-2
+    adjoint_residual_ceiling: float | None = 1.0
 
     def effective_forward_gauge(self, *, implicit_ad: bool) -> str:
         """This config's concrete gauge on an (implicit / other) AD path.

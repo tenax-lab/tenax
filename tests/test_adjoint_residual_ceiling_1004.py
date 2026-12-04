@@ -3,11 +3,8 @@
 The implicit-AD backward solves (I - Jᵀ)λ = dE/denv and records the relative
 residual of the λ it used as ``adjoint_residual`` in
 ``get_last_implicit_ad_diagnostics()``.  Before #1004 a failed solve only
-warned and the optimizer stepped anyway: in the 2026-11-20 replay of #1004,
-21 of 24 warnings were at residual 1.0 (no better than λ = 0, which leaves
-the environment's response out of the gradient), and on an A100 the
-residuals reached 1e+44.  Above ``CTMConfig.adjoint_residual_ceiling``
-(default 1e-2):
+warned and the optimizer stepped anyway; on an A100 the residuals reached
+1e+44 (2026-09-16, older code).  Above ``CTMConfig.adjoint_residual_ceiling``:
 
 * a step gradient raises ``AdjointResidualError``, a ``CTMRGGradientError``,
   so the loop's gradient-error recovery takes it: rollback to the best point
@@ -15,6 +12,10 @@ residuals reached 1e+44.  Above ``CTMConfig.adjoint_residual_ceiling``
   ``gs_stall_recovery_retries`` is spent;
 * a Hager-Zhang dφ probe is rejected like an unconverged forward, so the line
   search stops with the best converged φ point.
+
+The default, 1.0, refuses a NaN residual and a λ worse than λ = 0.  The solve
+keeps the best of its iterates, with λ = 0 as the incumbent, so λ = 0 records
+exactly 1.0: that gradient (the frozen-environment one) is still used.
 
 Mechanism tests: the recorded residual is mocked on top of the real
 diagnostics, and every run is one or two D=2, chi=4 steps.
@@ -43,6 +44,11 @@ from tenax.algorithms._line_search import LineSearchAborted
 from tenax.algorithms.ipeps_config import CTMConfig, iPEPSConfig
 
 UNIT_CELLS = ["1x1", "2site", "multisite"]
+
+# A failed solve: the residual of the A100 run in this issue's title.
+_BLOWN_UP = 1e44
+# The smallest residual worse than λ = 0.
+_JUST_ABOVE_ONE = math.nextafter(1.0, 2.0)
 
 
 def _heisenberg_gate():
@@ -165,10 +171,10 @@ def test_a_ceiling_at_gmres_tol_is_accepted():
 @pytest.mark.parametrize(
     "diag, expected",
     [
-        ({"adjoint_residual": 1.0}, 1.0),
-        ({"adjoint_residual": 0.0101}, 0.0101),
-        ({"adjoint_residual": 0.01}, None),  # at the ceiling: kept
-        ({"adjoint_residual": 1e-9}, None),
+        ({"adjoint_residual": _BLOWN_UP}, _BLOWN_UP),
+        ({"adjoint_residual": _JUST_ABOVE_ONE}, _JUST_ABOVE_ONE),
+        ({"adjoint_residual": 1.0}, None),  # λ = 0, at the ceiling: kept
+        ({"adjoint_residual": 0.29}, None),
         ({}, None),  # empty diagnostics
         ({"forward_converged": True}, None),  # a forward ran, no adjoint solve
         (None, None),  # no diagnostics at all
@@ -176,6 +182,14 @@ def test_a_ceiling_at_gmres_tol_is_accepted():
 )
 def test_the_residual_against_the_default_ceiling(diag, expected):
     assert _opt._adjoint_over_ceiling(diag, CTMConfig()) == expected
+
+
+@pytest.mark.parametrize(
+    "residual, expected", [(0.0101, 0.0101), (0.01, None), (1e-9, None)]
+)
+def test_an_opt_in_ceiling_refuses_above_it(residual, expected):
+    cfg = CTMConfig(adjoint_residual_ceiling=1e-2)
+    assert _opt._adjoint_over_ceiling({"adjoint_residual": residual}, cfg) == expected
 
 
 def test_a_nan_residual_is_over_the_ceiling():
@@ -190,10 +204,10 @@ def test_no_ceiling_refuses_nothing():
 
 
 def test_the_refusal_is_a_gradient_error_that_names_its_residual():
-    exc = _adp.AdjointResidualError(1.0, 1e-2)
+    exc = _adp.AdjointResidualError(_BLOWN_UP, 1.0)
     assert isinstance(exc, _adp.CTMRGGradientError)
-    assert (exc.residual, exc.ceiling) == (1.0, 1e-2)
-    assert "1.000e+00" in str(exc)
+    assert (exc.residual, exc.ceiling) == (_BLOWN_UP, 1.0)
+    assert "1.000e+44" in str(exc)
 
 
 # --- site 1: the step gradient -------------------------------------------
@@ -203,25 +217,29 @@ def test_the_refusal_is_a_gradient_error_that_names_its_residual():
 def test_a_step_gradient_above_the_ceiling_ends_on_the_budget(
     monkeypatch, caplog, unit_cell
 ):
-    """Every gradient reports residual 1.0 (λ = 0): the first step gradient is
+    """Every gradient reports residual 1e+44: the first step gradient is
     refused before any line search, and with no retry left the run ends."""
-    _report_residual(monkeypatch, 1.0)
+    _report_residual(monkeypatch, _BLOWN_UP)
     outcomes = _dphi_outcomes(monkeypatch)
     with caplog.at_level(logging.WARNING):
         history, _ = _run(_config(unit_cell))
     assert outcomes == [], f"{unit_cell}: the refused gradient was stepped on"
     assert history["stop_reason"] == "ctm_error_budget"
     assert history["energies"] == []
-    assert "1.000e+00" in caplog.text, "the log does not name the residual"
+    assert "1.000e+44" in caplog.text, "the log does not name the residual"
 
 
 @pytest.mark.parametrize("unit_cell", UNIT_CELLS)
 @pytest.mark.parametrize(
-    "residual, ceiling", [(5e-3, "default"), (1.0, None)], ids=["below", "off"]
+    "residual, ceiling",
+    [(1.0, "default"), (_BLOWN_UP, None)],
+    ids=["lambda0", "off"],
 )
 def test_a_gradient_within_the_ceiling_is_stepped_on(
     monkeypatch, unit_cell, residual, ceiling
 ):
+    """``lambda0``: the default keeps the gradient of a solve that did no
+    better than λ = 0."""
     if ceiling == "default":
         ctm = CTMConfig(chi=4)
     else:
@@ -239,7 +257,7 @@ def test_an_unconverged_forward_is_the_policys_first(monkeypatch, unit_cell):
     spectral precheck (``_site1_value_and_grad``): the policy's
     CTMNotConvergedError, not a gradient-error recovery.  Passes before #1004
     too; it pins the order of the two checks."""
-    _report_residual(monkeypatch, 1.0, forward_converged=False)
+    _report_residual(monkeypatch, _BLOWN_UP, forward_converged=False)
     with pytest.raises(CTMNotConvergedError) as ei:
         _run(_config(unit_cell))
     assert ei.value.site == "gradient"
@@ -249,7 +267,7 @@ def test_an_unconverged_forward_is_the_policys_first(monkeypatch, unit_cell):
 def test_under_warn_the_policy_warns_and_the_gradient_is_refused(
     monkeypatch, unit_cell
 ):
-    _report_residual(monkeypatch, 1.0, forward_converged=False)
+    _report_residual(monkeypatch, _BLOWN_UP, forward_converged=False)
     ctm = CTMConfig(chi=4, on_unconverged="warn")
     history, caught = _run(_config(unit_cell, ctm=ctm))
     assert any(issubclass(w.category, CTMNotConvergedWarning) for w in caught)
@@ -263,9 +281,9 @@ def test_under_warn_the_policy_warns_and_the_gradient_is_refused(
 
 @pytest.mark.parametrize("unit_cell", UNIT_CELLS)
 def test_a_dphi_probe_above_the_ceiling_aborts_the_line_search(monkeypatch, unit_cell):
-    """The step gradient is clean; the dφ probe's solve reports 1.0."""
+    """The step gradient is clean; the dφ probe's solve reports 1e+44."""
     in_search = {"on": False}
-    _report_residual(monkeypatch, 1.0, when=in_search)
+    _report_residual(monkeypatch, _BLOWN_UP, when=in_search)
     outcomes = _dphi_outcomes(monkeypatch, in_search)
     _run(_config(unit_cell, gs_num_steps=1))
     assert outcomes == ["aborted"], f"{unit_cell}: {outcomes}"
@@ -273,7 +291,9 @@ def test_a_dphi_probe_above_the_ceiling_aborts_the_line_search(monkeypatch, unit
 
 def test_a_rejected_probe_is_not_carried_to_the_next_step(monkeypatch):
     monkeypatch.setattr(
-        _cea, "get_last_implicit_ad_diagnostics", lambda: {"adjoint_residual": 1.0}
+        _cea,
+        "get_last_implicit_ad_diagnostics",
+        lambda: {"adjoint_residual": _BLOWN_UP},
     )
     ev = _opt._AcceptedProbeEval(enabled=True, check_adjoint=True)
     cfg = CTMConfig(chi=4)
@@ -292,7 +312,7 @@ def test_a_rejected_probe_is_not_carried_to_the_next_step(monkeypatch):
 
 @pytest.mark.parametrize("unit_cell", UNIT_CELLS)
 def test_an_explicit_ad_run_ignores_a_stale_residual(monkeypatch, unit_cell):
-    _report_residual(monkeypatch, 1.0)
+    _report_residual(monkeypatch, _BLOWN_UP)
     outcomes = _dphi_outcomes(monkeypatch)
     _run(_config(unit_cell, gs_implicit_ad=False, gs_num_steps=1))
     assert _one_kept_probe(outcomes), f"{unit_cell}: {outcomes}"
@@ -320,7 +340,7 @@ def test_a_split_ctm_run_ignores_a_stale_residual(monkeypatch, unit_cell):
     multisite dφ probe fails before any residual check: the fused env that
     seeds it reaches the split sweep (``AttributeError: 'CTMTensorEnv' object
     has no attribute 'T1_ket'``, 2026-12-04).  The split CTM is frozen."""
-    _report_residual(monkeypatch, 1.0)
+    _report_residual(monkeypatch, _BLOWN_UP)
     multisite = unit_cell == "multisite"
     outcomes = _dphi_outcomes(monkeypatch, probe=not multisite)
     ctm = CTMConfig(chi=4, fuse_virtual_legs=False)
