@@ -418,6 +418,65 @@ def _site1_value_and_grad(loss_fn, params, *, enabled: bool, step_index: int, ct
             raise
 
 
+def _adjoint_over_ceiling(diag: dict | None, ctm_cfg) -> float | None:
+    """#1004: the adjoint residual when it is above ``adjoint_residual_ceiling``.
+
+    ``None`` when the ceiling is off, when no solve recorded a residual
+    (``diag`` empty, or no ``adjoint_residual`` key), or when the residual is
+    within the ceiling.  A NaN residual is above it: fails closed, like
+    ``_adjoint_converged``.
+    """
+    ceiling = ctm_cfg.adjoint_residual_ceiling
+    if ceiling is None or not diag:
+        return None
+    residual = diag.get("adjoint_residual")
+    if residual is None or float(residual) <= ceiling:
+        return None
+    return float(residual)
+
+
+def _site1_adjoint_check(
+    step_index: int, ctm_cfg, *, policy: bool, diagnostics: dict | None = None
+) -> None:
+    """#1004 at site 1: refuse a step gradient whose adjoint solve failed.
+
+    Raises ``AdjointResidualError``, a ``CTMRGGradientError``, when the
+    recorded residual is above ``adjoint_residual_ceiling``, so the loop's
+    gradient-error recovery takes the step.  With ``policy`` (the loops that
+    apply #1059 site 1) the forward verdict comes first, as in
+    ``_site1_value_and_grad``: an unconverged forward raises the policy's
+    ``CTMNotConvergedError``, or warns under ``"warn"``.  Call it before the
+    site-1 history entry: a refused step records no energy (#1082).
+    ``diagnostics`` as in ``_site1_forward_info``.
+    """
+    import tenax.algorithms._ctm_energy_ad as _cea
+    from tenax.algorithms._ad_primitives import AdjointResidualError
+
+    d = (
+        diagnostics
+        if diagnostics is not None
+        else _cea.get_last_implicit_ad_diagnostics()
+    )
+    residual = _adjoint_over_ceiling(d, ctm_cfg)
+    if residual is None:
+        return
+    if policy:
+        _site1_forward_info(step_index, ctm_cfg, None, diagnostics=diagnostics)
+    raise AdjointResidualError(residual, ctm_cfg.adjoint_residual_ceiling)
+
+
+def _gradient_error_text(exc) -> str:
+    """Why a ``CTMRGGradientError`` refused a gradient, for the loops' logs."""
+    from tenax.algorithms._ad_primitives import AdjointResidualError
+
+    if isinstance(exc, AdjointResidualError):
+        return (
+            f"adjoint residual {exc.residual:.3e} > adjoint_residual_ceiling "
+            f"{exc.ceiling:.1e}"
+        )
+    return f"Arnoldi precheck: rho(J^T) = {exc.spectral_radius:.4f} >= 1"
+
+
 def _site3_reject(info, ctm_cfg) -> bool:
     """Site 3 of #1059: should a line-search probe forward be rejected?
 
@@ -604,11 +663,17 @@ class _AcceptedProbeEval:
     parameters.
     """
 
-    def __init__(self, enabled: bool, check_policy: bool = False):
+    def __init__(
+        self, enabled: bool, check_policy: bool = False, check_adjoint: bool = False
+    ):
         self._enabled = enabled
         # Apply ``on_unconverged`` to the probe forward (#1059; the 1-site
         # and 2-site optimizers).  The multisite optimizer is not wired yet.
         self._check_policy = enabled and check_policy
+        # Apply ``adjoint_residual_ceiling`` to the probe's backward (#1004):
+        # only where the fused engine runs, since the split CTM's backward
+        # records no residual and a stale one may sit in the diagnostics.
+        self._check_adjoint = enabled and check_adjoint
         self._probe = None
         self._carry = None
         # Forward diagnostics of the probe whose result ``take`` last handed
@@ -638,7 +703,9 @@ class _AcceptedProbeEval:
         Codex P1 on #1070): the
         gradient of an unconverged forward must not steer the line search,
         and a rejected probe is never carried to the next step.  Under
-        ``"warn"`` it warns and returns the grads (legacy).
+        ``"warn"`` it warns and returns the grads (legacy).  With
+        ``check_adjoint`` it also returns None when the adjoint residual of
+        the probe's backward is above ``adjoint_residual_ceiling`` (#1004).
         """
         self._probe = None  # only the latest successful probe can match
         import tenax.algorithms._ctm_energy_ad as _cea
@@ -671,6 +738,11 @@ class _AcceptedProbeEval:
             # module diagnostics before the next step's site-1 check.
             diag = _cea.get_last_implicit_ad_diagnostics()
             if self._check_policy and _probe_forward_rejected(diag, cfg):
+                if plog is not None:
+                    plog.log_dphi(float("inf"), seed_env, diag)
+                return None
+            # #1004: nor may a gradient whose adjoint solve failed.
+            if self._check_adjoint and _adjoint_over_ceiling(diag, cfg) is not None:
                 if plog is not None:
                     plog.log_dphi(float("inf"), seed_env, diag)
                 return None
@@ -1279,7 +1351,8 @@ def optimize_gs_ad(
     or ``gs_log_probes``, and it does not read ``adjoint_solver``,
     ``adjoint_method``, ``adjoint_chain_rule``, ``adjoint_degen_tol``,
     ``adjoint_diag_shift``, ``adjoint_arnoldi_precheck``,
-    ``adjoint_arnoldi_threshold``, ``ad_backward_method``, ``gmres_tol``,
+    ``adjoint_arnoldi_threshold``, ``adjoint_residual_ceiling``,
+    ``ad_backward_method``, ``gmres_tol``,
     ``gmres_restart``, ``gmres_maxiter``, ``gmres_precondition``,
     ``ad_regularize_svd``, ``min_iter``, ``renormalize``,
     ``plateau_patience``, ``probe_max_iter`` or ``probe_conv_tol``, nor the
@@ -2388,7 +2461,9 @@ def _optimize_gs_ad_tensor(
 
     stall_count = 0  # noise recovery: consecutive line search failures
     # HZ dφ evaluation carried into the next step (see _AcceptedProbeEval).
-    _ls_eval = _AcceptedProbeEval(enabled=config.gs_implicit_ad, check_policy=True)
+    _ls_eval = _AcceptedProbeEval(
+        enabled=config.gs_implicit_ad, check_policy=True, check_adjoint=not use_split
+    )
     current_stage_idx = 0
     stage_start_step = 0
 
@@ -2736,6 +2811,11 @@ def _optimize_gs_ad_tensor(
                 )
                 grads = _euclidean_grads(grads)
             if _site1_check:
+                # #1004: refuse a gradient whose adjoint solve failed,
+                # before the step records anything.
+                _site1_adjoint_check(
+                    step + 1, ctm_cfg, policy=True, diagnostics=_reused_diag
+                )
                 _site1_ok = _site1_forward_info(
                     step + 1,
                     ctm_cfg,
@@ -2789,15 +2869,14 @@ def _optimize_gs_ad_tensor(
                 _rolled_back = True  # next step's dE cannot converge
                 continue
             _logger.warning(
-                "[iPEPS-AD] Arnoldi precheck: rho(J^T) = %.4f >= 1 at step %d — "
-                "skipping, triggering stall recovery",
-                exc.spectral_radius,
+                "[iPEPS-AD] %s at step %d — skipping, triggering stall recovery",
+                _gradient_error_text(exc),
                 step,
             )
             if config.gs_verbose:
                 print(
                     f"[iPEPS-AD:1site-tensor] step {step + 1}/{config.gs_num_steps} "
-                    f"rho(J^T)={exc.spectral_radius:.4f} — stall recovery",
+                    f"{_gradient_error_text(exc)} — stall recovery",
                     flush=True,
                 )
             stall_count += 1
@@ -4366,7 +4445,9 @@ def _optimize_gs_ad_tensor_2site(
     prev_grad_flat: jnp.ndarray | None = None
     stall_count = 0  # noise recovery: consecutive line search failures
     # HZ dφ evaluation carried into the next step (see _AcceptedProbeEval).
-    _ls_eval = _AcceptedProbeEval(enabled=config.gs_implicit_ad, check_policy=True)
+    _ls_eval = _AcceptedProbeEval(
+        enabled=config.gs_implicit_ad, check_policy=True, check_adjoint=not use_split_2s
+    )
     current_stage_idx = 0
     stage_start_step = 0
     # Rolling buffer of accepted ``||grad||_2`` for the gradient-spike
@@ -4898,6 +4979,14 @@ def _optimize_gs_ad_tensor_2site(
                     )
                     grads = _euclidean_grads(grads)
                 if _site1_check_2s:
+                    # #1004: refuse a gradient whose adjoint solve failed,
+                    # before the step records anything.
+                    _site1_adjoint_check(
+                        step + 1,
+                        ctm_cfg_2s,
+                        policy=True,
+                        diagnostics=_reused_diag,
+                    )
                     _site1_ok = _site1_forward_info(
                         step + 1,
                         ctm_cfg_2s,
@@ -4950,15 +5039,14 @@ def _optimize_gs_ad_tensor_2site(
                     _rolled_back = True  # next step's dE cannot converge
                     continue
                 _logger.warning(
-                    "[iPEPS-AD] Arnoldi precheck: rho(J^T) = %.4f >= 1 at step %d — "
-                    "skipping, triggering stall recovery",
-                    exc.spectral_radius,
+                    "[iPEPS-AD] %s at step %d — skipping, triggering stall recovery",
+                    _gradient_error_text(exc),
                     step,
                 )
                 if config.gs_verbose:
                     print(
                         f"[iPEPS-AD:2site-tensor] step {step + 1}/{config.gs_num_steps} "
-                        f"rho(J^T)={exc.spectral_radius:.4f} — stall recovery",
+                        f"{_gradient_error_text(exc)} — stall recovery",
                         flush=True,
                     )
                 stall_count += 1
@@ -6244,7 +6332,12 @@ def _optimize_gs_ad_multisite(
     prev_grad_flat: jnp.ndarray | None = None
     stall_count = 0
     # HZ dφ evaluation carried into the next step (see _AcceptedProbeEval).
-    _ls_eval = _AcceptedProbeEval(enabled=config.gs_implicit_ad)
+    # #1004: the residual ceiling, where the fused implicit-AD engine runs
+    # (the split CTM's backward records no residual).
+    _adjoint_check = config.gs_implicit_ad and ctm_cfg.fuse_virtual_legs
+    _ls_eval = _AcceptedProbeEval(
+        enabled=config.gs_implicit_ad, check_adjoint=_adjoint_check
+    )
     current_stage_idx = 0
     stage_start_step = 0
 
@@ -6350,17 +6443,24 @@ def _optimize_gs_ad_multisite(
             else:
                 energy_val, grads = jax.value_and_grad(loss_fn)(params)
                 grads = _euclidean_grads(grads)
+            if _adjoint_check:
+                # #1004; no #1059 site 1 on this loop, so no policy first.
+                _site1_adjoint_check(
+                    step + 1,
+                    ctm_cfg,
+                    policy=False,
+                    diagnostics=_ls_eval.reused_diagnostics,
+                )
         except CTMRGGradientError as exc:
             _logger.warning(
-                "[iPEPS-AD] Arnoldi precheck: rho(J^T) = %.4f >= 1 at step %d — "
-                "skipping, triggering stall recovery",
-                exc.spectral_radius,
+                "[iPEPS-AD] %s at step %d — skipping, triggering stall recovery",
+                _gradient_error_text(exc),
                 step,
             )
             if config.gs_verbose:
                 print(
                     f"[iPEPS-AD:multisite] step {step + 1}/{config.gs_num_steps} "
-                    f"rho(J^T)={exc.spectral_radius:.4f} — stall recovery",
+                    f"{_gradient_error_text(exc)} — stall recovery",
                     flush=True,
                 )
             stall_count += 1

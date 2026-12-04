@@ -205,6 +205,21 @@ class CTMConfig:
                             resolved (#772/#778).  Two-sided — raising it past
                             genuinely-weighted directions breaks the
                             equations.
+        adjoint_residual_ceiling: Largest relative residual
+                            ``||(I - J^T) lam - b|| / ||b||`` of the
+                            implicit-AD adjoint solve at which the 1x1,
+                            2-site and multisite optimizers still use the
+                            gradient (#1004).  The default ``1.0`` refuses
+                            a NaN residual and a ``lam`` worse than
+                            ``lam = 0``; ``lam = 0`` itself records exactly
+                            ``1.0`` and is used.  Above the ceiling a
+                            step gradient goes to the gradient-error
+                            recovery (``stop_reason="ctm_error_budget"``
+                            once ``gs_stall_recovery_retries`` is spent)
+                            and a Hager-Zhang dphi probe stops the line
+                            search.  ``None`` turns the check off; a value
+                            below ``gmres_tol`` raises ``ValueError``.
+                            Read by the fused implicit-AD engine only.
     """
 
     chi: int = 20
@@ -492,6 +507,23 @@ class CTMConfig:
     # See tenax.algorithms._ctm_convergence_policy.  Appended at the end to
     # preserve positional CTMConfig ABI.
     on_unconverged: Literal["raise", "warn"] = "raise"
+    # Refuse an implicit-AD gradient whose adjoint solve ended above this
+    # relative residual ||(I - J^T) lam - b|| / ||b|| (#1004).  Between
+    # gmres_tol and the ceiling the backward only warns, as before.  Above it
+    # the 1x1, 2-site and multisite optimizers do not use the gradient: a step
+    # gradient goes to the gradient-error recovery (rollback to the best point,
+    # or a noise kick; stop_reason "ctm_error_budget" once the retry budget is
+    # spent), and a Hager-Zhang dphi probe ends the line search with the best
+    # converged phi point.  The default 1.0 refuses a NaN residual and a lam
+    # worse than lam = 0.  The GMRES solve keeps the best of its iterates,
+    # with lam = 0 as the incumbent, so lam = 0 records exactly 1.0 and its
+    # gradient (the frozen-environment one) is used.  A lower ceiling also
+    # refuses solves that beat lam = 0 without converging: 1e-2 stalled the
+    # #1004 replay (docs/guide/tuning.md).
+    # None turns the check off.  Must not be below gmres_tol.  Read by the
+    # fused implicit-AD engine only.  Appended at the end to preserve
+    # positional CTMConfig ABI.
+    adjoint_residual_ceiling: float | None = 1.0
 
     def effective_forward_gauge(self, *, implicit_ad: bool) -> str:
         """This config's concrete gauge on an (implicit / other) AD path.
@@ -719,6 +751,15 @@ class CTMConfig:
             raise ValueError(
                 "rel_floor must be None or lie in (0, 1) -- it is a relative "
                 f"clamp on the retained spectrum; got {self.rel_floor}"
+            )
+        ceiling = self.adjoint_residual_ceiling
+        if ceiling is not None and not (ceiling > 0 and ceiling >= self.gmres_tol):
+            # Written so that NaN fails too.
+            raise ValueError(
+                "adjoint_residual_ceiling must be None or a relative residual "
+                f">= gmres_tol ({self.gmres_tol:g}); got {ceiling!r}. Below "
+                "gmres_tol it would refuse adjoint solves that met their own "
+                "tolerance."
             )
 
 

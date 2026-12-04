@@ -7,6 +7,8 @@ These pieces are deliberately CTM-agnostic so that low-level CTM modules
 
 What lives here:
   - :class:`CTMRGGradientError` — sentinel exception.
+  - :class:`AdjointResidualError` — its subclass for an unconverged adjoint
+    solve (#1004).
   - :func:`_fix_svd_signs` — gauge-fix SVD vectors.
   - :func:`truncated_svd_ad` (+ helpers) — Lorentzian-regularized truncated SVD.
   - :func:`truncated_svd_ad_vh_only` — half-SVD variant returning ``(s, Vh)``.
@@ -39,6 +41,25 @@ class CTMRGGradientError(RuntimeError):
         self.spectral_radius = spectral_radius
         super().__init__(
             f"CTM adjoint non-contractive: spectral radius {spectral_radius:.4f} >= 1.0"
+        )
+
+
+class AdjointResidualError(CTMRGGradientError):
+    """Raised when a step gradient's adjoint solve ended above the ceiling (#1004).
+
+    ``residual`` is the relative residual ``||(I - J^T) lam - b|| / ||b||`` of
+    the solve, and ``ceiling`` is ``CTMConfig.adjoint_residual_ceiling``.  A
+    subclass, so the optimizers' ``CTMRGGradientError`` recovery takes it
+    unchanged.  It has no spectral radius: nothing measured one.
+    """
+
+    def __init__(self, residual: float, ceiling: float):
+        self.residual = residual
+        self.ceiling = ceiling
+        RuntimeError.__init__(
+            self,
+            f"CTM adjoint solve not converged: relative residual {residual:.3e} "
+            f"> adjoint_residual_ceiling {ceiling:.1e}",
         )
 
 

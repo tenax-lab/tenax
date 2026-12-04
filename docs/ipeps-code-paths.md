@@ -481,7 +481,8 @@ problem.  PR #301 (adaptive Lorentzian broadening in the
 | 2-site L-BFGS at χ=8              | **Working**      | ``E_best ≈ -0.6602`` at D=2 with Lorentzian projector backward (issue #299 closed; post-convergence re-eval tracked separately by #317). |
 | Lorentzian projector backward     | **Aspirational** | ``CTMConfig`` documents auto-promotion of ``"auto"`` to ``"lorentzian"`` when ``gs_implicit_ad=False`` + ``projector_method="eigh"``, but the ``"auto"`` resolver is **not yet implemented** (see ``_ctm_projector.py`` "Task 8 will resolve 'auto'"); ``"auto"`` currently behaves as ``"standard"``. Setting ``projector_backward="lorentzian"`` explicitly works. |
 | 2x2 projector response (``"flow"``) | **Working** | ``projector_backward="flow"`` lets the 2x2 plaquette projectors' ``dP/dA`` reach the gradient (#983). ``"auto"`` resolves to it on implicit AD with the ``"bond_phase"`` gauge (#1028): relative AD-vs-FD error at D=3, χ=16/32 went from 6.8–74% frozen to 1–5e-6 flowing, adjoint residual ~3e-11. Elsewhere ``"auto"`` freezes; pass ``"flow"`` explicitly on explicit AD (``ctm_energy_explicit`` AD/FD 0.229..0.928 frozen vs 0.944..0.994 flowing). |
-| Adjoint Arnoldi precheck          | **Working**      | ``adjoint_arnoldi_precheck=True`` (default) probes ``J^T``'s spectral radius before the Krylov solve; falls back to a regularized solve when ``> adjoint_arnoldi_threshold`` (default 5.0). |
+| Adjoint Arnoldi precheck          | **Legacy only**  | ``optimize_gs_ad`` passes ``arnoldi_precheck=False`` and never reads ``adjoint_arnoldi_precheck``. Only the legacy ``ad_utils`` backward reads it (default ``True``): it raises ``CTMRGGradientError`` when ``ρ(J^T) >= adjoint_arnoldi_threshold`` (default 5.0). There is no regularized fallback. |
+| Adjoint residual ceiling          | **Working**      | ``adjoint_residual_ceiling=1.0`` (default): the 1-site, 2-site and multisite optimizers do not use a gradient whose adjoint solve ended above it, that is a NaN residual or a λ worse than λ = 0. A step gradient goes to the gradient-error recovery, and a dφ probe stops the line search (#1004). Fused implicit AD only. |
 | Adjoint Tikhonov damping          | **Working**      | ``adjoint_tikhonov`` (default ``1e-6``) adds ``+τI`` to ``(I − J^T)`` to prevent Krylov stalls near a well-converged GS. |
 | Auto-χ_E bump (variPEPS §2.8.2)  | **Working**      | ``CTMConfig(chi_auto_bump=True, chi_auto_bump_eps=1e-5, chi_auto_bump_step=2, chi_max=N)``. Dense single-site path only; SymmetricTensor + multisite are follow-up issues. |
 | Split CTM forward (raw arrays)    | **Working**      | ``ctm_split()``; no library code calls it (see Other Entry Points). |
@@ -540,8 +541,9 @@ for the full benchmark table and the projector × gauge comparison matrix.
 | Adjoint max iters     | ``adjoint_maxiter``         | ``50``           | reference-mode only                  |
 | Adjoint tol           | ``adjoint_tol``             | ``1e-8``         | reference-mode only                  |
 | Adjoint Tikhonov      | ``adjoint_tikhonov``        | ``1e-6``         | ``0.0`` for strictly exact adjoint; raise to 1e-4…1e-3 near a well-converged GS |
-| Adjoint Arnoldi precheck | ``adjoint_arnoldi_precheck`` | ``True``    | spectral-radius probe before Krylov solve |
-| Adjoint Arnoldi threshold | ``adjoint_arnoldi_threshold`` | ``5.0``   | fall back to regularized solve when ρ(J^T) exceeds this |
+| Adjoint Arnoldi precheck | ``adjoint_arnoldi_precheck`` | ``True``    | legacy ``ad_utils`` backward only; ``optimize_gs_ad`` does not run it |
+| Adjoint Arnoldi threshold | ``adjoint_arnoldi_threshold`` | ``5.0``   | the legacy backward raises ``CTMRGGradientError`` at ρ(J^T) ≥ this |
+| Adjoint residual ceiling | ``adjoint_residual_ceiling`` | ``1.0``    | ``None`` = off; refuse a gradient whose adjoint residual is above it (#1004) |
 | Warmup steps          | ``gs_explicit_ad_warmup``   | ``3``            | stop_gradient CTM steps (explicit AD) |
 | Backprop steps        | ``gs_explicit_ad_steps``    | ``20``           | differentiable CTM steps (explicit AD) |
 | AD projector override | ``gs_projector_method``     | ``None``         | ``"qr"`` (recommended for explicit AD); implicit AD requires ``"svd"`` |

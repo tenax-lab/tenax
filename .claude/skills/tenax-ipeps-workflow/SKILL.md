@@ -368,11 +368,16 @@ prefer `ctmrg_heuristic_increase_chi`.
   optimizer wiring was measured on the dense engine at D=2 only; the
   symmetric and multisite engines are untested there, and symmetric U(1)
   iPEPS-AD at D≥3 is **not** certified (#1101).
-- **Arnoldi precheck** (`adjoint_arnoldi_precheck=True`, default): for
-  implicit AD, checks the spectral radius ρ(J^T) of the CTM Jacobian
-  before the backward pass. If ρ ≥ `adjoint_arnoldi_threshold` (default 5.0),
-  raises `CTMRGGradientError` so the optimizer can recover via stall recovery
-  instead of silently diverging.
+- **Adjoint residual ceiling** (`adjoint_residual_ceiling=1.0`, default,
+  #1004): when the implicit-AD adjoint solve ends above this relative
+  residual, the optimizer does not use the gradient. The default refuses a
+  NaN residual and a λ worse than λ = 0; λ = 0 records exactly 1.0 and is
+  used. A lower value also refuses solves that beat λ = 0 without
+  converging (`1e-2` stalled the #1004 replay). A step gradient goes
+  to stall recovery (`stop_reason="ctm_error_budget"` when the budget is
+  spent), and a line-search probe stops the search. `None` turns it off.
+  The Arnoldi precheck (`adjoint_arnoldi_precheck`) does not run under
+  `optimize_gs_ad`; only the legacy `ad_utils` backward reads it.
 
 - **First gradient takes hours at D≥3 (symmetric tensors)**: that is XLA
   compiling the implicit-AD backward, not the solve; later steps take
@@ -713,7 +718,7 @@ print(f"Final energy: {E:.8f}")
 | 2-site AD drifts to unphysical energy | Unconstrained 2-site optimizer | Use `gs_c4v=True` (shared-tensor sublattice rotation) |
 | AD gradients noisy/chaotic | eigh projector + explicit AD | Switch to `projector_method="qr"` |
 | Implicit VJP backward diverges | ρ(J^T) ≫ 1 at CTM fixed point | Increase χ, or switch to explicit AD (`gs_implicit_ad=False`) |
-| `CTMRGGradientError` raised | Arnoldi precheck detected ρ ≥ threshold | Increase χ, or switch to explicit AD path |
+| `stop_reason="ctm_error_budget"`; log says `adjoint residual ... > adjoint_residual_ceiling` | The implicit-AD adjoint solve returned NaN or a λ worse than λ = 0, or missed a lowered ceiling (#1004) | Increase χ, or switch to explicit AD path |
 | NaN at large chi (chi>16) | eigh backward without regularization | Use QR projectors; on explicit AD with eigh, `"auto"` already promotes to `projector_backward="lorentzian"` |
 | First AD step takes hours, later steps seconds | Backward compile (symmetric D≥3) | Keep the default `adjoint_chain_rule="auto"` (not `"separate"`); keep the compilation cache on |
 | CTM not converging | χ too small or max_iter too low | Increase both; `ctmrg_heuristic_increase_chi=True` (+ `chi_max`) grows χ in-CTM (`chi_ramp` is deprecated) |

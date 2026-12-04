@@ -924,6 +924,11 @@ _FILE_MARKERS = {
     # ``core``: it reads every exit of the three default AD loops.  Mechanism
     # tests only (mocked line searches, a raised CTM error), D=2 chi=4.
     "test_ad_stop_reason.py": "core",
+    # A step gradient or dφ probe whose adjoint solve ended above
+    # CTMConfig.adjoint_residual_ceiling is refused (#1004).  ``core``: it
+    # gates every implicit-AD optimizer step.  Mechanism tests only (a mocked
+    # residual), D=2 chi=4, one or two steps.
+    "test_adjoint_residual_ceiling_1004.py": "core",
     # The metric preconditioner normalises N by <A|N|A> so g' is invariant to
     # the CTM environment's arbitrary overall scale (phase vs bond_phase
     # differed by ~40%).  ``core``: it shapes every default (gs_metric_precond
