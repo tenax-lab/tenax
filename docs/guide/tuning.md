@@ -154,6 +154,23 @@ BiCGStab → GMRES (automatic fallback).
 - `adjoint_maxiter=50` is tight. Raise to `200+` for tight `adjoint_tol`
   or ill-conditioned systems.
 
+### `CTMConfig.adjoint_residual_ceiling` (default `1e-2`)
+
+The largest relative adjoint residual ‖(I − Jᵀ)λ − b‖ / ‖b‖ at which the
+1-site, 2-site and multisite optimizers still use an implicit-AD gradient
+(#1004). Above it, a step gradient goes to the gradient-error recovery
+(`gs_stall_recovery`; `stop_reason="ctm_error_budget"` when the budget is
+spent), and a Hager-Zhang dφ probe stops the line search. Between
+`gmres_tol` and the ceiling the gradient is used, with a warning.
+
+- A residual of 1.0 means that the solve did no better than λ = 0: the
+  gradient has no environment response.
+- `None` turns the check off, which gives the behaviour before #1004.
+- A ceiling below `gmres_tol` raises `ValueError`. The fused implicit-AD
+  engine is the only reader.
+
+See "Adjoint residual ceiling" in `docs/guide/algorithms/ipeps_ad_paths.md`.
+
 ---
 
 ## Optimizer knobs

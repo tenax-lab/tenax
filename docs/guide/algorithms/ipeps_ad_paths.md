@@ -296,18 +296,45 @@ graph in memory).
 > accepts it but applies no forward gauge (#1074); only the legacy
 > ``ad_utils`` paths apply sigma alignment.
 
-**Arnoldi spectral-radius precheck** (enabled by default):
+**Adjoint residual ceiling** (`adjoint_residual_ceiling`, default `1e-2`,
+#1004):
 
-When `adjoint_arnoldi_precheck=True` (default), the backward pass runs 20
-Arnoldi iterations on J^T before solving the adjoint system.  If ρ(J^T) ≥ 1,
-a `CTMRGGradientError` is raised and the optimizer triggers stall recovery
-(noise kick or L-BFGS reset).  This prevents wasting iterations on a
-divergent Neumann/GMRES solve.
+The backward solves (I − Jᵀ)λ = b, with b = ∂E/∂env, and records the
+relative residual ‖(I − Jᵀ)λ − b‖ / ‖b‖ of the λ that it uses. A solve that
+misses `gmres_tol` logs a warning. When the residual is also above
+`adjoint_residual_ceiling`, the 1-site, 2-site and multisite optimizers do
+not use the gradient:
 
-Inspired by variPEPS (Naumann et al., arXiv:2308.12358) which uses the same
-Arnoldi precheck → GMRES fallback pattern.  Set
-`adjoint_arnoldi_precheck=False` to disable (e.g. for benchmarking the raw
-solver).
+- A step gradient raises `AdjointResidualError`, a `CTMRGGradientError`, and
+  the gradient-error recovery of the loop takes the step. Under
+  `gs_stall_recovery="reset"` (the default) the loop rolls back to the best
+  point. When the refusals spend `gs_stall_recovery_retries`, the run ends
+  with `stop_reason="ctm_error_budget"`. Under the legacy `"noise"` the loop
+  kicks the tensor up to `gs_noise_recovery_retries` times. After that it
+  does not kick and does not stop, so each remaining step evaluates the same
+  point again.
+- A Hager-Zhang dφ probe gives no gradient. The line search stops and returns
+  the best φ point that it found, as when its iterations run out.
+
+A residual of 1.0 means that the solve did no better than λ = 0, which drops
+the response of the environment from the gradient. In the 2026-11-20 replay
+of #1004 (3-site cell, D=2, χ=8), 21 of the 24 adjoint warnings were at 1.0,
+and the optimizer accepted every step. On an A100 the original report showed
+residuals of 1e+44. Between `gmres_tol` and the ceiling the gradient is used,
+as before. `None` turns the check off, and a ceiling below `gmres_tol` raises
+`ValueError`. Only the fused engine of this path reads the setting: the split
+CTM (`fuse_virtual_legs=False`) records no residual, and the other paths do
+not use this backward.
+
+**Arnoldi spectral-radius precheck** (not run by `optimize_gs_ad`):
+
+`adjoint_arnoldi_precheck` defaults to `True`, but `optimize_gs_ad` does not
+read it. The loss passes `arnoldi_precheck=False` to the fused engine
+(`ipeps_ad_policy.py`), so no optimizer step runs the precheck. Only the
+legacy `ad_utils` implicit backward reads the two settings: it runs 20
+Arnoldi iterations on Jᵀ and raises `CTMRGGradientError` when
+ρ(Jᵀ) ≥ `adjoint_arnoldi_threshold` (default 5.0). Inspired by variPEPS
+(Naumann et al., arXiv:2308.12358).
 
 This is the YASTN approach (arXiv:2311.11894), adapted for JAX. It is what
 runs unless you set `gs_implicit_ad=False`. Reach for Path 1 when you want
@@ -697,7 +724,8 @@ A, env, E = optimize_gs_ad(sublattice_rotate_gate(heisenberg_gate()),
   `gs_log_probes`. Not read: `adjoint_solver`, `adjoint_method`,
   `adjoint_chain_rule`, `adjoint_degen_tol`, `adjoint_diag_shift`,
   `adjoint_arnoldi_precheck`, `adjoint_arnoldi_threshold`,
-  `ad_backward_method`, `gmres_tol`, `gmres_restart`, `gmres_maxiter`,
+  `adjoint_residual_ceiling`, `ad_backward_method`, `gmres_tol`,
+  `gmres_restart`, `gmres_maxiter`,
   `gmres_precondition`, `ad_regularize_svd`, `min_iter`, `renormalize`,
   `plateau_patience`, `probe_max_iter`, `probe_conv_tol`. The GMRES
   restart length is fixed at 30, the SVD and eigh backwards are always
@@ -1433,7 +1461,7 @@ return `converged=False`.
 | `"converged"` | the `gs_conv_criterion` test passed | all |
 | `"max_steps"` | it ran all `gs_num_steps` steps (also `gs_num_steps=0`) | all |
 | `"stall_budget"` | failed line searches spent `gs_stall_recovery_retries` | 1-site, 2-site, multisite, charged C4v |
-| `"ctm_error_budget"` | `CTMRGGradientError` resets (Arnoldi precheck) spent the same budget | 1-site, 2-site, multisite |
+| `"ctm_error_budget"` | refused gradients (an adjoint residual above `adjoint_residual_ceiling`, #1004) spent the same budget | 1-site, 2-site, multisite |
 | `"energy_rise_budget"` | `gs_reject_energy_rise` rejects spent the same budget | 1-site, 2-site, multisite |
 | `"energy_rise_retry"` | the energy rose again on the retry from `best_params` | 1-site, 2-site, multisite |
 | `"chi_ceiling_bailout"` | chi stayed at `chi_max` for `gs_chi_ceiling_bailout` steps | 2-site |
