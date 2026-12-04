@@ -38,6 +38,7 @@ from tenax.algorithms._ctm_convergence_policy import (
     CTMNotConvergedError,
     CTMNotConvergedWarning,
 )
+from tenax.algorithms._ipeps_optimize_shared import _wrap_as_dense_tensor
 from tenax.algorithms._line_search import LineSearchAborted
 from tenax.algorithms.ipeps_config import CTMConfig, iPEPSConfig
 
@@ -110,16 +111,40 @@ def _report_residual(monkeypatch, residual, *, when=None, **extra):
     monkeypatch.setattr(_cea, "get_last_implicit_ad_diagnostics", fake)
 
 
-def _count_searches(monkeypatch):
-    calls = {"n": 0}
-    real = _ls_mod.hager_zhang_line_search
+def _dphi_outcomes(monkeypatch, in_search=None, *, probe=True):
+    """Replace the Hager-Zhang search by one dφ probe at ``alpha_init``.
 
-    def counting(*args, **kwargs):
-        calls["n"] += 1
-        return real(*args, **kwargs)
+    Returns one outcome per line search: the probe's value, or ``"aborted"``
+    when the probe stopped the search; empty when no line search ran.  The
+    search then fails at alpha 0.  ``in_search["on"]`` is true while the
+    probe runs.  With ``probe=False`` the outcome is ``"searched"`` and no
+    probe runs.  The real search may make no dφ probe at all
+    (``bracket_only_phi``), so it cannot show that a probe was kept.
+    """
+    outcomes = []
 
-    monkeypatch.setattr(_ls_mod, "hager_zhang_line_search", counting)
-    return calls
+    def _hz(_phi, dphi, phi0, _slope, **kwargs):
+        if not probe:
+            outcomes.append("searched")
+            return 0.0, phi0, False
+        if in_search is not None:
+            in_search["on"] = True
+        try:
+            outcomes.append(dphi(kwargs["alpha_init"]))
+        except LineSearchAborted:
+            outcomes.append("aborted")
+        finally:
+            if in_search is not None:
+                in_search["on"] = False
+        return 0.0, phi0, False
+
+    monkeypatch.setattr(_ls_mod, "hager_zhang_line_search", _hz)
+    return outcomes
+
+
+def _one_kept_probe(outcomes):
+    """The step gradient was used (a line search ran) and so was its probe."""
+    return len(outcomes) == 1 and outcomes[0] != "aborted"
 
 
 # --- the setting ---------------------------------------------------------
@@ -180,10 +205,10 @@ def test_a_step_gradient_above_the_ceiling_ends_on_the_budget(
     """Every gradient reports residual 1.0 (λ = 0): the first step gradient is
     refused before any line search, and with no retry left the run ends."""
     _report_residual(monkeypatch, 1.0)
-    searches = _count_searches(monkeypatch)
+    outcomes = _dphi_outcomes(monkeypatch)
     with caplog.at_level(logging.WARNING):
         history, _ = _run(_config(unit_cell))
-    assert searches["n"] == 0, f"{unit_cell}: the refused gradient was stepped on"
+    assert outcomes == [], f"{unit_cell}: the refused gradient was stepped on"
     assert history["stop_reason"] == "ctm_error_budget"
     assert history["energies"] == []
     assert "1.000e+00" in caplog.text, "the log does not name the residual"
@@ -201,9 +226,9 @@ def test_a_gradient_within_the_ceiling_is_stepped_on(
     else:
         ctm = CTMConfig(chi=4, adjoint_residual_ceiling=ceiling)
     _report_residual(monkeypatch, residual)
-    searches = _count_searches(monkeypatch)
+    outcomes = _dphi_outcomes(monkeypatch)
     history, _ = _run(_config(unit_cell, ctm=ctm, gs_num_steps=1))
-    assert searches["n"] == 1, f"{unit_cell}: {searches['n']} line searches"
+    assert _one_kept_probe(outcomes), f"{unit_cell}: {outcomes}"
     assert history["stop_reason"] != "ctm_error_budget"
 
 
@@ -240,19 +265,7 @@ def test_a_dphi_probe_above_the_ceiling_aborts_the_line_search(monkeypatch, unit
     """The step gradient is clean; the dφ probe's solve reports 1.0."""
     in_search = {"on": False}
     _report_residual(monkeypatch, 1.0, when=in_search)
-    outcomes = []
-
-    def _hz(_phi, dphi, phi0, _slope, **kwargs):
-        in_search["on"] = True
-        try:
-            outcomes.append(dphi(kwargs["alpha_init"]))
-        except LineSearchAborted:
-            outcomes.append("aborted")
-        finally:
-            in_search["on"] = False
-        return 0.0, phi0, False
-
-    monkeypatch.setattr(_ls_mod, "hager_zhang_line_search", _hz)
+    outcomes = _dphi_outcomes(monkeypatch, in_search)
     _run(_config(unit_cell, gs_num_steps=1))
     assert outcomes == ["aborted"], f"{unit_cell}: {outcomes}"
 
@@ -270,21 +283,48 @@ def test_a_rejected_probe_is_not_carried_to_the_next_step(monkeypatch):
 
 
 # --- engines that record no residual -------------------------------------
+#
+# A residual that a fused backward left in the diagnostics stays there: these
+# engines neither write nor pop it.  Neither the step gradient nor the dφ
+# probe of their runs may be refused on it.
 
 
-# ``slow``: the split CTM compiles its own forward and backward, 53 s (1x1)
-# and 72 s (2-site) on 12 CPU cores, and it guards an experimental path.
-@pytest.mark.slow
-@pytest.mark.parametrize("unit_cell", ["1x1", "2site"])
-def test_a_split_ctm_run_ignores_a_stale_residual(monkeypatch, unit_cell):
-    """The split CTM's backward writes no ``adjoint_residual``, so the value a
-    fused backward left in the diagnostics must not refuse its steps.  Real
-    start: the split backward cannot take a complex one (its lambda norm calls
-    ``float`` on a complex sum)."""
+@pytest.mark.parametrize("unit_cell", UNIT_CELLS)
+def test_an_explicit_ad_run_ignores_a_stale_residual(monkeypatch, unit_cell):
     _report_residual(monkeypatch, 1.0)
-    searches = _count_searches(monkeypatch)
+    outcomes = _dphi_outcomes(monkeypatch)
+    _run(_config(unit_cell, gs_implicit_ad=False, gs_num_steps=1))
+    assert _one_kept_probe(outcomes), f"{unit_cell}: {outcomes}"
+
+
+def _real_start(unit_cell):
+    """A real start: the split backward cannot take a complex one (its lambda
+    norm calls ``float`` on a complex sum)."""
+    if unit_cell == "1x1":
+        return _real_site(0)
+    if unit_cell == "2site":
+        return (_real_site(0), _real_site(1))
+    return {
+        "a": _wrap_as_dense_tensor(_real_site(0)),
+        "b": _wrap_as_dense_tensor(_real_site(1)),
+    }
+
+
+# ``slow``: the split CTM compiles its own forward and backward, 17-72 s per
+# case on 12 CPU cores (2026-12-04), and it guards an experimental path.
+@pytest.mark.slow
+@pytest.mark.parametrize("unit_cell", UNIT_CELLS)
+def test_a_split_ctm_run_ignores_a_stale_residual(monkeypatch, unit_cell):
+    """On the multisite cell only the step gradient is checked.  A split
+    multisite dφ probe fails before any residual check: the fused env that
+    seeds it reaches the split sweep (``AttributeError: 'CTMTensorEnv' object
+    has no attribute 'T1_ket'``, 2026-12-04).  The split CTM is frozen."""
+    _report_residual(monkeypatch, 1.0)
+    multisite = unit_cell == "multisite"
+    outcomes = _dphi_outcomes(monkeypatch, probe=not multisite)
     ctm = CTMConfig(chi=4, fuse_virtual_legs=False)
-    init = _real_site(0) if unit_cell == "1x1" else (_real_site(0), _real_site(1))
-    history, _ = _run(_config(unit_cell, ctm=ctm, gs_num_steps=1), init)
-    assert searches["n"] == 1, f"{unit_cell}: {searches['n']} line searches"
-    assert history["stop_reason"] != "ctm_error_budget"
+    _run(_config(unit_cell, ctm=ctm, gs_num_steps=1), _real_start(unit_cell))
+    if multisite:
+        assert outcomes == ["searched"], outcomes
+    else:
+        assert _one_kept_probe(outcomes), f"{unit_cell}: {outcomes}"
