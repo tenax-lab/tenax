@@ -185,11 +185,17 @@ def test_the_residual_against_the_default_ceiling(diag, expected):
 
 
 @pytest.mark.parametrize(
-    "residual, expected", [(0.0101, 0.0101), (0.01, None), (1e-9, None)]
+    "diag, expected",
+    [
+        ({"adjoint_residual": 0.0101}, 0.0101),
+        ({"adjoint_residual": 0.01}, None),  # at the ceiling: kept
+        ({"adjoint_residual": 1e-9}, None),
+        ({"forward_converged": True}, None),  # no adjoint solve recorded
+    ],
 )
-def test_an_opt_in_ceiling_refuses_above_it(residual, expected):
+def test_an_opt_in_ceiling_refuses_above_it(diag, expected):
     cfg = CTMConfig(adjoint_residual_ceiling=1e-2)
-    assert _opt._adjoint_over_ceiling({"adjoint_residual": residual}, cfg) == expected
+    assert _opt._adjoint_over_ceiling(diag, cfg) == expected
 
 
 def test_a_nan_residual_is_over_the_ceiling():
