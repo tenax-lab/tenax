@@ -169,7 +169,8 @@ def test_a_ceiling_at_gmres_tol_is_accepted():
         ({"adjoint_residual": 0.0101}, 0.0101),
         ({"adjoint_residual": 0.01}, None),  # at the ceiling: kept
         ({"adjoint_residual": 1e-9}, None),
-        ({}, None),  # no solve measured one
+        ({}, None),  # empty diagnostics
+        ({"forward_converged": True}, None),  # a forward ran, no adjoint solve
         (None, None),  # no diagnostics at all
     ],
 )
