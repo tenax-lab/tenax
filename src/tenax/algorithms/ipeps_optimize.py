@@ -1056,12 +1056,43 @@ def _rise_chi(ctm_cfg, envs) -> int | None:
         return None
 
 
+_RISE_NOISE_PER_CONV_TOL: float = 1.0
+"""The ``gs_reject_energy_rise`` threshold per unit of ``CTMConfig.conv_tol``.
+
+Two converged CTMs at one point, one started cold and one warm from a nearby
+point, give energies up to 0.071 × ``conv_tol`` apart (#1224: Heisenberg J=1,
+1x1 states at D=2 and D=3, χ=16 to 48).  The element-wise stop leaves the
+tail of a geometric series, and the start sets its sign.  One ``conv_tol`` is
+14 times that spread, and still far below a false accept like the +1.5e-4 of
+#1166.  Tied to the J=1 convention, like ``_STALL_NOISE_FLOOR``.
+"""
+
+
+def _energy_rise_threshold(pending: tuple | None, conv_tol: float | None) -> float:
+    """The rise above φ0 that ``gs_reject_energy_rise`` rejects (#1224).
+
+    The CTM energy noise is linear in ``conv_tol``.  φ0 was converged at the
+    tolerance recorded in ``pending`` (``(φ0, χ, conv_tol)``), and the energy
+    it is compared with at ``conv_tol``.  ``gs_ctm_conv_tol_schedule`` can
+    change the tolerance in between, so the larger one counts.  A ``pending``
+    checkpointed before #1224 is ``(φ0, χ)``, with no tolerance.  Never below
+    the stall noise floor, which is also the threshold when no tolerance is
+    known.
+    """
+    recorded = pending[2] if pending is not None and len(pending) > 2 else None
+    tols = [t for t in (recorded, conv_tol) if t is not None]
+    if not tols:
+        return _STALL_NOISE_FLOOR
+    return max(_STALL_NOISE_FLOOR, _RISE_NOISE_PER_CONV_TOL * max(tols))
+
+
 def _accepted_step_rose(
     energy: float,
-    pending: tuple[float, int | None] | None,
+    pending: tuple | None,
     *,
     chi: int | None,
     rolled_back: bool,
+    threshold: float = _STALL_NOISE_FLOOR,
 ) -> bool:
     """True iff the converged energy at a line-search-accepted point is above
     that line search's φ0 (``gs_reject_energy_rise``).
@@ -1070,18 +1101,20 @@ def _accepted_step_rose(
     that stops on a CTM plateau can report a decrease that the converged
     fixed point does not have.  ``energy`` is the next step's converged
     gradient-forward energy at the accepted point.  ``pending`` is
-    ``(φ0, χ)`` recorded at the accept, or ``None`` when the previous step
+    ``(φ0, χ, conv_tol)`` recorded at the accept (``(φ0, χ)`` from a
+    checkpoint written before #1224), or ``None`` when the previous step
     accepted nothing.  A rollback since the accept (the point is now
     ``best_params``, not the trial) or a χ change (energies at two χ are not
     comparable; ``None`` is an unknown χ, see ``_rise_chi``) disarms the
-    check.  A rise must exceed the stall noise floor.
+    check.  A rise must exceed ``threshold``; the loops pass
+    ``_energy_rise_threshold``, since a smaller rise is CTM noise (#1224).
     """
     if pending is None or rolled_back:
         return False
-    phi0, chi0 = pending
+    phi0, chi0 = pending[0], pending[1]
     if chi is None or chi0 is None or chi != chi0:
         return False
-    return _is_real_decrease(phi0, energy)
+    return _is_real_decrease(phi0, energy, noise=threshold)
 
 
 def _log_energy_rise_reject(
@@ -1093,12 +1126,14 @@ def _log_energy_rise_reject(
     n: int,
     retries: int,
     verbose: bool,
+    *,
+    threshold: float,
 ) -> None:
     msg = (
         f"[iPEPS-AD:{tag}] step {step + 1}/{num_steps} energy rose after an "
         f"accepted line search: phi0={phi0:.10f} -> E={energy:.10f} "
-        f"(+{energy - phi0:.3e}); rollback to best, clear history "
-        f"(reject {n}/{retries + 1})"
+        f"(+{energy - phi0:.3e} > threshold {threshold:.1e}); rollback to best, "
+        f"clear history (reject {n}/{retries + 1})"
     )
     _logger.warning(msg)
     if verbose:
@@ -2964,11 +2999,13 @@ def _optimize_gs_ad_tensor(
         # ends here, so a step that skips its line search (convergence, a chi
         # stage advance) does not hand it on.
         _retry_step, _rise_retry = _rise_retry, False
+        _rise_threshold = _energy_rise_threshold(_pending, ctm_cfg.conv_tol)
         if config.gs_reject_energy_rise and _accepted_step_rose(
             energy_float,
             _pending,
             chi=_rise_chi(ctm_cfg, _env_cache.get("envs")),
             rolled_back=_rolled_back,
+            threshold=_rise_threshold,
         ):
             _rise_rejects += 1
             _log_energy_rise_reject(
@@ -2980,6 +3017,7 @@ def _optimize_gs_ad_tensor(
                 _rise_rejects,
                 config.gs_stall_recovery_retries,
                 config.gs_verbose,
+                threshold=_rise_threshold,
             )
             params = best_params
             _stop = _energy_rise_stop(
@@ -3425,7 +3463,11 @@ def _optimize_gs_ad_tensor(
                 if _is_real_decrease(f_alpha, energy_float):
                     params = _ls_eval.accept(alpha, params, direction)
                     stall_count = 0
-                    _rise_pending = (energy_float, _rise_chi(ctm_cfg, _ls_env_snap[1]))
+                    _rise_pending = (
+                        energy_float,
+                        _rise_chi(ctm_cfg, _ls_env_snap[1]),
+                        ctm_cfg.conv_tol,
+                    )
                 else:
                     stall_count += 1
             else:
@@ -3444,7 +3486,11 @@ def _optimize_gs_ad_tensor(
                 )
                 if _is_real_decrease(new_energy, energy_float):
                     stall_count = 0
-                    _rise_pending = (energy_float, _rise_chi(ctm_cfg, _ls_env_snap[1]))
+                    _rise_pending = (
+                        energy_float,
+                        _rise_chi(ctm_cfg, _ls_env_snap[1]),
+                        ctm_cfg.conv_tol,
+                    )
                 else:
                     stall_count += 1
 
@@ -5140,11 +5186,13 @@ def _optimize_gs_ad_tensor_2site(
             # ends here, so a step that skips its line search (convergence, a chi
             # stage advance) does not hand it on.
             _retry_step, _rise_retry = _rise_retry, False
+            _rise_threshold = _energy_rise_threshold(_pending, ctm_cfg_2s.conv_tol)
             if config.gs_reject_energy_rise and _accepted_step_rose(
                 energy_float,
                 _pending,
                 chi=_rise_chi(ctm_cfg_2s, _env_cache_2s.get("envs")),
                 rolled_back=_rolled_back,
+                threshold=_rise_threshold,
             ):
                 _rise_rejects += 1
                 _log_energy_rise_reject(
@@ -5156,6 +5204,7 @@ def _optimize_gs_ad_tensor_2site(
                     _rise_rejects,
                     config.gs_stall_recovery_retries,
                     config.gs_verbose,
+                    threshold=_rise_threshold,
                 )
                 params = best_params
                 _stop = _energy_rise_stop(
@@ -5678,6 +5727,7 @@ def _optimize_gs_ad_tensor_2site(
                         _rise_pending = (
                             energy_float,
                             _rise_chi(ctm_cfg_2s, _ls_env_snap[1]),
+                            ctm_cfg_2s.conv_tol,
                         )
                     else:
                         stall_count += 1
@@ -5702,6 +5752,7 @@ def _optimize_gs_ad_tensor_2site(
                         _rise_pending = (
                             energy_float,
                             _rise_chi(ctm_cfg_2s, _ls_env_snap[1]),
+                            ctm_cfg_2s.conv_tol,
                         )
                     else:
                         stall_count += 1
@@ -6540,11 +6591,13 @@ def _optimize_gs_ad_multisite(
         # ends here, so a step that skips its line search (convergence, a chi
         # stage advance) does not hand it on.
         _retry_step, _rise_retry = _rise_retry, False
+        _rise_threshold = _energy_rise_threshold(_pending, ctm_cfg.conv_tol)
         if config.gs_reject_energy_rise and _accepted_step_rose(
             energy_float,
             _pending,
             chi=_rise_chi(ctm_cfg, _env_cache.get("envs")),
             rolled_back=_rolled_back,
+            threshold=_rise_threshold,
         ):
             _rise_rejects += 1
             _log_energy_rise_reject(
@@ -6556,6 +6609,7 @@ def _optimize_gs_ad_multisite(
                 _rise_rejects,
                 config.gs_stall_recovery_retries,
                 config.gs_verbose,
+                threshold=_rise_threshold,
             )
             params = best_params
             _stop = _energy_rise_stop(
@@ -6936,7 +6990,11 @@ def _optimize_gs_ad_multisite(
                 if _is_real_decrease(f_alpha, energy_float):
                     params = _ls_eval.accept(alpha, params, direction)
                     stall_count = 0
-                    _rise_pending = (energy_float, _rise_chi(ctm_cfg, _ls_env_snap[1]))
+                    _rise_pending = (
+                        energy_float,
+                        _rise_chi(ctm_cfg, _ls_env_snap[1]),
+                        ctm_cfg.conv_tol,
+                    )
                 else:
                     stall_count += 1
             else:
@@ -6956,7 +7014,11 @@ def _optimize_gs_ad_multisite(
                 )
                 if _is_real_decrease(new_energy, energy_float):
                     stall_count = 0
-                    _rise_pending = (energy_float, _rise_chi(ctm_cfg, _ls_env_snap[1]))
+                    _rise_pending = (
+                        energy_float,
+                        _rise_chi(ctm_cfg, _ls_env_snap[1]),
+                        ctm_cfg.conv_tol,
+                    )
                 else:
                     stall_count += 1
 
