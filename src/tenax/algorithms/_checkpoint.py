@@ -257,18 +257,26 @@ _FATAL_CONFIG_FIELDS = (
     "unit_cell",
     "gs_c4v",
     "gs_implicit_ad",
+    # The recipe decides which CTM fixed point the saved parameters were
+    # optimized against (#794).
+    "gs_recipe",
 )
+
+# Not compared: every first resume of a run flips it (#794).
+_UNCOMPARED_CONFIG_FIELDS = ("gs_resume",)
 
 
 def validate_config(saved_config: dict, current_config: Any) -> None:
     """Verify a fresh ``iPEPSConfig`` is compatible with a saved one.
 
     Fields whose change would silently corrupt the run
-    (``max_bond_dim``, ``unit_cell``, ``gs_c4v``, ``gs_implicit_ad``)
-    raise ``ValueError`` on mismatch.  All other differences warn but
-    proceed — this lets a user resume with a longer
+    (``max_bond_dim``, ``unit_cell``, ``gs_c4v``, ``gs_implicit_ad``,
+    ``gs_recipe``) raise ``ValueError`` on mismatch.  A load-bearing field
+    missing from the saved config (a checkpoint written before the field
+    existed) cannot be compared, so it warns.  All other differences warn
+    but proceed — this lets a user resume with a longer
     ``gs_num_steps`` or a different log interval without re-running
-    from scratch.
+    from scratch.  ``gs_resume`` is not compared.
 
     Args:
         saved_config: The ``config`` dict that was pickled into the
@@ -280,8 +288,10 @@ def validate_config(saved_config: dict, current_config: Any) -> None:
     fatal_diffs = []
     soft_diffs = []
     for k in saved_config.keys() | current_dict.keys():
+        if k in _UNCOMPARED_CONFIG_FIELDS:
+            continue
         if saved_config.get(k) != current_dict.get(k):
-            if k in _FATAL_CONFIG_FIELDS:
+            if k in _FATAL_CONFIG_FIELDS and k in saved_config:
                 fatal_diffs.append(
                     f"{k}: saved={saved_config.get(k)!r} -> "
                     f"current={current_dict.get(k)!r}"
