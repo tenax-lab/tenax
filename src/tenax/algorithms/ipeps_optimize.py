@@ -6360,6 +6360,9 @@ def _optimize_gs_ad_multisite(
 
     best_energy = float("inf")
     best_params = params
+    # best_params' env and its refresh verdict: the final evaluation's warm
+    # fallback (#1059 site 4, #1228).
+    best_env_cache: dict = {}
     prev_energy = float("inf")
     # Set by every rollback to best_params: the next step re-evaluates an
     # already-evaluated state, so its dE is ~0 by construction and must not
@@ -6654,6 +6657,7 @@ def _optimize_gs_ad_multisite(
         ):
             best_energy = energy_float
             best_params = params
+            best_env_cache = dict(_env_cache)
 
         delta_energy = abs(energy_float - prev_energy)
         grad_norm_val = _grad_l2_norm(grads)
@@ -7261,42 +7265,73 @@ def _optimize_gs_ad_multisite(
                 opt_state = optimizer.init(params)
 
     # ── Final evaluation ─────────────────────────────────────────────────
-    def _eval_fresh(p, env_init=None):
+    def _eval_fresh(
+        p, env_init=None, warm_cache=None, skippable=False, label="last iterate"
+    ):
+        """Evaluate energy with fully converged fresh CTM.
+
+        Returns ``(sites, envs, E, source)``; see the 1-site ``_eval_fresh``.
+        """
         site_tensors = {}
         p_normed = _normalize_params(p)
         for i, c in enumerate(coords):
             site_tensors[c] = p_normed[i]
-        envs, _ = python_loop_ctm_converge(
+        envs, info = python_loop_ctm_converge(
             site_tensors,
             neighbors,
             **ctm_converge_kwargs(ctm_cfg, env_init=env_init),
         )
-        E_ = float(
-            compute_energy_ctm_tensor_multisite(
-                site_tensors,
-                envs,
-                neighbors,
-                gate,
-            )
+        verdict = _final_eval_use_warm(
+            info, warm_cache, ctm_cfg, params=p, skippable=skippable, label=label
         )
-        return site_tensors, envs, E_
+        source = "fresh"
+        if verdict == "warm":
+            envs = warm_cache["envs"]
+            source = "warm_fallback"
+        if verdict == "skip":
+            E_ = float("inf")
+        else:
+            E_ = float(
+                compute_energy_ctm_tensor_multisite(
+                    site_tensors,
+                    envs,
+                    neighbors,
+                    gate,
+                )
+            )
+        return site_tensors, envs, E_, source
 
     # #899: NO env_init -- see the 1-site path for the full reasoning.
     # The seed was the line-search-reverted cache, i.e. a different
     # state's environment, and ``best_params`` is evaluated cold for the
     # same reason so the comparison below compares like with like.
-    sites_last, envs_last, E_last = _eval_fresh(params)
-
+    # #1059 site 4 (#1228): warm fallback only from a cache certified
+    # converged at exactly these params (see the 1-site path).  The best
+    # point goes first: an unconverged last iterate with no converged warm
+    # env of its own is dropped (E = +inf) in favour of it.
     if best_params is not params:
-        sites_best, envs_best, E_best_fresh = _eval_fresh(best_params)
-    else:
+        sites_best, envs_best, E_best_fresh, src_best = _eval_fresh(
+            best_params,
+            warm_cache=best_env_cache,
+            skippable=True,
+            label="best point",
+        )
+    sites_last, envs_last, E_last, src_last = _eval_fresh(
+        params,
+        warm_cache=_env_cache if params is best_params else None,
+        # skippable only while a finite best point is available
+        skippable=params is not best_params and math.isfinite(E_best_fresh),
+    )
+    if best_params is params:
         E_best_fresh = E_last
 
     # Pick whichever fresh evaluation is lower
     if E_last <= E_best_fresh:
         out_sites, out_envs, E_gs = sites_last, envs_last, E_last
+        _final_env_source = src_last
     else:
         out_sites, out_envs, E_gs = sites_best, envs_best, E_best_fresh
+        _final_env_source = src_best
 
     if config.gs_verbose:
         print(f"[iPEPS-AD:multisite] final E={E_gs:.10f}", flush=True)
@@ -7313,6 +7348,7 @@ def _optimize_gs_ad_multisite(
             "num_steps": len(_history_energies),
             "converged": _converged,
             "stop_reason": _stop_reason,
+            "final_env_source": _final_env_source,
         }
         if _plog.enabled:
             history["probes"] = _plog.records

@@ -182,6 +182,10 @@ def _rand(D, d, seed):
 def _cfg(
     unit_cell, policy, *, max_iter=3, steps=3, ckpt=None, retries=2, conv_tol=1e-14
 ):
+    if unit_cell == "multisite":
+        from tenax.core.lattice import checkerboard
+
+        unit_cell = checkerboard()
     return iPEPSConfig(
         unit_cell=unit_cell,
         max_bond_dim=2,
@@ -203,6 +207,8 @@ def _cfg(
 
 
 def _init(unit_cell):
+    if unit_cell == "multisite":
+        return None  # random sites from the config seed
     return (_rand(2, 2, 0), _rand(2, 2, 1)) if unit_cell == "2site" else _rand(2, 2, 0)
 
 
@@ -874,6 +880,9 @@ def test_site3_probe_override_keeps_legacy(monkeypatch, unit_cell):
 # Task 5: site 4 (fresh final evaluation) falls back to the converged warm env.
 # ---------------------------------------------------------------------------
 
+# Multisite since #1228.
+SITE4_UNIT_CELLS = ["2site", "1x1", "multisite"]
+
 
 def _final_eval_unconverged(monkeypatch):
     """Make every COLD (env_init=None) forward that comes AFTER at least one
@@ -895,7 +904,7 @@ def _final_eval_unconverged(monkeypatch):
     return state
 
 
-@pytest.mark.parametrize("unit_cell", ["2site", "1x1"])
+@pytest.mark.parametrize("unit_cell", SITE4_UNIT_CELLS)
 def test_site4_falls_back_to_warm(monkeypatch, unit_cell):
     state = _final_eval_unconverged(monkeypatch)
     warm = {}
@@ -917,11 +926,17 @@ def test_site4_falls_back_to_warm(monkeypatch, unit_cell):
     assert math.isfinite(out[2])
     # the returned env IS the warm env (a tag-only mutant must fail this)
     assert "envs" in warm
+    if unit_cell == "multisite":
+        # site name -> env; the warm envs are keyed by coordinate
+        assert {id(e) for e in out[1].values()} == {
+            id(e) for e in warm["envs"].values()
+        }
+        return
     ret = out[1] if unit_cell == "2site" else (out[1],)
     assert all(ret[i] is warm["envs"][(i, 0)] for i in range(len(ret)))
 
 
-@pytest.mark.parametrize("unit_cell", ["2site", "1x1"])
+@pytest.mark.parametrize("unit_cell", SITE4_UNIT_CELLS)
 def test_site4_raises_without_converged_warm(monkeypatch, unit_cell):
     state = _final_eval_unconverged(monkeypatch)
     monkeypatch.setattr(_opt, "_should_restore_best_env", lambda *a, **k: False)
@@ -932,7 +947,7 @@ def test_site4_raises_without_converged_warm(monkeypatch, unit_cell):
     assert ei.value.site == "final_energy"
 
 
-@pytest.mark.parametrize("unit_cell", ["2site", "1x1"])
+@pytest.mark.parametrize("unit_cell", SITE4_UNIT_CELLS)
 def test_site4_unconverged_best_point_yields_to_converged_last_iterate(
     monkeypatch, unit_cell
 ):
@@ -969,7 +984,7 @@ def test_site4_unconverged_best_point_yields_to_converged_last_iterate(
     assert out[-1]["final_env_source"] == "fresh"
 
 
-@pytest.mark.parametrize("unit_cell", ["2site", "1x1"])
+@pytest.mark.parametrize("unit_cell", SITE4_UNIT_CELLS)
 def test_site4_warn_legacy(monkeypatch, unit_cell):
     state = _final_eval_unconverged(monkeypatch)
     monkeypatch.setattr(_opt, "_should_restore_best_env", lambda *a, **k: False)
@@ -981,9 +996,10 @@ def test_site4_warn_legacy(monkeypatch, unit_cell):
     assert math.isfinite(out[2])
 
 
-def test_site4_converged_fresh_is_tagged_fresh():
-    cfg = _cfg("2site", "raise", max_iter=300, steps=1)
-    out = _opt.optimize_gs_ad(_heisenberg_gate(), _init("2site"), cfg)
+@pytest.mark.parametrize("unit_cell", ["2site", "multisite"])
+def test_site4_converged_fresh_is_tagged_fresh(unit_cell):
+    cfg = _cfg(unit_cell, "raise", max_iter=300, steps=1)
+    out = _opt.optimize_gs_ad(_heisenberg_gate(), _init(unit_cell), cfg)
     assert out[-1]["final_env_source"] == "fresh"
 
 
@@ -1037,7 +1053,7 @@ def test_site4_verdict_binds_the_params(monkeypatch):
         _opt._final_eval_use_warm(_fake_info(False), best_snapshot, cfg, params=p1)
 
 
-@pytest.mark.parametrize("unit_cell", ["2site", "1x1"])
+@pytest.mark.parametrize("unit_cell", SITE4_UNIT_CELLS)
 def test_site4_warn_keeps_legacy_even_with_certified_warm(monkeypatch, unit_cell):
     """R12: under warn the warm fallback is NOT used; legacy cold result,
     tagged fresh, plus CTMNotConvergedWarning(site=final_energy)."""
