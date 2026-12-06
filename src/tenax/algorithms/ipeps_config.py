@@ -881,10 +881,11 @@ class iPEPSConfig:
                                any other exit.  Raise chi, or set
                                ``chi_max`` with
                                ``ctmrg_heuristic_increase_chi=True``.  The
-                               multisite phi probe never rejects an
-                               unconverged CTM, so there only rejected
-                               dphi probes count.  Default ``5``; ``0``
-                               turns the stop off.
+                               multisite probes never reject an
+                               unconverged CTM (#1228), so there only dphi
+                               probes refused by
+                               ``adjoint_residual_ceiling`` count.
+                               Default ``5``; ``0`` turns the stop off.
         gs_reject_energy_rise:
                                Roll back a line-search-accepted step whose
                                converged energy (the next step's gradient

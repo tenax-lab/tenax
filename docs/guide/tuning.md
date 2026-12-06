@@ -266,8 +266,9 @@ one probe whose CTM was rejected (#1219). `0` turns the stop off.
   `ctmrg_heuristic_increase_chi=True`. Stall recovery does not help: a
   restart from the stalled state at the same chi, with a fresh history and
   a cold environment, stalled at once.
-- **Multisite:** its φ probe never rejects an unconverged CTM, so only
-  rejected dφ probes count there.
+- **Multisite:** its line-search probes never reject an unconverged CTM
+  (#1228), so there only dφ probes refused by `adjoint_residual_ceiling`
+  count.
 - The count is not checkpointed: a resumed run starts it at zero.
 
 ### `iPEPSConfig.gs_reject_energy_rise` (default `True`)

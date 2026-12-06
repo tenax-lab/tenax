@@ -26,7 +26,8 @@ from tenax.algorithms.ipeps_config import CTMConfig, iPEPSConfig
 
 UNIT_CELLS = ["1x1", "2site", "multisite"]
 # The multisite phi probe never rejects an unconverged CTM (only 1x1 and
-# 2-site call _site3_reject), so only its dphi rejection can be scripted.
+# 2-site call _site3_reject, #1228), so only its dphi rejection can be
+# scripted.  On multisite that rejection comes from the adjoint ceiling.
 PHI_UNIT_CELLS = ["1x1", "2site"]
 _PATIENCE = 3
 
