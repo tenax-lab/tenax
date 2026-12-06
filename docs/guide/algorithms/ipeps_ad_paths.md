@@ -1475,6 +1475,7 @@ return `converged=False`.
 | `"ctm_error_budget"` | refused gradients (an adjoint residual above `adjoint_residual_ceiling`, #1004) spent the same budget | 1-site, 2-site, multisite |
 | `"energy_rise_budget"` | `gs_reject_energy_rise` rejects spent the same budget | 1-site, 2-site, multisite |
 | `"energy_rise_retry"` | the energy rose again on the retry from `best_params` | 1-site, 2-site, multisite |
+| `"ctm_fold"` | `gs_fold_patience` Hager-Zhang line searches in a row ended unconverged after probes whose CTM was rejected: a CTM fold, raise chi (#1219) | 1-site, 2-site, multisite |
 | `"chi_ceiling_bailout"` | chi stayed at `chi_max` for `gs_chi_ceiling_bailout` steps | 2-site |
 
 "All" is the 1-site, 2-site and multisite optimizers (C4v or not, implicit
