@@ -50,6 +50,14 @@ secondary.
 - **When to raise:** the ground-state energy still changes as you
   increase `chi`. For D≤3 square iPEPS, `chi ∈ [16, 32]` is usually
   enough. Kagome or D>3 typically need `chi ≥ 64`.
+- **C4v at D=3:** `chi=16` is not enough (#1219). The `chi=16` CTM fixed
+  point ends a short way along the descent direction, and the line search
+  parks there: the run stalled 3.6e-4 above the unconstrained optimum
+  (`chi=64` scan). With `chi=16, chi_max=32,
+  ctmrg_heuristic_increase_chi=True` the same run reached `chi=32` at step
+  24 and did not stall (200 steps, 68 min on 12 CPU cores, not yet
+  converged). Set `max_iter` above 60: a cold `chi=32` CTM did not converge
+  in 60 sweeps.
 - **When *not* to raise:** doubling `chi` is roughly 64× slower. Pin
   `chi` and tune optimizer knobs first.
 
