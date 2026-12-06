@@ -751,7 +751,7 @@ def ctm_energy_implicit(
     conv_tol: float = 1e-8,
     projector_method: str = "svd",
     renormalize: bool = True,
-    projector_backward: str = "lorentzian",
+    projector_backward: str = "auto",
     qr_warmup_steps: int = 3,
     chi_ramp=None,
     env_init=None,
@@ -808,7 +808,16 @@ def ctm_energy_implicit(
                            Both passes use the same recipe so the adjoint
                            differentiates the sweep the forward converged.
         renormalize:       Renormalize environments after each sweep.
-        projector_backward: ``"lorentzian"`` (default) or ``"standard"``.
+        projector_backward: ``"auto"`` (default) resolves as in
+                           ``CTMConfig.effective_projector_backward``:
+                           ``"flow"`` (the 2x2 projectors' dP/dA reach the
+                           gradient, #1028) where ``forward_gauge`` resolves
+                           to ``"bond_phase"`` on the ``"2x2"`` recipe, else
+                           ``"lorentzian"``.  Before #841 the default was
+                           ``"lorentzian"``, which freezes the 2x2 projectors:
+                           on a near-optimal D=3 state that gradient had the
+                           wrong sign.  Explicit values: ``"flow"``,
+                           ``"lorentzian"`` or ``"standard"``.
         qr_warmup_steps:   Number of eigh warm-up sweeps before QR kicks in.
         chi_ramp:          Optional chi-ramp schedule.
         env_init:          Optional initial environments.
@@ -953,6 +962,13 @@ def ctm_energy_implicit(
     forward_gauge = resolve_forward_gauge(
         forward_gauge, implicit_ad=True, chi_ramp=chi_ramp
     )
+    # #841: as the optimizer resolves it (#1028), and before the cache key too.
+    if projector_backward == "auto":
+        projector_backward = (
+            _PROJECTOR_BACKWARD_FLOW
+            if forward_gauge == "bond_phase" and recipe == "2x2"
+            else "lorentzian"
+        )
     if mixing > 0.0 and forward_gauge != "bond_phase":
         # The phase gauge leaves the per-chi-index bond signs free, so mixing
         # would average iterates in unrelated gauges.  Config-driven callers
