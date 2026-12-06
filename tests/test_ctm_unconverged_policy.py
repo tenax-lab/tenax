@@ -1071,6 +1071,21 @@ def test_site4_warm_requires_certified_converged_verdict(monkeypatch):
         assert ei.value.site == "final_energy"
 
 
+def test_last_iterate_warm_cache_prefers_a_certified_env_cache():
+    """The helper behind the Codex P2 fix on #1230: ``env_cache`` when it is
+    certified at the params (a refresh after the best snapshot can certify
+    it while the snapshot is not), else the best snapshot."""
+    p = object()
+    e0, e1 = {"e": 0}, {"e": 1}
+    certified = {"envs": e1, _opt._VERDICT_KEY: (e1, True, p)}
+    snapshot = {"envs": e0, _opt._VERDICT_KEY: (e0, False, p)}
+    pick = _opt._last_iterate_warm_cache
+    assert pick(certified, snapshot, p) is certified
+    assert pick({}, snapshot, p) is snapshot  # dropped by a rollback
+    stale = {"envs": e1, _opt._VERDICT_KEY: (e1, True, object())}
+    assert pick(stale, snapshot, p) is snapshot
+
+
 def test_site4_verdict_binds_the_params(monkeypatch):
     """R11 / I1: a refused refresh keeps the previous env AND its verdict, so a
     best snapshot taken right after must not qualify for the NEW params."""
