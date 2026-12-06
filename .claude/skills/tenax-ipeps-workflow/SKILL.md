@@ -164,8 +164,8 @@ physical dimension d=2.
 | `max_bond_dim` (D) | iPEPS expressiveness | Start D=2, increase to 3,4,5 |
 | `dt` | Trotter time step | Start 0.05–0.1 (0.3 has large Trotter error), reduce for accuracy |
 | `num_imaginary_steps` | Evolution length | 200–500; increase if not converged |
-| `ctm.chi` | CTM environment bond dim | χ ≥ D² for accuracy; start 10–20 |
-| `ctm.max_iter` | CTM convergence iterations | 40–100 |
+| `ctm.chi` | CTM environment bond dim | χ ≥ D² for accuracy; start 10–20. Not enough for C4v at D=3: χ=16 stalls (#1219), so set `chi_max` with `ctmrg_heuristic_increase_chi=True` |
+| `ctm.max_iter` | CTM convergence iterations | 40–100; a cold CTM at χ=32, D=3 needs more than 60 |
 | `unit_cell` | AD ansatz (ignored by `ipeps()`) | "1x1" or "2site" for `optimize_gs_ad` |
 
 ### What to watch for
@@ -665,7 +665,14 @@ Guide students through systematic convergence checks:
 for D in [2, 3, 4, 5]:
     config = iPEPSConfig(
         max_bond_dim=D,
-        ctm=CTMConfig(chi=D**2 + 4, max_iter=60),
+        # chi grows inside the CTM up to chi_max (D=2: 16, D=3: 36).  A fixed
+        # chi of D**2 + 4 (13 at D=3) parks the optimizer at a CTM fold (#1219).
+        ctm=CTMConfig(
+            chi=D**2 + 4,
+            chi_max=4 * D**2,
+            ctmrg_heuristic_increase_chi=True,
+            max_iter=200,
+        ),
         gs_optimizer="lbfgs",
         gs_line_search_method="hager_zhang",
         gs_metric_precond=True,
@@ -676,7 +683,13 @@ for D in [2, 3, 4, 5]:
     print(f"D={D}: E/site = {E:.8f}")
 ```
 
-Rule of thumb: CTM χ should be at least D² for reliable results.
+Rule of thumb: CTM χ should be at least D² for reliable results. For C4v at
+D ≥ 3 it is not enough. At D=3, χ=16 the χ=16 CTM fixed point ends a short way
+along the descent direction (a fold), the line search parks there, and the run
+stalls 3.6e-4 above the unconstrained optimum (χ=64 scan, #1219). C4v states need a
+larger χ than unconstrained ones: their corner spectrum decays more slowly. Let χ
+grow (`chi_max` with `ctmrg_heuristic_increase_chi=True`), and compare states
+only after a χ scan of each.
 
 ### χ-scaling via chi-ramping
 

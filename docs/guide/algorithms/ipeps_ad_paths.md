@@ -51,6 +51,57 @@ chi_schedule = [(8, 30), (16, 30)]
 A_opt, env, E = optimize_gs_ad_chi_schedule(H_rot, None, config, chi_schedule)
 ```
 
+### D ≥ 3 with C4v: let χ grow
+
+χ ≥ D² is not enough for a C4v tensor at D=3 (#1219). C4v states need a larger
+χ than unconstrained ones, because their corner spectrum decays more slowly. With
+the C4v configuration of the iPEPS skill at D=3 and a fixed χ=16 (default
+projectors, L-BFGS, Hager-Zhang, metric preconditioning, SU start 200 × 0.05,
+`max_iter=60`), the χ=16 CTM fixed point ends a short way along the
+descent direction (a fold) from step 126 on. Each line search stops just before
+it, the accepted step falls from 2.9e-3 to 9.7e-6, and the energy falls only
+1e-9 per step. The stalled state is 3.6e-4 above the unconstrained optimum in a
+χ=64 scan.
+
+Let χ grow inside the CTM instead:
+
+```python
+config = iPEPSConfig(
+    max_bond_dim=3,
+    num_imaginary_steps=200,
+    dt=0.05,
+    ctm=CTMConfig(
+        chi=16,
+        chi_max=32,
+        ctmrg_heuristic_increase_chi=True,
+        max_iter=200,
+    ),
+    gs_optimizer="lbfgs",
+    gs_line_search_method="hager_zhang",
+    gs_metric_precond=True,
+    gs_c4v=True,
+    su_init=True,
+    gs_num_steps=400,  # 200 were not enough (below); 400 is not measured
+)
+A_opt, env, E = optimize_gs_ad(H_rot, None, config)
+```
+
+Measured on 12 CPU cores (2026-12-05) with `max_iter=60` and 200 steps: χ grew
+to 20 at step 1, 24 at step 2 and 32 at step 24, and the run did not stall. It
+was not converged after 200 steps (68 min, |g| = 2.2e-3, E still falling about
+5e-6 per step). Its final cold CTM did not converge in 60 sweeps, hence
+`max_iter=200` above. Cold χ scans (sv test at 1e-13):
+
+| State | χ=32 | χ=48 | χ=64 |
+|---|---|---|---|
+| χ=16, stalled (step 145) | −0.6676720 | −0.6676821 | −0.6676832 |
+| bump to χ=32, 200 steps | −0.6678981 | −0.6679537 | −0.6679626 |
+| C4v at fixed χ=32, about 300 more steps after the stall | −0.6679453 | −0.6680180 | −0.6680332 |
+| unconstrained 1x1 (optimized at χ=16) | −0.6680433 | −0.6680436 | −0.6680436 |
+
+Compare states only after a χ scan of each: the energy at the optimization χ
+ranks them wrongly (#1219).
+
 ## Benchmark Results
 
 **Model**: AFM Heisenberg, D=2, C4v, explicit AD, 30 L-BFGS steps, RTX 4070 Ti GPU, float64
