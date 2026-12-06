@@ -183,3 +183,22 @@ def test_the_default_patience_is_five():
 def test_a_patience_that_is_not_a_count_is_refused(bad):
     with pytest.raises(ValueError, match="gs_fold_patience"):
         iPEPSConfig(gs_fold_patience=bad)
+
+
+@pytest.mark.parametrize("unit_cell", UNIT_CELLS)
+def test_a_chi_change_restarts_the_count(monkeypatch, unit_cell):
+    # A fold is a property of one chi's fixed point: two fold searches at
+    # chi=4 and one at chi=6 are not three in a row (Codex P2 on #1229).
+    calls = _script(monkeypatch, [("dphi", False)])
+    cfg = _config(
+        unit_cell,
+        ctm=CTMConfig(chi=4, chi_max=6),
+        gs_chi_schedule_steps=[(4, 2), (6, 10)],
+    )
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", category=DeprecationWarning)
+        history, folds = _run(cfg)
+    assert calls["n"] == 2 + _PATIENCE, f"{unit_cell}: {calls['n']} line searches"
+    assert history["stop_reason"] == "ctm_fold"
+    assert len(folds) == 1
+    assert "chi=6" in str(folds[0].message)

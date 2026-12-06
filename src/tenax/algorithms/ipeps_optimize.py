@@ -1125,13 +1125,15 @@ class _FoldWatch:
     refused.  Any other search restarts the count.  An unconverged search
     alone is common (the ``max_step`` cap), and so is a rejected probe that
     the search steps around; neither is a fold.  At D=3, chi=16 C4v every
-    search from step 126 on had both (#1219).
+    search from step 126 on had both (#1219).  A fold belongs to one chi's
+    fixed point, so a chi change (a schedule stage, a bump) also restarts it.
     """
 
     def __init__(self, patience: int):
         self.patience = patience
         self.streak = 0
         self._rejected = 0
+        self._chi = None
 
     def start(self) -> None:
         self._rejected = 0
@@ -1146,8 +1148,11 @@ class _FoldWatch:
         """A dφ probe's forward was refused."""
         self._rejected += 1
 
-    def finish(self, converged: bool) -> bool:
+    def finish(self, converged: bool, chi: int | None) -> bool:
         """True when this search makes ``patience`` fold searches in a row."""
+        if chi != self._chi:
+            self.streak = 0
+            self._chi = chi
         if converged or self._rejected == 0:
             self.streak = 0
         else:
@@ -3519,7 +3524,9 @@ def _optimize_gs_ad_tensor(
                         f"converged={converged}",
                         flush=True,
                     )
-                _fold_hit = _fold.finish(converged)
+                _fold_hit = _fold.finish(
+                    converged, _rise_chi(ctm_cfg, _env_cache.get("envs")) or ctm_cfg.chi
+                )
                 if _is_real_decrease(f_alpha, energy_float):
                     params = _ls_eval.accept(alpha, params, direction)
                     stall_count = 0
@@ -5794,7 +5801,11 @@ def _optimize_gs_ad_tensor_2site(
                             f"converged={converged}",
                             flush=True,
                         )
-                    _fold_hit = _fold.finish(converged)
+                    _fold_hit = _fold.finish(
+                        converged,
+                        _rise_chi(ctm_cfg_2s, _env_cache_2s.get("envs"))
+                        or ctm_cfg_2s.chi,
+                    )
                     if _is_real_decrease(f_alpha, energy_float):
                         params = _ls_eval.accept(alpha, params, direction)
                         stall_count = 0
@@ -7075,7 +7086,9 @@ def _optimize_gs_ad_multisite(
                         f"converged={converged}",
                         flush=True,
                     )
-                _fold_hit = _fold.finish(converged)
+                _fold_hit = _fold.finish(
+                    converged, _rise_chi(ctm_cfg, _env_cache.get("envs")) or ctm_cfg.chi
+                )
                 if _is_real_decrease(f_alpha, energy_float):
                     params = _ls_eval.accept(alpha, params, direction)
                     stall_count = 0
