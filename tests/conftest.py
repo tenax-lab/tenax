@@ -242,6 +242,9 @@ _FILE_MARKERS = {
     "test_ctm_explicit_tbptt.py": "core",
     "test_ctm_implicit_warm_start_adjoint.py": "core",
     "test_ctm_in_loop_bump_ad_paths.py": "core",
+    # Explicit AD refuses every forward_gauge but "auto" (#1074).  ``core``:
+    # config checks and one refused optimize_gs_ad call, no CTM.
+    "test_explicit_ad_refuses_forward_gauge_1074.py": "core",
     "test_line_search_auto.py": "core",
     "test_split_ctm_doublelayer_projector.py": "core",
     "test_split_ctm_fuse_flag.py": "core",

@@ -119,6 +119,9 @@ def su_2site():
 
 def _ad_config(unit_cell, *, num_steps, **over):
     ctm_kw = dict(chi=6, max_iter=60, conv_tol=1e-10, forward_gauge="phase")
+    if not over.get("gs_implicit_ad", True):
+        # Explicit AD refuses a forward_gauge (#1074); "auto" runs the same.
+        del ctm_kw["forward_gauge"]
     ctm_kw.update(over.pop("ctm", {}))
     kw = dict(
         max_bond_dim=2,

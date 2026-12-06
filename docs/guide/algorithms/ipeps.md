@@ -69,23 +69,22 @@ plus the ``"auto"`` default that picks one per path:
 | Value | Description |
 |-------|-------------|
 | ``"auto"`` (default) | Resolved per path: ``"bond_phase"`` on the fused implicit-AD path (no ``chi_ramp``, ``ctm_ad_mode=None``), ``"phase"`` everywhere else. |
-| ``"phase"`` | variPEPS-style Frobenius normalization + phase fixing. Cheapest gauge fix. What ``"auto"`` resolves to on explicit AD, where ``optimize_gs_ad``'s explicit energy applies no forward gauge, so it has no effect (#1074). |
+| ``"phase"`` | variPEPS-style Frobenius normalization + phase fixing. Cheapest gauge fix. Refused on explicit AD, where ``optimize_gs_ad``'s explicit energy applies no forward gauge (#1074). |
 | ``"bond_phase"`` | ``"phase"`` plus a per-chi-index sign/phase aligned to the previous environment (#841); removes the per-index Z2 sign 2-cycle the SVD projectors re-draw each sweep. Implicit AD only; what ``"auto"`` runs there. |
 | ``"qr"`` | Legacy QR decomposition on each corner with sign-fixed diagonal. Fast and stable for simple update and forward-only CTM. |
-| ``"sigma"`` | Transfer-matrix eigenvector alignment via power iteration. Required for element-wise convergence at large chi (1-site path). Under ``optimize_gs_ad`` it is refused on implicit AD and has no effect on explicit AD (#1074). |
+| ``"sigma"`` | Transfer-matrix eigenvector alignment via power iteration. Required for element-wise convergence at large chi (1-site path). ``optimize_gs_ad`` refuses it on both AD paths (#808, #1074). |
 | ``"none"`` | No gauge fix. Diagnostic / benchmark mode only. |
 
 **Forward gauge default**: ``forward_gauge`` defaults to ``"auto"``, which
 runs ``"bond_phase"`` on the implicit-AD path and resolves to ``"phase"`` on
 the explicit path, where ``optimize_gs_ad``'s explicit energy applies no
-forward gauge (#1074) — the implicit-AD
+forward gauge and refuses any other value (#1074) — the implicit-AD
 path in fact *requires* one of those two and validates it
 (``projector_method`` in ``("svd", "qr")``, ``forward_gauge`` in
 ``("phase", "bond_phase")``, ``ctm_conv_method="elementwise"``). There is **no
 silent gauge promotion**: if you set ``forward_gauge="phase"``, ``"sigma"`` or
-``"none"`` explicitly, that choice is passed through as-is (the implicit path
-then refuses ``"sigma"`` and ``"none"``; the explicit-AD energy applies none
-of them, #1074).
+``"none"`` explicitly, implicit AD takes that choice as-is (and then refuses
+``"sigma"`` and ``"none"``); explicit AD refuses all three (#1074).
 
 See {doc}`ipeps_ad_paths` for the complete post-PR-#291 recommended
 configuration, benchmark results, and the split between the explicit-AD
@@ -504,12 +503,11 @@ manageable, and the backward pass avoids the implicit-diff linear solve
 entirely.
 
 ```{note}
-``forward_gauge`` defaults to ``"auto"``, which resolves to ``"phase"`` on
-this explicit path. Under ``optimize_gs_ad`` the explicit energy
-(``ctm_energy_explicit``) applies no forward gauge, so the setting has no
-effect here; only the legacy ``ad_utils`` entry points apply it. The
-phase-vs-sigma benchmark in {doc}`ipeps_ad_paths` predates this routing
-(#1074).
+Leave ``forward_gauge`` at ``"auto"`` on this explicit path. Under
+``optimize_gs_ad`` the explicit energy (``ctm_energy_explicit``) and its
+forwards apply no forward gauge, so any other value raises
+``NotImplementedError`` (#1074); only the legacy ``ad_utils`` entry points
+apply the setting.
 ```
 
 #### CTM convergence tolerance schedule

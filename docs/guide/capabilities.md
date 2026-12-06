@@ -90,7 +90,7 @@ research.
     with their reasons. See {doc}`algorithms/ipeps_ad_paths` Path 5.
   - Stability knobs: sigma gauge fixing (`forward_gauge="sigma"`, applied
     only by the legacy `ad_utils` explicit-AD paths -- `optimize_gs_ad`'s
-    explicit-AD energy applies no forward gauge, #1074 -- and the implicit
+    explicit-AD energy applies no forward gauge and refuses it, #1074 -- and the implicit
     path accepts `"phase"` or the
     per-bond `"bond_phase"`, #841, which the `forward_gauge="auto"` default
     selects there, and nothing else), the 2x2 projector

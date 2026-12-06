@@ -106,39 +106,33 @@ ranks them wrongly (#1219).
 
 **Model**: AFM Heisenberg, D=2, C4v, explicit AD, 30 L-BFGS steps, RTX 4070 Ti GPU, float64
 
-### Phase gauge (recommended) + projector comparison at D=2
+### Projector comparison at D=2
 
 | Projector | chi=8 | chi=16 | chi=32 | chi=48 | chi=64 |
 |-----------|-------|--------|--------|--------|--------|
-| **qr+phase** | -0.6610 (170s) | **-0.6628 (172s)** | -0.6602 (207s) | -0.6622 (259s) | -0.6541 (424s) |
-| eigh+phase | -0.6602 (176s) | -0.6602 (836s) | -0.6599 (452s) | — | — |
-| svd+phase | -0.6602 (195s) | -0.6602 (805s) | -0.6599 (1109s) | — | — |
+| **qr** | -0.6610 (170s) | **-0.6628 (172s)** | -0.6602 (207s) | -0.6622 (259s) | -0.6541 (424s) |
+| eigh | -0.6602 (176s) | -0.6602 (836s) | -0.6599 (452s) | — | — |
+| svd | -0.6602 (195s) | -0.6602 (805s) | -0.6599 (1109s) | — | — |
 
-**qr+phase** is the new recommended path: best energy at chi=16 (-0.6628),
-scales well to chi=64 (2.5x slower than chi=8), and never NaNs.
+**qr** gave the best energy at chi=16 (-0.6628), scaled to chi=64 (2.5x
+slower than chi=8), and never gave NaN.  The rows were measured and labelled
+with the phase gauge, before the routing under which `optimize_gs_ad`'s
+explicit-AD energy applies no forward gauge (#1074); they were not
+re-measured.  This page used to compare the phase and sigma gauges on
+explicit AD as well ("6-9x faster").  That comparison does not describe the
+current path, and it is removed (#1074).
 
-### Sigma gauge (historical, slower)
+### Reference energies (D=2)
 
-| Path | Best E | Time | Notes |
-|------|--------|------|-------|
-| eigh + sigma (explicit AD) | -0.6601 | 1234s | Slower than phase |
-| svd + sigma (two-proj) | -0.6623 | 1124s | Slower than phase |
-| eigh + sigma (GMRES implicit) | -0.6601 | — | **Config no longer accepted** — see below |
-| Converged D=2 χ=16, C4v (recommended config, 2026-10-30) | -0.660231 | — | — |
-| Converged D=2 χ=16, unconstrained 1x1 (#1072, 2026-11-30) | -0.6625143 | — | breaks C4v |
-| Exact (QMC, chi→∞) | -0.6694 | — | — |
+| State | E |
+|-------|---|
+| Converged χ=16, C4v (recommended config, 2026-10-30) | -0.660231 |
+| Converged χ=16, unconstrained 1x1 (#1072, 2026-11-30); breaks C4v | -0.6625143 |
+| Exact (QMC, chi→∞) | -0.6694 |
 
-Historical: phase gauge measured **6-9x faster** than sigma gauge for
-explicit AD with equal or better energy.  These measurements predate the
-current routing, under which `optimize_gs_ad`'s explicit-AD energy applies
-no forward gauge at all (#1074).
-
-The `eigh + sigma (GMRES implicit)` row is a historical measurement and its
-configuration **no longer runs**: `validate_ctm_for_implicit_ad` accepts
-`forward_gauge="phase"` or `"bond_phase"` (the `"auto"` default resolves to the latter) and nothing else, and rejects `projector_method="eigh"`
-outright. The number is kept because it was measured; do not copy the config.
 Sigma gauge is applied only by the legacy ``ad_utils`` explicit-AD paths
-and by ``ctm_energy_implicit`` called directly; under ``optimize_gs_ad`` it is refused on implicit AD and ignored by the explicit-AD energy (#1074).
+and by ``ctm_energy_implicit`` called directly; ``optimize_gs_ad`` refuses
+it on both paths (#808, #1074).
 
 ### C4v versus the unconstrained 1x1 ansatz at D=2 (#1072)
 
@@ -190,30 +184,30 @@ defaulted to Path 2, so the guide recommended against its own default (#808).
 ### Path 1: Explicit AD (opt-in)
 
 **Architecture**: Warmup CTM sweeps (no gradient) → N backprop sweeps with
-phase-gauge fixing and `jax.checkpoint` → gradients accumulate through the
+`jax.checkpoint` and no gauge fix → gradients accumulate through the
 unrolled graph.
 
 ```
-Forward:  A → warmup sweeps (stop_gradient) → N CTM sweeps (phase gauge, checkpointed) → energy
+Forward:  A → warmup sweeps (stop_gradient) → N CTM sweeps (no gauge fix, checkpointed) → energy
 Backward: dE/dA via backprop through all N sweeps
 ```
 
-**Strengths** (historical, measured before #1074's routing, under which
-this path applies no forward gauge): best reported energy at chi=16
-(-0.6628 with qr+phase — below both converged D=2 χ=16 optima, −0.660231 for
-C4v and −0.6625143 for the unconstrained 1x1 ansatz (#1072), so not a converged
-variational value), scales cleanly to chi=64+, never NaNs,
-and was 6–9× faster than sigma gauge.
+**Strengths** (measured before #1074's routing, under which this path
+applies no forward gauge; not re-measured): best reported energy at chi=16
+(-0.6628 with qr projectors — below both converged D=2 χ=16 optima, −0.660231
+for C4v and −0.6625143 for the unconstrained 1x1 ansatz (#1072), so not a
+converged variational value), scales cleanly to chi=64+, never NaNs.
 
 **Configuration**:
 - `gs_implicit_ad=False` — backprop through unrolled steps (explicit AD; opt-in, the default is `True` / implicit diff).
 - `gs_projector_method="qr"` — QR projectors (recommended for explicit AD).
-- `forward_gauge="auto"` (config default) resolves to `"phase"` on this
-  path, but under `optimize_gs_ad` the explicit energy
-  (`ctm_energy_explicit`, and its split variants) applies **no** forward
-  gauge, so `"phase"`, `"sigma"`, `"qr"` and `"none"` all run the same
-  ungauged sweep here.  Only the legacy `ad_utils` entry points apply the
-  setting.  `"bond_phase"` is refused here rather than silently ignored.
+- `forward_gauge`: leave it at `"auto"`, the config default.  The explicit
+  energy (`ctm_energy_explicit`, and its split variants) and its warm-start,
+  probe and final-evaluation forwards apply **no** forward gauge, so
+  `optimize_gs_ad` raises `NotImplementedError` for every other value
+  (`"phase"`, `"bond_phase"`, `"sigma"`, `"qr"`, `"none"`; #1074) instead of
+  running the same ungauged sweep under a gauge's name.  Only the legacy
+  `ad_utils` entry points apply the setting.
 - `projector_backward="auto"` (config default) — when `projector_method="eigh"`
   and `gs_implicit_ad=False`, `optimize_gs_ad` auto-promotes to `"lorentzian"`,
   routing the projector VJP through the Francuz–Schuch–Vanhecke
@@ -283,23 +277,15 @@ fixture flow is kept at r=0.746 with FD errors 35%/37% where frozen is
 13%/4%). For
 complex parameters it steps along `conj(G)`.
 
-**Why phase gauge works in backprop**: Each phase-gauge step is a
-Frobenius normalization plus a differentiable global-phase fix on each
-environment tensor. Applied inside the checkpointed unrolled graph, it
-removes the gauge ambiguity that causes element-wise CTM convergence to
-drift without introducing the power-iteration cost of sigma gauge. The
-Frobenius + phase fix is what variPEPS uses in `_post_process_CTM_tensors`.
-
-**Sigma gauge**: under ``optimize_gs_ad``, ``forward_gauge="sigma"`` has
-**no effect on this path** — the explicit-AD energy applies no forward gauge,
-so it runs the same ungauged sweep as ``"phase"`` / ``"qr"`` / ``"none"``
-(#1074).  Sigma alignment (~40% slower per sweep from power iteration) is
-applied only by the legacy ``ad_utils`` explicit-AD paths and by
-``ctm_energy_implicit`` called directly.  It is *not* available on the
-implicit path below either, which refuses every value but ``"phase"`` /
-``"bond_phase"`` (#808).  There is no silent promotion either way: only the
-``"auto"`` default is resolved; ``optimize_gs_ad`` passes an explicit
-``ctm.forward_gauge`` through unchanged.
+**No gauge fix in backprop**: this path differentiates the unrolled sweeps
+as they are, and needs no element-wise fixed point: the gradient is that of
+the energy after exactly these N sweeps.  The gauges that do act elsewhere
+are the phase fix (Frobenius normalization plus a global phase per tensor,
+as variPEPS's `_post_process_CTM_tensors`), which the implicit path below and
+the legacy ``ad_utils`` paths apply, and sigma alignment (~40% slower per
+sweep from power iteration), which only the legacy ``ad_utils`` paths and
+direct ``ctm_energy_implicit`` calls apply.  ``optimize_gs_ad`` refuses
+``"sigma"`` on both paths (#808, #1074).
 
 ### Path 2: Implicit AD (Recommended — the default)
 
@@ -343,9 +329,9 @@ graph in memory).
 > This block used to read `forward_gauge="sigma"` — "required for stable
 > element-wise convergence". That was stale rather than a second supported
 > mode: transcribed verbatim it raises `ValueError` before the first CTM
-> sweep (#808). Under ``optimize_gs_ad`` the explicit AD path (Path 1)
-> accepts it but applies no forward gauge (#1074); only the legacy
-> ``ad_utils`` paths apply sigma alignment.
+> sweep (#808). The explicit AD path (Path 1) refuses it too, since it
+> applies no forward gauge (#1074); only the legacy ``ad_utils`` paths
+> apply sigma alignment.
 
 **Adjoint residual ceiling** (`adjoint_residual_ceiling`, default `1.0`,
 #1004):
@@ -1160,10 +1146,9 @@ gate = jnp.einsum("ij,kl->ikjl", Sz, Sz) + 0.5 * (
 gate_1x1 = sublattice_rotate_gate(gate)
 
 # Explicit-AD configuration: L-BFGS + explicit AD + QR projectors.
-# forward_gauge defaults to "auto"; on this explicit route it resolves to
-# "phase" but has no effect -- ctm_energy_explicit applies no forward gauge,
-# so the sweeps are ungauged (#1074).  (On implicit AD "auto" runs
-# "bond_phase", #841.)  Reaches E=-0.6628 at D=2, chi=16, below the
+# Leave forward_gauge at "auto": ctm_energy_explicit applies no forward
+# gauge, so the sweeps are ungauged and any other value raises (#1074).
+# (On implicit AD "auto" runs "bond_phase", #841.)  Reaches E=-0.6628 at D=2, chi=16, below the
 # converged D=2, chi=16 C4v optimum of -0.660231 (the recommended
 # configuration above, 2026-10-30) and the unconstrained 1x1 optimum of
 # -0.6625143 (#1072), so not a converged variational energy.
@@ -1264,24 +1249,23 @@ Their intended use is summarized below:
 
 | Mode | Explicit AD (Path 1) | Implicit AD (Path 2, VJP) | Notes |
 |------|----------------------|----------------------------|-------|
-| ``"auto"`` (default) | Resolves to ``"phase"``; under ``optimize_gs_ad`` the explicit energy applies no forward gauge, so it has no effect there | Runs ``"bond_phase"``; resolves to ``"phase"`` with ``chi_ramp``, split CTM, or ``ctm_ad_mode`` (the split energies apply no forward gauge, #1074) | Resolved silently at the path entry; never reaches a CTM. The legacy ``ad_utils`` paths run ``"phase"``. |
-| ``"phase"`` | What ``"auto"`` resolves to; no effect under ``optimize_gs_ad`` (#1074) | Accepted (explicit opt-out of the bond gauge) | Cheapest gauge fix; Frobenius + differentiable phase fix. Works for 1-site and 2-site. |
-| ``"bond_phase"`` | Not supported | **Accepted (what ``"auto"`` runs)**, #841 | ``"phase"`` plus one sign/phase per chi index of every bond family, aligned to the previous env. Exact gauge transform. Removes the per-bond-index Z2 sign cycle that keeps ``"phase"`` from an element-wise fixed point (D=3 fermionic t-V, chi=12: stationarity residual 0.805 → ~5e-9). Not with ``chi_ramp``, split CTM, or ``ctm_ad_mode`` set (those engines own their CTM); explicit AD refuses it too. Charge sectors are grouped by block structure, not values: a bond whose stored blocks are numerically disconnected (exact zeros from rank deficiency) is only partly aligned, and the #841 stationarity guard then warns. |
-| ``"qr"`` | Legacy QR gauge | Refused (`ValueError`) | Forward-only CTM, notebooks, diagnostics. |
-| ``"sigma"`` | Historical — still correct but ~6–9× slower than phase | Refused (`ValueError`) | Power iteration (30 steps) per sweep. |
-| ``"none"`` | Benchmark / diagnostic only | Refused (`ValueError`) | Isolates gauge-fix cost from projector cost. |
+| ``"auto"`` (default) | Accepted; the explicit energy and its forwards apply no forward gauge (#1074) | Runs ``"bond_phase"``; resolves to ``"phase"`` with ``chi_ramp``, split CTM, or ``ctm_ad_mode`` (the split energies apply no forward gauge, #1074) | Resolved silently at the path entry; never reaches a CTM. The legacy ``ad_utils`` paths run ``"phase"``. |
+| ``"phase"`` | Refused (`NotImplementedError`): no gauge is applied here (#1074) | Accepted (explicit opt-out of the bond gauge) | Cheapest gauge fix; Frobenius + differentiable phase fix. Works for 1-site and 2-site. |
+| ``"bond_phase"`` | Refused (`NotImplementedError`) | **Accepted (what ``"auto"`` runs)**, #841 | ``"phase"`` plus one sign/phase per chi index of every bond family, aligned to the previous env. Exact gauge transform. Removes the per-bond-index Z2 sign cycle that keeps ``"phase"`` from an element-wise fixed point (D=3 fermionic t-V, chi=12: stationarity residual 0.805 → ~5e-9). Not with ``chi_ramp``, split CTM, or ``ctm_ad_mode`` set (those engines own their CTM); explicit AD refuses it too. Charge sectors are grouped by block structure, not values: a bond whose stored blocks are numerically disconnected (exact zeros from rank deficiency) is only partly aligned, and the #841 stationarity guard then warns. |
+| ``"qr"`` | Refused (`NotImplementedError`, #1074) | Refused (`ValueError`) | Forward-only CTM, notebooks, diagnostics. |
+| ``"sigma"`` | Refused (`NotImplementedError`, #1074) | Refused (`ValueError`) | Power iteration (30 steps) per sweep. |
+| ``"none"`` | Refused (`NotImplementedError`, #1074) | Refused (`ValueError`) | Legacy ``ad_utils`` paths: isolates gauge-fix cost from projector cost. |
 
 The Path 2 column is a hard gate, not a preference: `validate_ctm_for_implicit_ad`
 accepts `forward_gauge="phase"` or `"bond_phase"` and nothing else, and it narrows by neither
 `chi` nor unit cell — so the older "at large chi (1-site only)" qualifier on
 the `sigma` row described a configuration that never ran (#808).
 
-**No silent gauge promotion**: only the ``"auto"`` default is resolved;
-``optimize_gs_ad`` passes an explicit ``ctm.forward_gauge`` through
-unchanged.  An explicit user choice (``"qr"``, ``"sigma"``, ``"phase"``,
-``"bond_phase"``, or ``"none"``) is always passed through as-is (the
-explicit-AD and split energies then apply none of them, #1074), and an explicit
-``"bond_phase"`` on a path that cannot honour it raises.  This was
+**No silent gauge promotion**: only the ``"auto"`` default is resolved.
+On implicit AD ``optimize_gs_ad`` passes an explicit ``ctm.forward_gauge``
+through unchanged (the split energies then apply none, #1074); explicit AD
+refuses every value but ``"auto"`` (#1074); and an explicit ``"bond_phase"``
+on any other path that cannot honour it raises.  This was
 previously achieved through an auto-promotion of ``"qr"`` → ``"phase"``;
 the promotion was removed in PR #343 in favor of a static ``"phase"``
 default, which ``"auto"`` replaced once ``"bond_phase"`` (#841) became the
@@ -1306,9 +1290,7 @@ corner and edge after each CTM sweep:
    real-positive (variPEPS ``_post_process_CTM_tensors`` convention).
 
 Together they remove the dominant gauge ambiguity at negligible cost —
-no power iteration, no eigensolve, fully differentiable.  (The historical
-note that they let the explicit qr+phase path scale to chi=64 without NaNs
-predates the routing in #1074, where that path applies no gauge.)
+no power iteration, no eigensolve, fully differentiable.
 
 ### 2. Sigma Gauge Fixing (legacy ``ad_utils`` explicit-AD paths only; not applied by ``optimize_gs_ad``, #1074)
 
@@ -1407,8 +1389,8 @@ optimization stability and speed.
    end-to-end as a benchmark / diagnostic mode. It skips all gauge
    fixing in the CTM loop.
 
-3. **2-site explicit AD**: The 2-site optimizer supports the same
-   auto-phase promotion as the 1-site C4v path. For antiferromagnetic
+3. **2-site explicit AD**: Like the 1-site path, it applies no forward
+   gauge and refuses any value but ``"auto"`` (#1074). For antiferromagnetic
    models, prefer the 2-site **shared-tensor C4v path** (Path 3) over
    the unconstrained 2-site optimizer, which is known to drift apart
    and produce unphysical energies. The unconstrained path emits an
@@ -1418,12 +1400,11 @@ optimization stability and speed.
    (not JIT-traceable). Both phase and sigma gauge work on this path, but
    with dense fallbacks for gauge fixing.
 
-5. **Sigma gauge cost**: ~40% overhead from power iteration per sweep, and
-   6-9x slower end to end than phase gauge for equal or better energy. It is
-   an **explicit**-AD option only — the implicit path refuses it (#808) — so
-   there is no configuration in which it is the recommended choice today. It
-   is kept because it is still correct and because it gives the exact
-   transfer-matrix alignment when you want that specifically.
+5. **Sigma gauge cost**: ~40% overhead from power iteration per sweep.
+   ``optimize_gs_ad`` refuses it on both paths (#808, #1074); only the
+   legacy ``ad_utils`` paths and direct ``ctm_energy_implicit`` calls apply
+   it.  It is kept because it is still correct and because it gives the
+   exact transfer-matrix alignment when you want that specifically.
 
 6. **Root implicit AD has no gradient-quality signal**: the root residual
    it reports says whether `y*` solves the characteristic equations, and
