@@ -162,6 +162,23 @@ def _cache_env_known_converged(cache: dict | None, params=None) -> bool:
     return len(verdict) == 3 and verdict[2] is params
 
 
+def _last_iterate_warm_cache(env_cache: dict, best_env_cache: dict, params):
+    """The warm-fallback cache for a last iterate that IS ``best_params``.
+
+    ``env_cache`` when it is certified at ``params``; otherwise
+    ``best_env_cache``, which always holds ``best_params``' env.  A rollback
+    to the best point can drop ``env_cache`` without restoring the best env
+    (the multisite and 2-site resets do), and the best point's own
+    evaluation is skipped when ``params is best_params``, so without this
+    the certified best env was never offered (Codex P2 on #1230).
+    ``_final_eval_use_warm`` still checks the verdict and chi of the cache
+    returned.
+    """
+    if _cache_env_known_converged(env_cache, params):
+        return env_cache
+    return best_env_cache
+
+
 def _final_eval_use_warm(
     info,
     warm_cache: dict | None,
@@ -3829,7 +3846,11 @@ def _optimize_gs_ad_tensor(
         )
     A_final, env_final, E_final, src_final = _eval_fresh(
         params,
-        warm_cache=_env_cache if params is best_params else None,
+        warm_cache=(
+            _last_iterate_warm_cache(_env_cache, best_env_cache, params)
+            if params is best_params
+            else None
+        ),
         # skippable only while a finite best point is available to fall back on
         skippable=params is not best_params and math.isfinite(E_best_fresh),
     )
@@ -6136,7 +6157,11 @@ def _optimize_gs_ad_tensor_2site(
             env_B_best = envs_best[(1, 0)]
         A_last, B_last, envs_last, E_last, src_last = _eval_fresh_2site(
             params,
-            warm_cache=_env_cache_2s if params is best_params else None,
+            warm_cache=(
+                _last_iterate_warm_cache(_env_cache_2s, best_env_cache_2s, params)
+                if params is best_params
+                else None
+            ),
             # skippable only while a finite best point is available
             skippable=params is not best_params and math.isfinite(E_best_fresh),
         )
@@ -7318,7 +7343,11 @@ def _optimize_gs_ad_multisite(
         )
     sites_last, envs_last, E_last, src_last = _eval_fresh(
         params,
-        warm_cache=_env_cache if params is best_params else None,
+        warm_cache=(
+            _last_iterate_warm_cache(_env_cache, best_env_cache, params)
+            if params is best_params
+            else None
+        ),
         # skippable only while a finite best point is available
         skippable=params is not best_params and math.isfinite(E_best_fresh),
     )

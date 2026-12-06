@@ -937,6 +937,46 @@ def test_site4_falls_back_to_warm(monkeypatch, unit_cell):
 
 
 @pytest.mark.parametrize("unit_cell", SITE4_UNIT_CELLS)
+def test_site4_falls_back_to_the_best_env_after_a_final_rollback(
+    monkeypatch, unit_cell
+):
+    """Codex P2 on #1230: a gradient error on the last step rolls back to the
+    best point (``params is best_params``) and drops ``_env_cache``, while
+    ``best_env_cache`` still holds the env certified at those params.  The
+    unconverged cold final evaluation must fall back to it, not raise."""
+    import jax
+
+    from tenax.algorithms._ad_primitives import CTMRGGradientError
+
+    state = _final_eval_unconverged(monkeypatch)
+    real_vg = jax.value_and_grad
+    calls = {"n": 0, "fail": 2}
+
+    def vg(fun, *a, **kw):
+        inner = real_vg(fun, *a, **kw)
+
+        def run(*args, **kwargs):
+            calls["n"] += 1
+            out = inner(*args, **kwargs)
+            if calls["n"] == calls["fail"]:
+                # converged forward: the legacy reset recovery, not the policy
+                raise CTMRGGradientError(spectral_radius=1.5)
+            return out
+
+        return run
+
+    monkeypatch.setattr(jax, "value_and_grad", vg)
+    cfg = _cfg(unit_cell, "raise", max_iter=300, steps=2)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        out = _opt.optimize_gs_ad(_heisenberg_gate(), _init(unit_cell), cfg)
+    assert calls["n"] >= calls["fail"], "the last step's gradient never failed"
+    assert state["armed_seen"], "final cold evaluation was never reached"
+    assert out[-1]["final_env_source"] == "warm_fallback"
+    assert math.isfinite(out[2])
+
+
+@pytest.mark.parametrize("unit_cell", SITE4_UNIT_CELLS)
 def test_site4_raises_without_converged_warm(monkeypatch, unit_cell):
     state = _final_eval_unconverged(monkeypatch)
     monkeypatch.setattr(_opt, "_should_restore_best_env", lambda *a, **k: False)
