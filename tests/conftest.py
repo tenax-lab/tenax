@@ -157,6 +157,9 @@ _FILE_MARKERS = {
     # coupled fixed point + a full AD gradient (~5 min); slow-only so they stay
     # out of the -m core CI gate and the -m "not slow" bucket.
     "test_split_ctm_2site_ad.py": "slow",
+    # ctm_tensor_c4v vs ctm_tensor on six D=3 seeds, chi=12 to conv_tol=1e-14
+    # (#833): about 20-30 s per seed on the general side.
+    "test_ctm_c4v_d3_seeds_833.py": "slow",
     # The rank-1 environment-collapse guards (#723 fused / #746 split).  These
     # gate a defect that silently produced chi-independent mean-field energies
     # on the default path for every result predating #747, so they belong in
