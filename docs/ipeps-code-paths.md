@@ -449,6 +449,12 @@ rollback; a further retry repeats it, #1220), or after
 ``history["stop_reason"]`` is ``"energy_rise_retry"`` or
 ``"energy_rise_budget"``.
 
+The same dispatchers end a run parked at a CTM fold (#1219): after
+``gs_fold_patience`` (default ``5``) Hager-Zhang line searches in a row
+that ended unconverged after a probe whose CTM was rejected,
+``history["stop_reason"]`` is ``"ctm_fold"`` and a ``RuntimeWarning``
+names chi.
+
 Issue #299 tracked a separate 2-site L-BFGS gap at χ=8 (``E ≈ -0.558``
 against the literature ``-0.6548``) that was **not** a stall-recovery
 problem.  PR #301 (adaptive Lorentzian broadening in the

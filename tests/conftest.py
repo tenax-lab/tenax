@@ -948,6 +948,9 @@ _FILE_MARKERS = {
     # Mechanism tests only (a scripted rule, a spied two-loop), D=2 chi=4,
     # three steps per loop.
     "test_lbfgs_pair_rule.py": "core",
+    # A run parked at a CTM fold ends with stop_reason="ctm_fold" (#1219).
+    # ``core``: mechanism tests only (a scripted line search), D=2 chi=4.
+    "test_ctm_fold_stop_1219.py": "core",
     # The in-CTM chi bump on the 1x1 C4v path, which the docs recommend at
     # D>=3 (#1219).  ``core``: two steps at D=2 chi=4.
     "test_c4v_chi_bump_1219.py": "core",
