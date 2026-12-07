@@ -1472,10 +1472,12 @@ unchanged.
 **Coverage.** All of this applies to the fused-CTM implicit-AD optimizers for
 `unit_cell="1x1"` and `"2site"`. With explicit AD (`gs_implicit_ad=False`)
 the gradient forward is not checked, though the line search and the final
-energy still are. Split CTM (`fuse_virtual_legs=False`),
-`ctm_ad_mode="root_implicit"` and multisite unit cells do not check
-convergence yet, and continue on an unconverged forward without raising or
-warning.
+energy still are. Multisite unit cells check only the final energy (#1228):
+their gradient forward (#1084) and line-search probes (#1228) are not
+checked yet. Split CTM (`fuse_virtual_legs=False`) and
+`ctm_ad_mode="root_implicit"` do not check convergence yet. Where a forward
+is not checked, the optimizer continues on an unconverged forward without
+raising or warning.
 
 ## Stall recovery (`gs_stall_recovery`)
 
@@ -1529,6 +1531,7 @@ return `converged=False`.
 | `"ctm_error_budget"` | refused gradients (an adjoint residual above `adjoint_residual_ceiling`, #1004) spent the same budget | 1-site, 2-site, multisite |
 | `"energy_rise_budget"` | `gs_reject_energy_rise` rejects spent the same budget | 1-site, 2-site, multisite |
 | `"energy_rise_retry"` | the energy rose again on the retry from `best_params` | 1-site, 2-site, multisite |
+| `"ctm_fold"` | `gs_fold_patience` Hager-Zhang line searches in a row ended unconverged after probes whose CTM was rejected: a CTM fold, raise chi (#1219) | 1-site, 2-site, multisite |
 | `"chi_ceiling_bailout"` | chi stayed at `chi_max` for `gs_chi_ceiling_bailout` steps | 2-site |
 
 "All" is the 1-site, 2-site and multisite optimizers (C4v or not, implicit
