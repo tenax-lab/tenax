@@ -326,7 +326,18 @@ def _sigma_gauge_fix_env(env_new, env_old):
     SymmetricTensor type when the environment carries one.  The sigma
     matrix itself is chi x chi (small), wrapped as the same Tensor type
     as the environment.
+
+    Returns ``env_new`` unaligned when its shapes differ from ``env_old``'s
+    (static check; e.g. the sweep after a chi bump, #975): an alignment
+    needs a reference at the same chi, so it resets across a chi change, as
+    ``"bond_phase"`` falls back on a chi-inventory change.
     """
+    if any(
+        tuple(i.dim for i in getattr(env_new, f).indices)
+        != tuple(i.dim for i in getattr(env_old, f).indices)
+        for f in ("C1", "C2", "C3", "C4", "T1", "T2", "T3", "T4")
+    ):
+        return env_new
     # Densify edge tensors for sigma computation (small: chi x D^2 x chi).
     T1_n_d = env_new.T1.todense()
     T2_n_d = env_new.T2.todense()

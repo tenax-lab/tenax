@@ -734,6 +734,7 @@ print(f"Final energy: {E:.8f}")
 | `stop_reason="ctm_error_budget"`; log says `adjoint residual ... > adjoint_residual_ceiling` | The implicit-AD adjoint solve returned NaN or a λ worse than λ = 0, or missed a lowered ceiling (#1004) | Increase χ, or switch to explicit AD path |
 | NaN at large chi (chi>16) | eigh backward without regularization | Use QR projectors; on explicit AD with eigh, `"auto"` already promotes to `projector_backward="lorentzian"` |
 | First AD step takes hours, later steps seconds | Backward compile (symmetric D≥3) | Keep the default `adjoint_chain_rule="auto"` (not `"separate"`); keep the compilation cache on |
+| `stop_reason="ctm_fold"` with a `RuntimeWarning` naming chi | χ too small: the CTM fixed point ends a short way along the descent direction, and `gs_fold_patience` line searches in a row parked there (#1219; D=3 C4v at χ=16) | Raise χ, or set `chi_max` with `ctmrg_heuristic_increase_chi=True`; stall recovery does not help |
 | CTM not converging | χ too small or max_iter too low | Increase both; `ctmrg_heuristic_increase_chi=True` (+ `chi_max`) grows χ in-CTM (`chi_ramp` is deprecated) |
 | Wrong symmetry breaking | Wrong unit cell | Try "2site" for AFM order |
 | 1x1 Heisenberg AD gives E ≈ +0.5 | Plain gate on a uniform ansatz | Pass `sublattice_rotate_gate(heisenberg_gate())` |

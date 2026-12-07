@@ -255,6 +255,30 @@ Values: `None` (auto), `"noise"`, `"reset"`
   `"root_implicit_symmetric"`) have no stall recovery and ignore this
   setting.
 
+### `iPEPSConfig.gs_fold_patience` (default `5`)
+
+The run ends with `stop_reason="ctm_fold"` and a `RuntimeWarning` after this
+many Hager-Zhang line searches in a row that ended unconverged after at least
+one probe whose CTM was rejected (#1219). `0` turns the stop off.
+
+- **What it detects:** a CTM fold. The CTM fixed point at this chi ends a
+  short way along the descent direction. Each line search stops just before
+  it and accepts a tiny step, and the energy still falls, so stall recovery
+  never fires. At D=3, chi=16 C4v every line search from step 126 on had
+  both signs, the accepted step fell from 2.9e-3 to 9.7e-6, and the energy
+  fell 1e-9 per step for 20 steps.
+- **What it does not count:** an unconverged line search with no rejected
+  probe (common: 9 of the first 14 steps of that run stopped at the
+  `max_step` cap), or a rejected probe in a search that converged.
+- **The fix is a larger chi:** raise `chi`, or set `chi_max` with
+  `ctmrg_heuristic_increase_chi=True`. Stall recovery does not help: a
+  restart from the stalled state at the same chi, with a fresh history and
+  a cold environment, stalled at once.
+- **Multisite:** its line-search probes never reject an unconverged CTM
+  (#1228), so there only dφ probes refused by `adjoint_residual_ceiling`
+  count.
+- The count is not checkpointed: a resumed run starts it at zero.
+
 ### `iPEPSConfig.gs_reject_energy_rise` (default `True`)
 
 The line search accepts a step on its φ probe, a forward-only CTM

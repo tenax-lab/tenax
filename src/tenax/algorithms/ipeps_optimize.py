@@ -162,6 +162,23 @@ def _cache_env_known_converged(cache: dict | None, params=None) -> bool:
     return len(verdict) == 3 and verdict[2] is params
 
 
+def _last_iterate_warm_cache(env_cache: dict, best_env_cache: dict, params):
+    """The warm-fallback cache for a last iterate that IS ``best_params``.
+
+    ``env_cache`` when it is certified at ``params``; otherwise
+    ``best_env_cache``, which always holds ``best_params``' env.  A rollback
+    to the best point can drop ``env_cache`` without restoring the best env
+    (the multisite and 2-site resets do), and the best point's own
+    evaluation is skipped when ``params is best_params``, so without this
+    the certified best env was never offered (Codex P2 on #1230).
+    ``_final_eval_use_warm`` still checks the verdict and chi of the cache
+    returned.
+    """
+    if _cache_env_known_converged(env_cache, params):
+        return env_cache
+    return best_env_cache
+
+
 def _final_eval_use_warm(
     info,
     warm_cache: dict | None,
@@ -1117,6 +1134,64 @@ def _accepted_step_rose(
     return _is_real_decrease(phi0, energy, noise=threshold)
 
 
+class _FoldWatch:
+    """Hager-Zhang line searches in a row parked at a CTM fold (#1219).
+
+    A search counts when it ends unconverged after at least one probe whose
+    CTM was rejected: a φ probe returned ``+inf``, or a dφ probe's forward was
+    refused.  Any other search restarts the count.  An unconverged search
+    alone is common (the ``max_step`` cap), and so is a rejected probe that
+    the search steps around; neither is a fold.  At D=3, chi=16 C4v every
+    search from step 126 on had both (#1219).  A fold belongs to one chi's
+    fixed point, so a chi change (a schedule stage, a bump) also restarts it.
+    """
+
+    def __init__(self, patience: int):
+        self.patience = patience
+        self.streak = 0
+        self._rejected = 0
+        self._chi = None
+
+    def start(self) -> None:
+        self._rejected = 0
+
+    def phi(self, value: float) -> float:
+        """Pass a φ probe's energy through, counting a rejected one."""
+        if value == math.inf:
+            self._rejected += 1
+        return value
+
+    def rejected(self) -> None:
+        """A dφ probe's forward was refused."""
+        self._rejected += 1
+
+    def finish(self, converged: bool, chi: int | None) -> bool:
+        """True when this search makes ``patience`` fold searches in a row."""
+        if chi != self._chi:
+            self.streak = 0
+            self._chi = chi
+        if converged or self._rejected == 0:
+            self.streak = 0
+        else:
+            self.streak += 1
+        return 0 < self.patience <= self.streak
+
+
+def _warn_ctm_fold(patience: int, chi: int, step: int) -> None:
+    import warnings
+
+    warnings.warn(
+        f"iPEPS AD stopped at step {step} (stop_reason='ctm_fold'): "
+        f"{patience} line searches in a row ended unconverged after probes "
+        f"whose CTM did not converge.  The CTM fixed point at chi={chi} "
+        "probably ends a short way along the descent direction (a fold, "
+        "#1219), so the optimizer cannot make progress at this chi.  Raise "
+        "chi, or set chi_max with ctmrg_heuristic_increase_chi=True.",
+        RuntimeWarning,
+        stacklevel=3,
+    )
+
+
 def _log_energy_rise_reject(
     tag: str,
     step: int,
@@ -1483,7 +1558,8 @@ def optimize_gs_ad(
         ``history["stop_reason"]`` (str) names the exit that ended the
         loop (#1220): ``"converged"``, ``"max_steps"``,
         ``"stall_budget"``, ``"ctm_error_budget"``,
-        ``"energy_rise_budget"``, ``"energy_rise_retry"`` or
+        ``"energy_rise_budget"``, ``"energy_rise_retry"``,
+        ``"ctm_fold"`` (``gs_fold_patience``, #1219) or
         ``"chi_ceiling_bailout"``.  ``converged`` still says whether to
         trust the result; on ``ctm_ad_mode="root_implicit"`` a run whose
         test passed after a masked gradient step has
@@ -2496,6 +2572,8 @@ def _optimize_gs_ad_tensor(
 
     stall_count = 0  # noise recovery: consecutive line search failures
     # HZ dφ evaluation carried into the next step (see _AcceptedProbeEval).
+    # Line searches in a row parked at a CTM fold (#1219).
+    _fold = _FoldWatch(config.gs_fold_patience)
     _ls_eval = _AcceptedProbeEval(
         enabled=config.gs_implicit_ad, check_policy=True, check_adjoint=not use_split
     )
@@ -3381,6 +3459,7 @@ def _optimize_gs_ad_tensor(
             _ls_env_snap = ("envs" in _env_cache, _env_cache.get("envs"))
             _plog.step = step + 1
             _plog.alpha = float("nan")
+            _fold_hit = False
             if line_search_method == "hager_zhang":
                 from tenax.algorithms._line_search import (
                     LineSearchAborted,
@@ -3396,6 +3475,7 @@ def _optimize_gs_ad_tensor(
 
                 hz_counter = {"phi": 0, "dphi": 0}
                 _ls_eval.start()
+                _fold.start()
 
                 def _phi(alpha):
                     hz_counter["phi"] += 1
@@ -3411,7 +3491,7 @@ def _optimize_gs_ad_tensor(
                     _restore_env_cache_after_line_search(_env_cache, _ls_env_snap)
                     _plog.alpha = alpha
                     try:
-                        return loss_fn_fwd(trial)
+                        return _fold.phi(loss_fn_fwd(trial))
                     finally:
                         _plog.alpha = float("nan")
 
@@ -3434,6 +3514,7 @@ def _optimize_gs_ad_tensor(
                     finally:
                         _plog.alpha = float("nan")
                     if g is None:  # unconverged forward rejected (#1059)
+                        _fold.rejected()
                         raise LineSearchAborted
                     return _tree_dot(g, direction)
 
@@ -3460,6 +3541,9 @@ def _optimize_gs_ad_tensor(
                         f"converged={converged}",
                         flush=True,
                     )
+                _fold_hit = _fold.finish(
+                    converged, _rise_chi(ctm_cfg, _env_cache.get("envs")) or ctm_cfg.chi
+                )
                 if _is_real_decrease(f_alpha, energy_float):
                     params = _ls_eval.accept(alpha, params, direction)
                     stall_count = 0
@@ -3496,6 +3580,14 @@ def _optimize_gs_ad_tensor(
 
             _restore_env_cache_after_line_search(_env_cache, _ls_env_snap)
             _rise_pending_retry = _retry_step  # #1220
+            if _fold_hit:
+                _warn_ctm_fold(
+                    config.gs_fold_patience,
+                    _rise_chi(ctm_cfg, _env_cache.get("envs")) or ctm_cfg.chi,
+                    step + 1,
+                )
+                _stop_reason = "ctm_fold"
+                break
 
             # Noise recovery on persistent stall (legacy; see issue #298).
             if (
@@ -3829,7 +3921,11 @@ def _optimize_gs_ad_tensor(
         )
     A_final, env_final, E_final, src_final = _eval_fresh(
         params,
-        warm_cache=_env_cache if params is best_params else None,
+        warm_cache=(
+            _last_iterate_warm_cache(_env_cache, best_env_cache, params)
+            if params is best_params
+            else None
+        ),
         # skippable only while a finite best point is available to fall back on
         skippable=params is not best_params and math.isfinite(E_best_fresh),
     )
@@ -4491,6 +4587,8 @@ def _optimize_gs_ad_tensor_2site(
     prev_grad_flat: jnp.ndarray | None = None
     stall_count = 0  # noise recovery: consecutive line search failures
     # HZ dφ evaluation carried into the next step (see _AcceptedProbeEval).
+    # Line searches in a row parked at a CTM fold (#1219).
+    _fold = _FoldWatch(config.gs_fold_patience)
     _ls_eval = _AcceptedProbeEval(
         enabled=config.gs_implicit_ad, check_policy=True, check_adjoint=not use_split_2s
     )
@@ -5638,6 +5736,7 @@ def _optimize_gs_ad_tensor_2site(
                 )
                 _plog.step = step + 1
                 _plog.alpha = float("nan")
+                _fold_hit = False
                 if line_search_method == "hager_zhang":
                     from tenax.algorithms._line_search import (
                         LineSearchAborted,
@@ -5655,6 +5754,7 @@ def _optimize_gs_ad_tensor_2site(
 
                     hz_counter = {"phi": 0, "dphi": 0}
                     _ls_eval.start()
+                    _fold.start()
 
                     def _phi(alpha):
                         hz_counter["phi"] += 1
@@ -5672,7 +5772,7 @@ def _optimize_gs_ad_tensor_2site(
                         )
                         _plog.alpha = alpha
                         try:
-                            return loss_fn_fwd(trial)
+                            return _fold.phi(loss_fn_fwd(trial))
                         finally:
                             _plog.alpha = float("nan")
 
@@ -5695,6 +5795,7 @@ def _optimize_gs_ad_tensor_2site(
                         finally:
                             _plog.alpha = float("nan")
                         if g is None:  # unconverged forward rejected (#1059)
+                            _fold.rejected()
                             raise LineSearchAborted
                         return _tree_dot(g, direction)
 
@@ -5721,6 +5822,11 @@ def _optimize_gs_ad_tensor_2site(
                             f"converged={converged}",
                             flush=True,
                         )
+                    _fold_hit = _fold.finish(
+                        converged,
+                        _rise_chi(ctm_cfg_2s, _env_cache_2s.get("envs"))
+                        or ctm_cfg_2s.chi,
+                    )
                     if _is_real_decrease(f_alpha, energy_float):
                         params = _ls_eval.accept(alpha, params, direction)
                         stall_count = 0
@@ -5759,6 +5865,15 @@ def _optimize_gs_ad_tensor_2site(
 
                 _restore_env_cache_after_line_search(_env_cache_2s, _ls_env_snap)
                 _rise_pending_retry = _retry_step  # #1220
+                if _fold_hit:
+                    _warn_ctm_fold(
+                        config.gs_fold_patience,
+                        _rise_chi(ctm_cfg_2s, _env_cache_2s.get("envs"))
+                        or ctm_cfg_2s.chi,
+                        step + 1,
+                    )
+                    _stop_reason = "ctm_fold"
+                    break
 
                 # Noise recovery on persistent stall (legacy; see issue #298).
                 # Only used by the non-C4v path; C4v defaults to "reset".
@@ -6136,7 +6251,11 @@ def _optimize_gs_ad_tensor_2site(
             env_B_best = envs_best[(1, 0)]
         A_last, B_last, envs_last, E_last, src_last = _eval_fresh_2site(
             params,
-            warm_cache=_env_cache_2s if params is best_params else None,
+            warm_cache=(
+                _last_iterate_warm_cache(_env_cache_2s, best_env_cache_2s, params)
+                if params is best_params
+                else None
+            ),
             # skippable only while a finite best point is available
             skippable=params is not best_params and math.isfinite(E_best_fresh),
         )
@@ -6360,6 +6479,9 @@ def _optimize_gs_ad_multisite(
 
     best_energy = float("inf")
     best_params = params
+    # best_params' env and its refresh verdict: the final evaluation's warm
+    # fallback (#1059 site 4, #1228).
+    best_env_cache: dict = {}
     prev_energy = float("inf")
     # Set by every rollback to best_params: the next step re-evaluates an
     # already-evaluated state, so its dE is ~0 by construction and must not
@@ -6386,6 +6508,8 @@ def _optimize_gs_ad_multisite(
     # #1004: the residual ceiling, where the fused implicit-AD engine runs
     # (the split CTM's backward records no residual).
     _adjoint_check = config.gs_implicit_ad and ctm_cfg.fuse_virtual_legs
+    # Line searches in a row parked at a CTM fold (#1219).
+    _fold = _FoldWatch(config.gs_fold_patience)
     _ls_eval = _AcceptedProbeEval(
         enabled=config.gs_implicit_ad, check_adjoint=_adjoint_check
     )
@@ -6654,6 +6778,7 @@ def _optimize_gs_ad_multisite(
         ):
             best_energy = energy_float
             best_params = params
+            best_env_cache = dict(_env_cache)
 
         delta_energy = abs(energy_float - prev_energy)
         grad_norm_val = _grad_l2_norm(grads)
@@ -6907,6 +7032,7 @@ def _optimize_gs_ad_multisite(
             _ls_env_snap = ("envs" in _env_cache, _env_cache.get("envs"))
             _plog.step = step + 1
             _plog.alpha = float("nan")
+            _fold_hit = False
             if line_search_method == "hager_zhang":
                 from tenax.algorithms._line_search import (
                     LineSearchAborted,
@@ -6923,6 +7049,7 @@ def _optimize_gs_ad_multisite(
 
                 hz_counter = {"phi": 0, "dphi": 0}
                 _ls_eval.start()
+                _fold.start()
 
                 def _phi(alpha):
                     hz_counter["phi"] += 1
@@ -6938,7 +7065,7 @@ def _optimize_gs_ad_multisite(
                     _restore_env_cache_after_line_search(_env_cache, _ls_env_snap)
                     _plog.alpha = alpha
                     try:
-                        return loss_fn_fwd(trial)
+                        return _fold.phi(loss_fn_fwd(trial))
                     finally:
                         _plog.alpha = float("nan")
 
@@ -6961,6 +7088,7 @@ def _optimize_gs_ad_multisite(
                     finally:
                         _plog.alpha = float("nan")
                     if g is None:  # unconverged forward rejected (#1059)
+                        _fold.rejected()
                         raise LineSearchAborted
                     return _tree_dot(g, direction)
 
@@ -6987,6 +7115,9 @@ def _optimize_gs_ad_multisite(
                         f"converged={converged}",
                         flush=True,
                     )
+                _fold_hit = _fold.finish(
+                    converged, _rise_chi(ctm_cfg, _env_cache.get("envs")) or ctm_cfg.chi
+                )
                 if _is_real_decrease(f_alpha, energy_float):
                     params = _ls_eval.accept(alpha, params, direction)
                     stall_count = 0
@@ -7024,6 +7155,14 @@ def _optimize_gs_ad_multisite(
 
             _restore_env_cache_after_line_search(_env_cache, _ls_env_snap)
             _rise_pending_retry = _retry_step  # #1220
+            if _fold_hit:
+                _warn_ctm_fold(
+                    config.gs_fold_patience,
+                    _rise_chi(ctm_cfg, _env_cache.get("envs")) or ctm_cfg.chi,
+                    step + 1,
+                )
+                _stop_reason = "ctm_fold"
+                break
 
             # Stall recovery
             if config.gs_stall_recovery == "reset" and stall_count > 0:
@@ -7261,42 +7400,77 @@ def _optimize_gs_ad_multisite(
                 opt_state = optimizer.init(params)
 
     # ── Final evaluation ─────────────────────────────────────────────────
-    def _eval_fresh(p, env_init=None):
+    def _eval_fresh(
+        p, env_init=None, warm_cache=None, skippable=False, label="last iterate"
+    ):
+        """Evaluate energy with fully converged fresh CTM.
+
+        Returns ``(sites, envs, E, source)``; see the 1-site ``_eval_fresh``.
+        """
         site_tensors = {}
         p_normed = _normalize_params(p)
         for i, c in enumerate(coords):
             site_tensors[c] = p_normed[i]
-        envs, _ = python_loop_ctm_converge(
+        envs, info = python_loop_ctm_converge(
             site_tensors,
             neighbors,
             **ctm_converge_kwargs(ctm_cfg, env_init=env_init),
         )
-        E_ = float(
-            compute_energy_ctm_tensor_multisite(
-                site_tensors,
-                envs,
-                neighbors,
-                gate,
-            )
+        verdict = _final_eval_use_warm(
+            info, warm_cache, ctm_cfg, params=p, skippable=skippable, label=label
         )
-        return site_tensors, envs, E_
+        source = "fresh"
+        if verdict == "warm":
+            envs = warm_cache["envs"]
+            source = "warm_fallback"
+        if verdict == "skip":
+            E_ = float("inf")
+        else:
+            E_ = float(
+                compute_energy_ctm_tensor_multisite(
+                    site_tensors,
+                    envs,
+                    neighbors,
+                    gate,
+                )
+            )
+        return site_tensors, envs, E_, source
 
     # #899: NO env_init -- see the 1-site path for the full reasoning.
     # The seed was the line-search-reverted cache, i.e. a different
     # state's environment, and ``best_params`` is evaluated cold for the
     # same reason so the comparison below compares like with like.
-    sites_last, envs_last, E_last = _eval_fresh(params)
-
+    # #1059 site 4 (#1228): warm fallback only from a cache certified
+    # converged at exactly these params (see the 1-site path).  The best
+    # point goes first: an unconverged last iterate with no converged warm
+    # env of its own is dropped (E = +inf) in favour of it.
     if best_params is not params:
-        sites_best, envs_best, E_best_fresh = _eval_fresh(best_params)
-    else:
+        sites_best, envs_best, E_best_fresh, src_best = _eval_fresh(
+            best_params,
+            warm_cache=best_env_cache,
+            skippable=True,
+            label="best point",
+        )
+    sites_last, envs_last, E_last, src_last = _eval_fresh(
+        params,
+        warm_cache=(
+            _last_iterate_warm_cache(_env_cache, best_env_cache, params)
+            if params is best_params
+            else None
+        ),
+        # skippable only while a finite best point is available
+        skippable=params is not best_params and math.isfinite(E_best_fresh),
+    )
+    if best_params is params:
         E_best_fresh = E_last
 
     # Pick whichever fresh evaluation is lower
     if E_last <= E_best_fresh:
         out_sites, out_envs, E_gs = sites_last, envs_last, E_last
+        _final_env_source = src_last
     else:
         out_sites, out_envs, E_gs = sites_best, envs_best, E_best_fresh
+        _final_env_source = src_best
 
     if config.gs_verbose:
         print(f"[iPEPS-AD:multisite] final E={E_gs:.10f}", flush=True)
@@ -7313,6 +7487,7 @@ def _optimize_gs_ad_multisite(
             "num_steps": len(_history_energies),
             "converged": _converged,
             "stop_reason": _stop_reason,
+            "final_env_source": _final_env_source,
         }
         if _plog.enabled:
             history["probes"] = _plog.records

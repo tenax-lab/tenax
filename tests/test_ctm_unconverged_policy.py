@@ -182,6 +182,10 @@ def _rand(D, d, seed):
 def _cfg(
     unit_cell, policy, *, max_iter=3, steps=3, ckpt=None, retries=2, conv_tol=1e-14
 ):
+    if unit_cell == "multisite":
+        from tenax.core.lattice import checkerboard
+
+        unit_cell = checkerboard()
     return iPEPSConfig(
         unit_cell=unit_cell,
         max_bond_dim=2,
@@ -203,6 +207,8 @@ def _cfg(
 
 
 def _init(unit_cell):
+    if unit_cell == "multisite":
+        return None  # random sites from the config seed
     return (_rand(2, 2, 0), _rand(2, 2, 1)) if unit_cell == "2site" else _rand(2, 2, 0)
 
 
@@ -874,6 +880,9 @@ def test_site3_probe_override_keeps_legacy(monkeypatch, unit_cell):
 # Task 5: site 4 (fresh final evaluation) falls back to the converged warm env.
 # ---------------------------------------------------------------------------
 
+# Multisite since #1228.
+SITE4_UNIT_CELLS = ["2site", "1x1", "multisite"]
+
 
 def _final_eval_unconverged(monkeypatch):
     """Make every COLD (env_init=None) forward that comes AFTER at least one
@@ -895,7 +904,7 @@ def _final_eval_unconverged(monkeypatch):
     return state
 
 
-@pytest.mark.parametrize("unit_cell", ["2site", "1x1"])
+@pytest.mark.parametrize("unit_cell", SITE4_UNIT_CELLS)
 def test_site4_falls_back_to_warm(monkeypatch, unit_cell):
     state = _final_eval_unconverged(monkeypatch)
     warm = {}
@@ -917,11 +926,57 @@ def test_site4_falls_back_to_warm(monkeypatch, unit_cell):
     assert math.isfinite(out[2])
     # the returned env IS the warm env (a tag-only mutant must fail this)
     assert "envs" in warm
+    if unit_cell == "multisite":
+        # site name -> env; the warm envs are keyed by coordinate
+        assert {id(e) for e in out[1].values()} == {
+            id(e) for e in warm["envs"].values()
+        }
+        return
     ret = out[1] if unit_cell == "2site" else (out[1],)
     assert all(ret[i] is warm["envs"][(i, 0)] for i in range(len(ret)))
 
 
-@pytest.mark.parametrize("unit_cell", ["2site", "1x1"])
+@pytest.mark.parametrize("unit_cell", SITE4_UNIT_CELLS)
+def test_site4_falls_back_to_the_best_env_after_a_final_rollback(
+    monkeypatch, unit_cell
+):
+    """Codex P2 on #1230: a gradient error on the last step rolls back to the
+    best point (``params is best_params``) and drops ``_env_cache``, while
+    ``best_env_cache`` still holds the env certified at those params.  The
+    unconverged cold final evaluation must fall back to it, not raise."""
+    import jax
+
+    from tenax.algorithms._ad_primitives import CTMRGGradientError
+
+    state = _final_eval_unconverged(monkeypatch)
+    real_vg = jax.value_and_grad
+    calls = {"n": 0, "fail": 2}
+
+    def vg(fun, *a, **kw):
+        inner = real_vg(fun, *a, **kw)
+
+        def run(*args, **kwargs):
+            calls["n"] += 1
+            out = inner(*args, **kwargs)
+            if calls["n"] == calls["fail"]:
+                # converged forward: the legacy reset recovery, not the policy
+                raise CTMRGGradientError(spectral_radius=1.5)
+            return out
+
+        return run
+
+    monkeypatch.setattr(jax, "value_and_grad", vg)
+    cfg = _cfg(unit_cell, "raise", max_iter=300, steps=2)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        out = _opt.optimize_gs_ad(_heisenberg_gate(), _init(unit_cell), cfg)
+    assert calls["n"] >= calls["fail"], "the last step's gradient never failed"
+    assert state["armed_seen"], "final cold evaluation was never reached"
+    assert out[-1]["final_env_source"] == "warm_fallback"
+    assert math.isfinite(out[2])
+
+
+@pytest.mark.parametrize("unit_cell", SITE4_UNIT_CELLS)
 def test_site4_raises_without_converged_warm(monkeypatch, unit_cell):
     state = _final_eval_unconverged(monkeypatch)
     monkeypatch.setattr(_opt, "_should_restore_best_env", lambda *a, **k: False)
@@ -932,7 +987,7 @@ def test_site4_raises_without_converged_warm(monkeypatch, unit_cell):
     assert ei.value.site == "final_energy"
 
 
-@pytest.mark.parametrize("unit_cell", ["2site", "1x1"])
+@pytest.mark.parametrize("unit_cell", SITE4_UNIT_CELLS)
 def test_site4_unconverged_best_point_yields_to_converged_last_iterate(
     monkeypatch, unit_cell
 ):
@@ -969,7 +1024,7 @@ def test_site4_unconverged_best_point_yields_to_converged_last_iterate(
     assert out[-1]["final_env_source"] == "fresh"
 
 
-@pytest.mark.parametrize("unit_cell", ["2site", "1x1"])
+@pytest.mark.parametrize("unit_cell", SITE4_UNIT_CELLS)
 def test_site4_warn_legacy(monkeypatch, unit_cell):
     state = _final_eval_unconverged(monkeypatch)
     monkeypatch.setattr(_opt, "_should_restore_best_env", lambda *a, **k: False)
@@ -981,9 +1036,10 @@ def test_site4_warn_legacy(monkeypatch, unit_cell):
     assert math.isfinite(out[2])
 
 
-def test_site4_converged_fresh_is_tagged_fresh():
-    cfg = _cfg("2site", "raise", max_iter=300, steps=1)
-    out = _opt.optimize_gs_ad(_heisenberg_gate(), _init("2site"), cfg)
+@pytest.mark.parametrize("unit_cell", ["2site", "multisite"])
+def test_site4_converged_fresh_is_tagged_fresh(unit_cell):
+    cfg = _cfg(unit_cell, "raise", max_iter=300, steps=1)
+    out = _opt.optimize_gs_ad(_heisenberg_gate(), _init(unit_cell), cfg)
     assert out[-1]["final_env_source"] == "fresh"
 
 
@@ -1015,6 +1071,21 @@ def test_site4_warm_requires_certified_converged_verdict(monkeypatch):
         assert ei.value.site == "final_energy"
 
 
+def test_last_iterate_warm_cache_prefers_a_certified_env_cache():
+    """The helper behind the Codex P2 fix on #1230: ``env_cache`` when it is
+    certified at the params (a refresh after the best snapshot can certify
+    it while the snapshot is not), else the best snapshot."""
+    p = object()
+    e0, e1 = {"e": 0}, {"e": 1}
+    certified = {"envs": e1, _opt._VERDICT_KEY: (e1, True, p)}
+    snapshot = {"envs": e0, _opt._VERDICT_KEY: (e0, False, p)}
+    pick = _opt._last_iterate_warm_cache
+    assert pick(certified, snapshot, p) is certified
+    assert pick({}, snapshot, p) is snapshot  # dropped by a rollback
+    stale = {"envs": e1, _opt._VERDICT_KEY: (e1, True, object())}
+    assert pick(stale, snapshot, p) is snapshot
+
+
 def test_site4_verdict_binds_the_params(monkeypatch):
     """R11 / I1: a refused refresh keeps the previous env AND its verdict, so a
     best snapshot taken right after must not qualify for the NEW params."""
@@ -1037,7 +1108,7 @@ def test_site4_verdict_binds_the_params(monkeypatch):
         _opt._final_eval_use_warm(_fake_info(False), best_snapshot, cfg, params=p1)
 
 
-@pytest.mark.parametrize("unit_cell", ["2site", "1x1"])
+@pytest.mark.parametrize("unit_cell", SITE4_UNIT_CELLS)
 def test_site4_warn_keeps_legacy_even_with_certified_warm(monkeypatch, unit_cell):
     """R12: under warn the warm fallback is NOT used; legacy cold result,
     tagged fresh, plus CTMNotConvergedWarning(site=final_energy)."""
