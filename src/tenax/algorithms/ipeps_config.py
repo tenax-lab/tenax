@@ -868,6 +868,24 @@ class iPEPSConfig:
                                matches variPEPS's
                                ``optimizer_random_noise_max_retries``.
                                (issue #454)
+        gs_fold_patience:      End the run (``stop_reason="ctm_fold"``)
+                               after this many Hager-Zhang line searches in
+                               a row that ended unconverged with at least
+                               one probe whose CTM was rejected.  That is a
+                               CTM fold: the fixed point at this chi ends a
+                               short way along the descent direction, each
+                               search stops just before it, and the energy
+                               still falls (by 1e-9 per step at D=3, chi=16
+                               C4v, #1219), so stall recovery never fires.
+                               The run warns, names chi and returns as at
+                               any other exit.  Raise chi, or set
+                               ``chi_max`` with
+                               ``ctmrg_heuristic_increase_chi=True``.  The
+                               multisite probes never reject an
+                               unconverged CTM (#1228), so there only dphi
+                               probes refused by
+                               ``adjoint_residual_ceiling`` count.
+                               Default ``5``; ``0`` turns the stop off.
         gs_reject_energy_rise:
                                Roll back a line-search-accepted step whose
                                converged energy (the next step's gradient
@@ -1020,6 +1038,8 @@ class iPEPSConfig:
     gs_chi_ceiling_bailout: int = 0
     gs_noise_recovery_retries: int = 3  # max retries with noise injection on stall
     gs_stall_recovery_retries: int = 5  # max consecutive resets before giving up (#454)
+    # Line searches in a row parked at a CTM fold before the run ends (#1219).
+    gs_fold_patience: int = 5
     # Roll back an accepted step whose converged energy rose above φ0.
     gs_reject_energy_rise: bool = True
     gs_noise_amplitude: float = 0.1  # relative noise amplitude for recovery
@@ -1135,8 +1155,10 @@ class iPEPSConfig:
     # ``ckpt.last.pkl`` every ``gs_checkpoint_every`` steps and at every
     # chi-schedule stage boundary, plus a ``ckpt.best.pkl`` snapshot
     # each time the best-seen energy improves.  ``gs_resume=True``
-    # loads ``ckpt.last.pkl`` at startup, validates config compat, and
-    # resumes from the saved step.  Currently wired for the 2-site
+    # loads ``ckpt.last.pkl`` at startup, validates config compat (a change
+    # of ``max_bond_dim``, ``unit_cell``, ``gs_c4v``, ``gs_implicit_ad`` or
+    # ``gs_recipe`` is refused, #794; others warn), and resumes from the
+    # saved step.  Currently wired for the 2-site
     # path only (``unit_cell="2site"``); other paths raise
     # ``NotImplementedError`` if a path is set.
     gs_checkpoint_path: str | None = None
@@ -1258,6 +1280,15 @@ class iPEPSConfig:
             raise ValueError(
                 f"gs_stall_recovery_retries must be non-negative, "
                 f"got {self.gs_stall_recovery_retries}"
+            )
+        if (
+            isinstance(self.gs_fold_patience, bool)
+            or not isinstance(self.gs_fold_patience, int)
+            or self.gs_fold_patience < 0
+        ):
+            raise ValueError(
+                "gs_fold_patience must be a non-negative int, "
+                f"got {self.gs_fold_patience!r}"
             )
         if self.gs_grad_spike_ratio is not None and self.gs_grad_spike_ratio <= 1.0:
             raise ValueError(

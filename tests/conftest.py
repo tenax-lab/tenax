@@ -245,6 +245,12 @@ _FILE_MARKERS = {
     # Explicit AD refuses every forward_gauge but "auto" (#1074).  ``core``:
     # config checks and one refused optimize_gs_ad call, no CTM.
     "test_explicit_ad_refuses_forward_gauge_1074.py": "core",
+    # A resume across a gs_recipe change is refused (#794).  ``core``: config
+    # checks plus one 2-step D=2 chi=4 run.
+    "test_checkpoint_recipe_794.py": "core",
+    # Sigma gauge across an in-CTM chi bump (#975).  ``core``: D=2, chi<=4,
+    # a few sweeps.
+    "test_sigma_gauge_chi_bump_975.py": "core",
     "test_line_search_auto.py": "core",
     "test_split_ctm_doublelayer_projector.py": "core",
     "test_split_ctm_fuse_flag.py": "core",
@@ -951,6 +957,9 @@ _FILE_MARKERS = {
     # Mechanism tests only (a scripted rule, a spied two-loop), D=2 chi=4,
     # three steps per loop.
     "test_lbfgs_pair_rule.py": "core",
+    # A run parked at a CTM fold ends with stop_reason="ctm_fold" (#1219).
+    # ``core``: mechanism tests only (a scripted line search), D=2 chi=4.
+    "test_ctm_fold_stop_1219.py": "core",
     # The in-CTM chi bump on the 1x1 C4v path, which the docs recommend at
     # D>=3 (#1219).  ``core``: two steps at D=2 chi=4.
     "test_c4v_chi_bump_1219.py": "core",
