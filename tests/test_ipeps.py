@@ -2350,7 +2350,10 @@ class TestOptimizeGsAdMultisite:
         )
         config = iPEPSConfig(
             max_bond_dim=2,
-            ctm=CTMConfig(chi=4, max_iter=10),
+            # 10 sweeps leave the cold final CTM unconverged (sv_diff 2.5e-5),
+            # which the multisite final energy refuses since #1228; 30 converge
+            # (E identical to 8 digits at 30, 60 and 100).
+            ctm=CTMConfig(chi=4, max_iter=30),
             gs_num_steps=2,
             unit_cell=lattice,
             gs_metric_precond=False,
