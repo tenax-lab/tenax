@@ -245,6 +245,9 @@ _FILE_MARKERS = {
     # ctm_energy_implicit's projector_backward default resolves like the
     # optimizer's (#841).  ``core``: D=2 chi=4, a few gradients.
     "test_implicit_projector_backward_auto_841.py": "core",
+    # A resume across a gs_recipe change is refused (#794).  ``core``: config
+    # checks plus one 2-step D=2 chi=4 run.
+    "test_checkpoint_recipe_794.py": "core",
     # Sigma gauge across an in-CTM chi bump (#975).  ``core``: D=2, chi<=4,
     # a few sweeps.
     "test_sigma_gauge_chi_bump_975.py": "core",

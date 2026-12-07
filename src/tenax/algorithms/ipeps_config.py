@@ -1155,8 +1155,10 @@ class iPEPSConfig:
     # ``ckpt.last.pkl`` every ``gs_checkpoint_every`` steps and at every
     # chi-schedule stage boundary, plus a ``ckpt.best.pkl`` snapshot
     # each time the best-seen energy improves.  ``gs_resume=True``
-    # loads ``ckpt.last.pkl`` at startup, validates config compat, and
-    # resumes from the saved step.  Currently wired for the 2-site
+    # loads ``ckpt.last.pkl`` at startup, validates config compat (a change
+    # of ``max_bond_dim``, ``unit_cell``, ``gs_c4v``, ``gs_implicit_ad`` or
+    # ``gs_recipe`` is refused, #794; others warn), and resumes from the
+    # saved step.  Currently wired for the 2-site
     # path only (``unit_cell="2site"``); other paths raise
     # ``NotImplementedError`` if a path is set.
     gs_checkpoint_path: str | None = None
