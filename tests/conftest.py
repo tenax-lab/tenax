@@ -242,6 +242,9 @@ _FILE_MARKERS = {
     "test_ctm_explicit_tbptt.py": "core",
     "test_ctm_implicit_warm_start_adjoint.py": "core",
     "test_ctm_in_loop_bump_ad_paths.py": "core",
+    # Sigma gauge across an in-CTM chi bump (#975).  ``core``: D=2, chi<=4,
+    # a few sweeps.
+    "test_sigma_gauge_chi_bump_975.py": "core",
     "test_line_search_auto.py": "core",
     "test_split_ctm_doublelayer_projector.py": "core",
     "test_split_ctm_fuse_flag.py": "core",
