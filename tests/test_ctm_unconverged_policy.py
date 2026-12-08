@@ -784,6 +784,9 @@ def test_refresh_warn_call_is_pinned_in_optimizer(monkeypatch):
 # Task 4: site 3 (line-search phi) rejects unconverged trial points.
 # ---------------------------------------------------------------------------
 
+# Multisite since #1228.
+SITE3_UNIT_CELLS = ["2site", "1x1", "multisite"]
+
 
 def _probe_loss(monkeypatch, unit_cell, policy, *, probe_max_iter=None):
     """Run a tiny optimization whose line-search forwards report unconverged
@@ -803,6 +806,15 @@ def _probe_loss(monkeypatch, unit_cell, policy, *, probe_max_iter=None):
         return envs, info
 
     phis = []
+    # The env cache a dφ probe at the same α reads (#502): the forward it
+    # seeds.  Multisite restores the cache before every φ probe, so only
+    # this seed shows a rejected probe's env left behind (#1228).
+    dphi_seeds = []
+    real_log_kw = _opt._probe_log_kw
+
+    def seed_spy(plog, env_cache):
+        dphi_seeds.append(env_cache.get("envs"))
+        return real_log_kw(plog, env_cache)
 
     def spy_hz(phi, dphi, phi0, slope, **kw):
         in_phi["on"] = True
@@ -813,10 +825,20 @@ def _probe_loss(monkeypatch, unit_cell, policy, *, probe_max_iter=None):
             phis.append(phi(1e-3))
         finally:
             in_phi["on"] = False
+        try:
+            dphi(1e-3)
+        except Exception:  # its own verdict is not under test here
+            pass
         return 0.0, phi0, False
 
     monkeypatch.setattr(_cpl, "python_loop_ctm_converge", unconverged_in_phi)
     monkeypatch.setattr(_ls, "hager_zhang_line_search", spy_hz)
+    monkeypatch.setattr(_opt, "_probe_log_kw", seed_spy)
+    lattice = unit_cell
+    if unit_cell == "multisite":
+        from tenax.core.lattice import checkerboard
+
+        lattice = checkerboard()
     ctm = CTMConfig(
         chi=4,
         max_iter=300,
@@ -826,7 +848,7 @@ def _probe_loss(monkeypatch, unit_cell, policy, *, probe_max_iter=None):
         probe_max_iter=probe_max_iter,
     )
     cfg = iPEPSConfig(
-        unit_cell=unit_cell,
+        unit_cell=lattice,
         max_bond_dim=2,
         ctm=ctm,
         gs_num_steps=1,
@@ -839,23 +861,26 @@ def _probe_loss(monkeypatch, unit_cell, policy, *, probe_max_iter=None):
             _opt.optimize_gs_ad(_heisenberg_gate(), _init(unit_cell), cfg)
         except CTMNotConvergedError:
             pass  # the real gradient forward may not reach conv_tol
-    return phis, w, phi_calls
+    return phis, w, phi_calls, dphi_seeds
 
 
-@pytest.mark.parametrize("unit_cell", ["2site", "1x1"])
+@pytest.mark.parametrize("unit_cell", SITE3_UNIT_CELLS)
 def test_site3_unconverged_probe_is_inf(monkeypatch, unit_cell):
-    phis, _, calls = _probe_loss(monkeypatch, unit_cell, "raise")
+    phis, _, calls, dphi_seeds = _probe_loss(monkeypatch, unit_cell, "raise")
     assert phis and all(math.isinf(p) for p in phis)
     # An unconverged probe must not poison the env cache: no later forward is
-    # seeded with an env a rejected probe returned.
+    # seeded with an env a rejected probe returned -- neither the next φ
+    # probe nor the dφ probe at the same α.
     assert len(calls) >= 2
     rejected = [envs for _, envs in calls]
     assert all(seed is not r for seed, _ in calls[1:] for r in rejected)
+    assert dphi_seeds, "the dφ probe never ran"
+    assert all(seed is not r for seed in dphi_seeds for r in rejected)
 
 
-@pytest.mark.parametrize("unit_cell", ["2site", "1x1"])
+@pytest.mark.parametrize("unit_cell", SITE3_UNIT_CELLS)
 def test_site3_warn_returns_energy(monkeypatch, unit_cell):
-    phis, w, _ = _probe_loss(monkeypatch, unit_cell, "warn")
+    phis, w, _, _ = _probe_loss(monkeypatch, unit_cell, "warn")
     assert phis and all(math.isfinite(p) for p in phis)
     assert any(
         issubclass(x.category, CTMNotConvergedWarning)
@@ -864,10 +889,10 @@ def test_site3_warn_returns_energy(monkeypatch, unit_cell):
     )
 
 
-@pytest.mark.parametrize("unit_cell", ["2site", "1x1"])
+@pytest.mark.parametrize("unit_cell", SITE3_UNIT_CELLS)
 def test_site3_probe_override_keeps_legacy(monkeypatch, unit_cell):
     """Review Focus 1: probe_max_iter set -> truncated probes are expected."""
-    phis, w, _ = _probe_loss(monkeypatch, unit_cell, "raise", probe_max_iter=7)
+    phis, w, _, _ = _probe_loss(monkeypatch, unit_cell, "raise", probe_max_iter=7)
     assert phis and all(math.isfinite(p) for p in phis)
     assert not any(
         issubclass(x.category, CTMNotConvergedWarning)
@@ -1277,7 +1302,8 @@ def test_dphi_probe_warns_and_keeps_gradient_under_warn():
 
 
 def test_dphi_probe_without_policy_keeps_legacy_gradient():
-    """The multisite optimizer does not wire #1059 yet: no check there."""
+    """Without ``check_policy`` (the constructor default) the probe keeps
+    the legacy gradient; every optimizer now passes it (#1059, #1228)."""
     ev = _opt._AcceptedProbeEval(enabled=True)
     cfg = CTMConfig(chi=4, on_unconverged="raise")
     ev.start()
@@ -1322,6 +1348,63 @@ def test_hz_dphi_rejection_reaches_the_line_search(monkeypatch):
         _opt.optimize_gs_ad(_heisenberg_gate(), _init("1x1"), cfg)
     assert seen and all(seen), seen
     assert len(seen) <= searches["n"], (len(seen), searches["n"])
+
+
+@pytest.mark.parametrize("unit_cell", ["2site", "1x1", "multisite"])
+@pytest.mark.parametrize("policy", ["raise", "warn"])
+def test_each_loop_applies_the_policy_to_its_dphi_probe(monkeypatch, unit_cell, policy):
+    """#1228: every loop's Hager-Zhang ``dφ`` closure applies ``on_unconverged``.
+
+    The spy HZ calls the loop's own ``dφ`` at one α, so the check is reached
+    whatever the line search would have done: on the multisite fixture of
+    ``test_hz_dphi_rejection_reaches_the_line_search`` every search ends at
+    ``max_step`` on φ alone and never calls ``dφ``.  The probe forward is
+    forced unconverged.  Under "raise" the closure aborts the line search;
+    under "warn" it warns and returns a finite slope.
+    """
+    from tenax.algorithms._line_search import LineSearchAborted
+
+    real = _opt._probe_forward_rejected
+    seen = []
+
+    def unconverged(diag, ctm_cfg):
+        d = dict(diag)
+        if "forward_converged" in d:
+            d["forward_converged"] = False
+        seen.append("forward_converged" in d)
+        return real(d, ctm_cfg)
+
+    outcome = []
+
+    def spy_hz(phi, dphi, phi0, slope, **kw):
+        try:
+            outcome.append(float(dphi(1e-3)))
+        except LineSearchAborted:
+            outcome.append("aborted")
+        return 0.0, phi0, False
+
+    monkeypatch.setattr(_opt, "_probe_forward_rejected", unconverged)
+    monkeypatch.setattr(_ls, "hager_zhang_line_search", spy_hz)
+    cfg = dataclasses.replace(
+        _cfg(unit_cell, policy, max_iter=200, steps=1, conv_tol=1e-8),
+        gs_line_search=True,
+        gs_line_search_method="hager_zhang",
+    )
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        _opt.optimize_gs_ad(_heisenberg_gate(), _init(unit_cell), cfg)
+    # The policy saw a real forward verdict (not a vacuous missing key).
+    assert seen and all(seen), seen
+    assert outcome, "the loop never ran a line search"
+    if policy == "raise":
+        assert outcome == ["aborted"] * len(outcome), outcome
+    else:
+        assert all(isinstance(o, float) and math.isfinite(o) for o in outcome)
+        assert any(
+            issubclass(x.category, CTMNotConvergedWarning)
+            and "line_search" in str(x.message)
+            for x in w
+        )
 
 
 def test_policy_scope_defers_stationarity_warning_for_unconverged_forward():
