@@ -336,11 +336,18 @@ def test_a_sign_redrawing_forward_converges_elementwise_only_under_bond_phase(
 # --------------------------------------------------------------------------
 
 
-def test_implicit_ad_with_bond_phase_matches_phase_where_both_converge(dense_2site):
+@pytest.mark.parametrize("projector_backward", ["lorentzian", "flow"])
+def test_implicit_ad_with_bond_phase_matches_phase_where_both_converge(
+    dense_2site, projector_backward
+):
     """On a 2-site dense state where the ``"phase"`` forward already reaches
     an element-wise fixed point, ``"bond_phase"`` must give the same energy
     and gradient (the backward linearizes the bond-gauged step, whose extra
-    factors are +-1 constants there)."""
+    factors are +-1 constants there).
+
+    Both gauges run one backward: the ``"auto"`` default resolves to
+    ``"flow"`` under ``"bond_phase"`` and to frozen under ``"phase"`` (#841),
+    and frozen projectors bias the gradient by about 1% here."""
     import tenax.algorithms._ctm_energy_ad as ead
 
     sites, nb, _envs, gate = dense_2site
@@ -358,6 +365,7 @@ def test_implicit_ad_with_bond_phase_matches_phase_where_both_converge(dense_2si
                 conv_method="elementwise",
                 forward_gauge=gauge,
                 gmres_tol=1e-10,
+                projector_backward=projector_backward,
             )
 
         ead._F3_LAST_DIAGNOSTICS.clear()
