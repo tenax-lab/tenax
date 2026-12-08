@@ -806,6 +806,15 @@ def _probe_loss(monkeypatch, unit_cell, policy, *, probe_max_iter=None):
         return envs, info
 
     phis = []
+    # The env cache a dφ probe at the same α reads (#502): the forward it
+    # seeds.  Multisite restores the cache before every φ probe, so only
+    # this seed shows a rejected probe's env left behind (#1228).
+    dphi_seeds = []
+    real_log_kw = _opt._probe_log_kw
+
+    def seed_spy(plog, env_cache):
+        dphi_seeds.append(env_cache.get("envs"))
+        return real_log_kw(plog, env_cache)
 
     def spy_hz(phi, dphi, phi0, slope, **kw):
         in_phi["on"] = True
@@ -816,10 +825,15 @@ def _probe_loss(monkeypatch, unit_cell, policy, *, probe_max_iter=None):
             phis.append(phi(1e-3))
         finally:
             in_phi["on"] = False
+        try:
+            dphi(1e-3)
+        except Exception:  # its own verdict is not under test here
+            pass
         return 0.0, phi0, False
 
     monkeypatch.setattr(_cpl, "python_loop_ctm_converge", unconverged_in_phi)
     monkeypatch.setattr(_ls, "hager_zhang_line_search", spy_hz)
+    monkeypatch.setattr(_opt, "_probe_log_kw", seed_spy)
     lattice = unit_cell
     if unit_cell == "multisite":
         from tenax.core.lattice import checkerboard
@@ -847,23 +861,26 @@ def _probe_loss(monkeypatch, unit_cell, policy, *, probe_max_iter=None):
             _opt.optimize_gs_ad(_heisenberg_gate(), _init(unit_cell), cfg)
         except CTMNotConvergedError:
             pass  # the real gradient forward may not reach conv_tol
-    return phis, w, phi_calls
+    return phis, w, phi_calls, dphi_seeds
 
 
 @pytest.mark.parametrize("unit_cell", SITE3_UNIT_CELLS)
 def test_site3_unconverged_probe_is_inf(monkeypatch, unit_cell):
-    phis, _, calls = _probe_loss(monkeypatch, unit_cell, "raise")
+    phis, _, calls, dphi_seeds = _probe_loss(monkeypatch, unit_cell, "raise")
     assert phis and all(math.isinf(p) for p in phis)
     # An unconverged probe must not poison the env cache: no later forward is
-    # seeded with an env a rejected probe returned.
+    # seeded with an env a rejected probe returned -- neither the next φ
+    # probe nor the dφ probe at the same α.
     assert len(calls) >= 2
     rejected = [envs for _, envs in calls]
     assert all(seed is not r for seed, _ in calls[1:] for r in rejected)
+    assert dphi_seeds, "the dφ probe never ran"
+    assert all(seed is not r for seed in dphi_seeds for r in rejected)
 
 
 @pytest.mark.parametrize("unit_cell", SITE3_UNIT_CELLS)
 def test_site3_warn_returns_energy(monkeypatch, unit_cell):
-    phis, w, _ = _probe_loss(monkeypatch, unit_cell, "warn")
+    phis, w, _, _ = _probe_loss(monkeypatch, unit_cell, "warn")
     assert phis and all(math.isfinite(p) for p in phis)
     assert any(
         issubclass(x.category, CTMNotConvergedWarning)
@@ -875,7 +892,7 @@ def test_site3_warn_returns_energy(monkeypatch, unit_cell):
 @pytest.mark.parametrize("unit_cell", SITE3_UNIT_CELLS)
 def test_site3_probe_override_keeps_legacy(monkeypatch, unit_cell):
     """Review Focus 1: probe_max_iter set -> truncated probes are expected."""
-    phis, w, _ = _probe_loss(monkeypatch, unit_cell, "raise", probe_max_iter=7)
+    phis, w, _, _ = _probe_loss(monkeypatch, unit_cell, "raise", probe_max_iter=7)
     assert phis and all(math.isfinite(p) for p in phis)
     assert not any(
         issubclass(x.category, CTMNotConvergedWarning)
