@@ -59,7 +59,8 @@ __all__ = ["_build_enlarged_corner", "_compute_2x2_projector"]
 #
 # So "flow" is now solvable where the forward converges, and #1028 made it the
 # implicit-path default under the "bond_phase" gauge
-# (``CTMConfig.effective_projector_backward``): at D=3 chi=16/32 the frozen
+# (``CTMConfig.effective_projector_backward``; ``ctm_energy_implicit``'s own
+# default since the #841 follow-up): at D=3 chi=16/32 the frozen
 # gradient was 6.8-74% off FD, the flowing one 1-5e-6.  Paths with no adjoint
 # solve (explicit AD, a bare sweep) had no such obstruction and should pass
 # "flow" regardless -- measured AD/FD on ctm_energy_explicit at the chi=4
