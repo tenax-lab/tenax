@@ -310,7 +310,7 @@ class CTMConfig:
     # "phase" (Frobenius-norm phase fix per CTM absorption; applied by the
     # implicit-AD forward and the legacy ad_utils paths, 1-site and 2-site --
     # the explicit/split energies under optimize_gs_ad apply no forward
-    # gauge, #1074).  "bond_phase" (implicit
+    # gauge, and explicit AD refuses any value but "auto", #1074).  "bond_phase" (implicit
     # AD only: phase + per-chi-index bond signs/phases aligned to the
     # previous env, #841 -- removes the per-index Z2 sign 2-cycle the SVD
     # projectors re-draw each sweep).  "sigma" (transfer-matrix eigenvector

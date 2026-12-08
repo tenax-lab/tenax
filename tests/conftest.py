@@ -245,6 +245,9 @@ _FILE_MARKERS = {
     "test_ctm_explicit_tbptt.py": "core",
     "test_ctm_implicit_warm_start_adjoint.py": "core",
     "test_ctm_in_loop_bump_ad_paths.py": "core",
+    # Explicit AD refuses every forward_gauge but "auto" (#1074).  ``core``:
+    # config checks and one refused optimize_gs_ad call, no CTM.
+    "test_explicit_ad_refuses_forward_gauge_1074.py": "core",
     # ctm_energy_implicit's projector_backward default resolves like the
     # optimizer's (#841).  ``core``: D=2 chi=4, a few gradients.
     "test_implicit_projector_backward_auto_841.py": "core",

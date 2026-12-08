@@ -112,7 +112,9 @@ def test_unknown_gauge_spelling_is_refused_at_construction():
         ({"chi_ramp": _RAMP}, {"gs_implicit_ad": True}, "phase"),
         ({"ctm_ad_mode": "root_implicit"}, {"gs_implicit_ad": True}, "phase"),
         ({"forward_gauge": "phase"}, {"gs_implicit_ad": True}, "phase"),
-        ({"forward_gauge": "bond_phase"}, {"gs_implicit_ad": False}, "bond_phase"),
+        # An explicit value on explicit AD is refused here since #1074
+        # (test_explicit_ad_refuses_forward_gauge_1074.py).
+        ({"forward_gauge": "bond_phase"}, {"gs_implicit_ad": True}, "bond_phase"),
     ],
 )
 def test_build_ad_ctm_config_resolves_auto(ctm_kw, cfg_kw, expected):

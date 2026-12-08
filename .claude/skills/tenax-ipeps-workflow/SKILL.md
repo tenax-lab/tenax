@@ -193,17 +193,16 @@ Tenax supports two AD paths:
    plus a per-chi-index bond gauge, #841; ``"phase"`` with ``chi_ramp``).
    Memory-efficient and variational.
 2. **Explicit AD**: backpropagates through unrolled CTM steps.  Uses QR
-   projectors.  ``"auto"`` resolves to ``"phase"`` here, but the explicit
-   energy (``ctm_energy_explicit``) applies no forward gauge, so under
-   ``optimize_gs_ad`` the setting has no effect on this path (an explicit
-   ``"bond_phase"`` is refused); only the legacy ``ad_utils`` entry points
-   apply it.
+   projectors.  The explicit energy (``ctm_energy_explicit``) applies no
+   forward gauge, so ``optimize_gs_ad`` refuses any ``forward_gauge`` but
+   the ``"auto"`` default on this path (#1074); only the legacy
+   ``ad_utils`` entry points apply the setting.
    Faster per step but uses more memory.  Set `gs_implicit_ad=False` to
    enable.
 
-No silent gauge promotion in either path — only the ``"auto"`` default
-is resolved; an explicit ``ctm.forward_gauge`` (``"phase"``,
-``"bond_phase"``, ``"qr"``, ``"sigma"``, ``"none"``) is preserved as-is.
+No silent gauge promotion — only the ``"auto"`` default is resolved; on
+implicit AD an explicit ``ctm.forward_gauge`` (``"phase"`` or
+``"bond_phase"``; the others raise) is preserved as-is.
 
 ### Recommended AD configuration
 
@@ -233,7 +232,7 @@ config = iPEPSConfig(
         chi=16,
         max_iter=60,
         # forward_gauge="auto" is the default: "bond_phase" on implicit AD;
-        # on explicit AD it resolves to "phase" but no gauge is applied (#1074).
+        # explicit AD applies no gauge and refuses any other value (#1074).
     ),
     # gs_implicit_ad=True is the default (implicit diff + VJP backward)
     gs_optimizer="lbfgs",
@@ -317,18 +316,17 @@ prefer `ctmrg_heuristic_increase_chi`.
 ### Key AD tips
 
 - **Default `forward_gauge="auto"`** runs `"bond_phase"` on implicit AD.
-  On explicit AD it resolves to `"phase"`, which has no effect there (see
-  the explicit-AD tip below).  Set `forward_gauge="phase"` explicitly to opt
+  On explicit AD it is the only accepted value (see the explicit-AD tip
+  below).  Set `forward_gauge="phase"` explicitly to opt
   the implicit path out of the bond gauge.  No silent promotion: the user's explicit choice is
   preserved.
 - **Sigma gauge (`forward_gauge="sigma"`)** aligns CTM environments via
-  power iteration of the transfer matrix (1-site).  Under `optimize_gs_ad`
-  it is refused on implicit AD and ignored by the explicit-AD energy
-  (#1074); only the legacy `ad_utils` paths and direct `ctm_energy_implicit`
+  power iteration of the transfer matrix (1-site).  `optimize_gs_ad`
+  refuses it on both AD paths (#808, #1074); only the legacy `ad_utils` paths and direct `ctm_energy_implicit`
   calls apply it.
 - **Explicit AD (`gs_implicit_ad=False`)** applies no forward gauge under
-  `optimize_gs_ad`: `"auto"` resolves to `"phase"`, but `ctm_energy_explicit`
-  ignores it (#1074).
+  `optimize_gs_ad`, so leave `forward_gauge` at `"auto"`: any other value
+  raises `NotImplementedError` (#1074).
   Use `projector_method="qr"` for best performance with explicit AD.
 - **Start with SU init (`su_init=True`).** The simple update provides a good
   starting tensor that avoids bad local minima. Without it, random

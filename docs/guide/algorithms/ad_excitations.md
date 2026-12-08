@@ -101,7 +101,7 @@ Applies **Frobenius normalization + global phase fix** (variPEPS-style)
 to each corner and edge after every CTM step.  Cheapest gauge fix; applied
 on the implicit-AD path and the legacy ``ad_utils`` paths, 1-site and
 2-site.  ``optimize_gs_ad``'s explicit-AD energy applies no forward gauge,
-so the setting has no effect there (#1074).  See ``docs/guide/algorithms/ctm.md`` for details.
+and refuses any value but ``"auto"`` there (#1074).  See ``docs/guide/algorithms/ctm.md`` for details.
 
 #### QR gauge (``forward_gauge="qr"``)
 

@@ -101,15 +101,14 @@ Values: `"auto"` (default), `"phase"`, `"bond_phase"`, `"qr"`, `"sigma"`,
   absorption, applied on the implicit-AD path (1-site and 2-site) and by
   the legacy `ad_utils` paths; set it explicitly to opt the implicit path
   out of the bond gauge.  Under `optimize_gs_ad` the explicit-AD and split
-  energies apply no forward gauge, so it has no effect there (#1074).
+  energies apply no forward gauge; explicit AD refuses it (#1074).
 - `"bond_phase"`: `"phase"` plus a per-chi-index sign/phase aligned to
   the previous environment (#841).  Implicit AD only.
 - `"qr"`: legacy QR gauge.  Forward-only CTM, notebooks, diagnostics.
   Explicit user choice is preserved — no silent promotion.
 - `"sigma"`: transfer-matrix eigenvector alignment, required for
-  element-wise CTM convergence at large chi.  1-site path only.  Under
-  `optimize_gs_ad` it is refused on implicit AD and has no effect on
-  explicit AD (#1074).
+  element-wise CTM convergence at large chi.  1-site path only.
+  `optimize_gs_ad` refuses it on both AD paths (#808, #1074).
 - `"none"`: diagnostic only.  Expect instabilities.
 
 **No silent gauge promotion** in AD paths: only `"auto"` is resolved; if
