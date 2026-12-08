@@ -684,8 +684,8 @@ class _AcceptedProbeEval:
         self, enabled: bool, check_policy: bool = False, check_adjoint: bool = False
     ):
         self._enabled = enabled
-        # Apply ``on_unconverged`` to the probe forward (#1059; the 1-site
-        # and 2-site optimizers).  The multisite optimizer is not wired yet.
+        # Apply ``on_unconverged`` to the probe forward (#1059; every
+        # optimizer passes it, multisite since #1228).
         self._check_policy = enabled and check_policy
         # Apply ``adjoint_residual_ceiling`` to the probe's backward (#1004):
         # only where the fused engine runs, since the split CTM's backward
@@ -6452,6 +6452,10 @@ def _optimize_gs_ad_multisite(
                 for_probe=True,
             ),
         )
+        # #1059 site 3, multisite since #1228.
+        if _site3_reject(info, ctm_cfg):
+            _plog.log_phi(float("inf"), _seed_env, info)
+            return float("inf")
         # Issue #502: see 1-site loss_fn_fwd above for rationale.
         _env_cache["envs"] = envs
         E_probe = float(
@@ -6511,7 +6515,9 @@ def _optimize_gs_ad_multisite(
     # Line searches in a row parked at a CTM fold (#1219).
     _fold = _FoldWatch(config.gs_fold_patience)
     _ls_eval = _AcceptedProbeEval(
-        enabled=config.gs_implicit_ad, check_adjoint=_adjoint_check
+        enabled=config.gs_implicit_ad,
+        check_policy=True,  # #1228
+        check_adjoint=_adjoint_check,
     )
     current_stage_idx = 0
     stage_start_step = 0

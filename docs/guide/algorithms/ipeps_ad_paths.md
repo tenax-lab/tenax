@@ -1469,9 +1469,8 @@ unchanged.
 **Coverage.** All of this applies to the fused-CTM implicit-AD optimizers for
 `unit_cell="1x1"` and `"2site"`. With explicit AD (`gs_implicit_ad=False`)
 the gradient forward is not checked, though the line search and the final
-energy still are. Multisite unit cells check only the final energy (#1228):
-their gradient forward (#1084) and line-search probes (#1228) are not
-checked yet. Split CTM (`fuse_virtual_legs=False`) and
+energy still are. Multisite unit cells check the line-search probes and the
+final energy (#1228), but not yet their gradient forward (#1084). Split CTM (`fuse_virtual_legs=False`) and
 `ctm_ad_mode="root_implicit"` do not check convergence yet. Where a forward
 is not checked, the optimizer continues on an unconverged forward without
 raising or warning.
