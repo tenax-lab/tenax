@@ -313,6 +313,12 @@ modes with λ near +1.
   undamped `F`.
 - Requires `forward_gauge="bond_phase"` and `ctm_conv_method="elementwise"`:
   averaging is only meaningful between environments in one fixed gauge.
+- A sweep whose start and output differ in layout (leg order, flows or
+  dimensions) is a plain step that cannot certify convergence; mixing
+  resumes on the next sweep. That is the first sweep of every cold start:
+  the initial environment does not use the step's leg order and flows.
+  Before #1239 every cold start with `ctm_mixing > 0` raised a
+  `ValueError`, so `optimize_gs_ad` failed at step 1.
 - `CTMConvergeInfo.step_multiplier` reports the signed λ estimate of the last
   two sweeps: near −1 is a flip cycle mixing cures, near +1 a slow
   contraction it slows further, NaN fewer than two comparable sweeps. A log

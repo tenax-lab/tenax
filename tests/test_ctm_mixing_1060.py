@@ -65,11 +65,13 @@ def _run(
     gauge=_identity_gauge,
     conv_method="elementwise",
     plateau_patience=None,
+    step=None,
+    start=None,
 ):
     return _run_ctm_loop_with_bump(
-        _linear_step(lam),
+        (step or _linear_step)(lam),
         {},
-        _start(),
+        start if start is not None else _start(),
         chi_current=4,
         chi_max=None,
         bump_enabled=False,
@@ -86,6 +88,29 @@ def _run(
         plateau_patience=plateau_patience,
         mixing=mixing,
     )
+
+
+def _relayout_step(lam):
+    """``_linear_step`` that accepts any container of the (C, T) leaves and
+    always returns the dict layout, as the CTM step does after a cold start."""
+
+    def step(site_tensors, envs, **_):
+        new = {}
+        for c in envs:
+            C, T = jax.tree.leaves(envs[c])
+            new[c] = {
+                "C": X_STAR[c]["C"] + lam * (C - X_STAR[c]["C"]),
+                "T": X_STAR[c]["T"] + lam * (T - X_STAR[c]["T"]),
+            }
+        return new, jnp.asarray(0.0), jnp.asarray(0.0)
+
+    return step
+
+
+def _cold_start():
+    """``_start()``'s leaves in another layout: a cold CTM's initial env shares
+    the step output's data shapes but not its leg metadata (#1239)."""
+    return {c: tuple(jax.tree.leaves(e)) for c, e in _start().items()}
 
 
 def _undamped_residual(lam, envs):
@@ -376,3 +401,146 @@ def _dense_site():
     )
     data = np.random.default_rng(0).standard_normal((2, 2, 2, 2, 2))
     return DenseTensor(data, indices)
+
+
+# ---------------------------------------------------------------------------
+# #1239: a cold start's initial env does not share the step output's layout.
+# ---------------------------------------------------------------------------
+
+
+def test_mixing_skips_the_sweep_whose_start_has_another_layout(monkeypatch):
+    """Mixing blends two envs leaf by leaf, so it needs one layout.  The sweep
+    out of a cold start takes a plain step; every later sweep mixes."""
+    import tenax.algorithms._ctm_loop_core as core
+
+    same = []
+    real_mix = core._mix_envs
+
+    def _spy(fixed, start, mixing):
+        same.append(jax.tree.structure(fixed) == jax.tree.structure(start))
+        return real_mix(fixed, start, mixing)
+
+    monkeypatch.setattr(core, "_mix_envs", _spy)
+    res = _run(-1.5, mixing=0.5, step=_relayout_step, start=_cold_start())
+    assert res.converged
+    assert same and all(same)
+    for c in COORDS:
+        for a, b in zip(
+            jax.tree.leaves(res.envs[c]), jax.tree.leaves(X_STAR[c]), strict=True
+        ):
+            np.testing.assert_allclose(np.asarray(a), np.asarray(b), atol=1e-9)
+
+
+@pytest.mark.parametrize("mixing", [0.0, 0.5])
+def test_a_residual_across_a_layout_change_cannot_certify(mixing):
+    """The element-wise residual compares raw buffers; across a layout change
+    it is not a residual (a transposed C1 has the same shape).  With every
+    tolerance met, the loop still needs one sweep in a single layout, and it
+    returns the step's layout, never the cold initial env."""
+    res = _run(
+        0.5, mixing=mixing, conv_tol=1e3, step=_relayout_step, start=_cold_start()
+    )
+    assert res.converged and res.iterations == 2
+    assert all(isinstance(res.envs[c], dict) for c in COORDS)
+
+
+def test_step_multiplier_is_nan_when_a_residual_straddles_a_layout_change():
+    """Two sweeps from a cold start: the first residual spans the layout
+    change, so the multiplier is not measured.  One more sweep measures it."""
+    two = _run(0.5, max_iter=2, conv_tol=0.0, step=_relayout_step, start=_cold_start())
+    assert np.isnan(two.step_multiplier)
+    three = _run(
+        0.5, max_iter=3, conv_tol=0.0, step=_relayout_step, start=_cold_start()
+    )
+    assert three.step_multiplier == pytest.approx(0.5, rel=1e-9)
+
+
+def _su_pair_d2():
+    """A D=2 Heisenberg simple-update pair: its cold CTM certifies at chi=4 in
+    10 sweeps (measured 2026-12-09)."""
+    import warnings
+
+    from tenax import CTMConfig, heisenberg_gate, ipeps, iPEPSConfig
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        _, (A, B), _ = ipeps(
+            heisenberg_gate(),
+            None,
+            iPEPSConfig(
+                max_bond_dim=2,
+                num_imaginary_steps=50,
+                dt=0.1,
+                ctm=CTMConfig(chi=8),
+            ),
+            compute_energy=False,
+        )
+    return {(0, 0): A * (1 / A.norm()), (1, 0): B * (1 / B.norm())}
+
+
+def test_mixing_runs_a_real_cold_ctm_to_the_unmixed_fixed_point():
+    """#1239: every cold CTM with ctm_mixing > 0 raised a pytree-metadata
+    ValueError on its first sweep.  Mixing must not move the fixed point."""
+    import warnings
+
+    from tenax import compute_energy_ctm_tensor_2site, heisenberg_gate
+    from tenax.algorithms._ctm_python_loop import python_loop_ctm_converge
+    from tenax.algorithms._ctm_tensor_convergence import CHECKERBOARD_NEIGHBORS
+    from tenax.algorithms.ipeps_ad_policy import ctm_converge_kwargs
+    from tenax.algorithms.ipeps_config import CTMConfig
+
+    sites = _su_pair_d2()
+    energies = {}
+    for mixing in (0.0, 0.5):
+        cfg = CTMConfig(chi=4, max_iter=200, ctm_mixing=mixing)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            envs, info = python_loop_ctm_converge(
+                sites, CHECKERBOARD_NEIGHBORS, **ctm_converge_kwargs(cfg)
+            )
+        assert info.converged, mixing
+        energies[mixing] = float(
+            compute_energy_ctm_tensor_2site(
+                sites[(0, 0)],
+                sites[(1, 0)],
+                envs[(0, 0)],
+                envs[(1, 0)],
+                heisenberg_gate(),
+                d=2,
+            )
+        )
+    assert energies[0.5] == pytest.approx(energies[0.0], abs=1e-8)
+
+
+@pytest.mark.parametrize("unit_cell", ["1x1", "2site"])
+def test_optimize_gs_ad_takes_a_step_with_mixing(unit_cell):
+    """#1239's reproduction: the optimizer's first forward is a cold CTM, so
+    ctm_mixing > 0 raised at step 1 on every unit cell."""
+    import math
+    import warnings
+
+    from tenax import (
+        CTMConfig,
+        heisenberg_gate,
+        iPEPSConfig,
+        optimize_gs_ad,
+        sublattice_rotate_gate,
+    )
+
+    gate = heisenberg_gate()
+    if unit_cell == "1x1":
+        gate = sublattice_rotate_gate(gate)
+    cfg = iPEPSConfig(
+        unit_cell=unit_cell,
+        max_bond_dim=2,
+        ctm=CTMConfig(chi=8, ctm_mixing=0.5),
+        gs_num_steps=1,
+        su_init=True,
+        num_imaginary_steps=200,
+        dt=0.05,
+        gs_optimizer="lbfgs",
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        out = optimize_gs_ad(gate, None, cfg)
+    assert math.isfinite(float(out[2]))
