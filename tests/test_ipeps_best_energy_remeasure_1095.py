@@ -188,12 +188,15 @@ def test_spike_rollback_remeasure_overwrites_fake_best(
     assert any(abs(e - cand) == 0.0 for _s, e in saves), (cand, saves)
 
 
-def _run_multisite(monkeypatch, *, unconverged_remeasure=False):
+def _run_multisite(
+    monkeypatch, *, unconverged_remeasure=False, site1_unconverged=False, **cfg_kw
+):
     """Multisite has no spike guard; a CTMRGGradientError reset rolls back.
 
     ``value_and_grad`` call 2 reads ``_SHIFT`` low, call 3 raises (reset to
     best_params), call 4 is the re-measure.  ``unconverged_remeasure`` marks
-    the env refresh that follows call 4 unconverged.
+    the env refresh that follows call 4 unconverged; ``site1_unconverged``
+    makes the site-1 check report call 4's forward unconverged (#1228).
     """
     rec = _record_accept_calls(monkeypatch)
     n = {"k": 0, "forced": False}
@@ -228,8 +231,20 @@ def _run_multisite(monkeypatch, *, unconverged_remeasure=False):
             return envs, info
 
         monkeypatch.setattr(_cpl, "python_loop_ctm_converge", loop)
+    if site1_unconverged:
+        real_info = _opt._site1_forward_info
+
+        def info(*a, **k):
+            ok = real_info(*a, **k)
+            return False if n["k"] == 4 else ok
+
+        monkeypatch.setattr(_opt, "_site1_forward_info", info)
+    uncertified = unconverged_remeasure or site1_unconverged
     cfg = _cfg(
-        checkerboard(), steps=6, policy="warn" if unconverged_remeasure else "raise"
+        checkerboard(),
+        steps=6,
+        policy="warn" if uncertified else "raise",
+        **cfg_kw,
     )
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -274,7 +289,16 @@ def test_uncertified_rising_remeasure_keeps_best_2site(monkeypatch):
 
 
 def test_uncertified_rising_remeasure_keeps_best_multisite(monkeypatch):
-    """Refresh-verdict path (no site-1 check): an unconverged refresh refuses."""
+    """Site-1 verdict path (multisite since #1228): an unconverged re-measure
+    forward refuses."""
     _assert_uncertified_remeasure_kept_best(
-        _run_multisite(monkeypatch, unconverged_remeasure=True)
+        _run_multisite(monkeypatch, site1_unconverged=True)
+    )
+
+
+def test_uncertified_rising_remeasure_keeps_best_multisite_explicit_ad(monkeypatch):
+    """Refresh-verdict path: explicit AD writes no forward verdict, so site 1
+    is off and an unconverged env refresh refuses."""
+    _assert_uncertified_remeasure_kept_best(
+        _run_multisite(monkeypatch, unconverged_remeasure=True, gs_implicit_ad=False)
     )

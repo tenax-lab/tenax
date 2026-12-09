@@ -59,7 +59,11 @@ def _config(unit_cell, method, **overrides):
     kw = dict(
         unit_cell=_unit_cell(unit_cell),
         max_bond_dim=2,
-        ctm=CTMConfig(chi=4),
+        # The fake uphill accepts drive the state where the CTM can cycle
+        # (multisite-armijo, flag off: step multiplier -0.99 at step 11).  The
+        # gradient-forward policy (#1059 site 1, multisite since #1228) would
+        # reset there and cost a step; it is not under test here, so it warns.
+        ctm=CTMConfig(chi=4, on_unconverged="warn"),
         su_init=False,
         gs_num_steps=NUM_STEPS,
         gs_line_search_method=method,
