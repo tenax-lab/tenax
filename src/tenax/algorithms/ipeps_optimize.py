@@ -6323,6 +6323,8 @@ def _optimize_gs_ad_multisite(
     config = _normalize_stall_recovery(config, unit_cell="multisite")
     _warn_implicit_ad_variational_caveat(config, path="Multisite Lattice")
 
+    import tenax.algorithms._ctm_energy_ad as _cea
+    from tenax.algorithms._ctm_convergence_policy import CTMNotConvergedError
     from tenax.algorithms._ctm_python_loop import python_loop_ctm_converge
     from tenax.algorithms._ctm_tensor_energy import (
         compute_energy_ctm_tensor_multisite,
@@ -6512,6 +6514,29 @@ def _optimize_gs_ad_multisite(
     # #1004: the residual ceiling, where the fused implicit-AD engine runs
     # (the split CTM's backward records no residual).
     _adjoint_check = config.gs_implicit_ad and ctm_cfg.fuse_virtual_legs
+    # Site 1 of #1059 (#1228): the fused implicit-AD forward writes
+    # ``forward_converged``; the split and explicit-AD paths do not, so skip
+    # the check (and the pop) there, as on 2-site.
+    _site1_check = config.gs_implicit_ad and ctm_cfg.fuse_virtual_legs
+    # Per-step gradient-forward convergence verdicts (site 1).
+    _hist_ctm_converged: list[bool] = []
+    _hist_ctm_sv_diff: list[float] = []
+    _hist_ctm_mult: list = []
+    _hist_ctm_stationarity: list[float] = []
+
+    def _restore_best_env():
+        """Reset for CTMNotConvergedError: restore the best env when it is
+        certified converged at ``best_params`` and its chi matches; otherwise
+        clear the cache so the next forward cold-starts (#518)."""
+        best = best_env_cache.get("envs") if best_env_cache else None
+        _drop_env_cache_for_reset(_env_cache)
+        if _cache_env_known_converged(
+            best_env_cache, best_params
+        ) and _should_restore_best_env(
+            best, ctm_cfg.chi, **_restore_chi_kwargs(ctm_cfg)
+        ):
+            _env_cache.update(best_env_cache)
+
     # Line searches in a row parked at a CTM fold (#1219).
     _fold = _FoldWatch(config.gs_fold_patience)
     _ls_eval = _AcceptedProbeEval(
@@ -6615,24 +6640,84 @@ def _optimize_gs_ad_multisite(
 
         if config.return_history:
             _step_t0 = _time.perf_counter()
+        _site1_ok = None
         try:
             _reused = _ls_eval.take(params, ctm_cfg)
+            _reused_diag = None
             if _reused is not None:
                 energy_val, grads, _probe_dt = _reused
+                # #1059 site 1 checks the probe's own forward (#1062 reuse).
+                _reused_diag = _ls_eval.reused_diagnostics
                 if config.return_history:
                     _step_t0 -= _probe_dt  # step_times = this point's grad eval
             else:
-                energy_val, grads = jax.value_and_grad(loss_fn)(params)
+                if _site1_check:
+                    _cea.reset_forward_diagnostics()
+                energy_val, grads = _site1_value_and_grad(
+                    loss_fn,
+                    params,
+                    enabled=_site1_check,
+                    step_index=step + 1,
+                    ctm_cfg=ctm_cfg,
+                )
                 grads = _euclidean_grads(grads)
             if _adjoint_check:
-                # #1004; no #1059 site 1 on this loop, so no policy first.
+                # #1004: refuse a gradient whose adjoint solve failed, before
+                # the step records anything; the forward verdict comes first.
                 _site1_adjoint_check(
                     step + 1,
                     ctm_cfg,
-                    policy=False,
-                    diagnostics=_ls_eval.reused_diagnostics,
+                    policy=_site1_check,
+                    diagnostics=_reused_diag,
                 )
-        except CTMRGGradientError as exc:
+            if _site1_check:
+                _site1_ok = _site1_forward_info(
+                    step + 1,
+                    ctm_cfg,
+                    (
+                        _hist_ctm_converged,
+                        _hist_ctm_sv_diff,
+                        _hist_ctm_mult,
+                        _hist_ctm_stationarity,
+                    ),
+                    diagnostics=_reused_diag,
+                )
+        except (CTMRGGradientError, CTMNotConvergedError) as exc:
+            if isinstance(exc, CTMNotConvergedError):
+                # #1059 section 3 (#1228): restore the converged best env
+                # rather than cold-start; re-raise when recovery is
+                # impossible (the reset target is the failing point, no best
+                # accepted yet, budget spent, or not "reset").  No checkpoint:
+                # this loop refuses gs_checkpoint_path.
+                if (
+                    params is best_params
+                    or best_energy == float("inf")
+                    or config.gs_stall_recovery != "reset"
+                    or stall_count + 1 > config.gs_stall_recovery_retries
+                ):
+                    raise
+                _log_ctm_not_converged_reset(
+                    exc,
+                    conv_tol=ctm_cfg.conv_tol,
+                    n_reset=stall_count + 1,
+                    retries=config.gs_stall_recovery_retries,
+                    verbose=config.gs_verbose,
+                )
+                stall_count += 1
+                params = best_params
+                _restore_best_env()
+                if is_metric_lbfgs:
+                    lbfgs_history.clear()
+                    prev_params_flat = None
+                    prev_grad_flat = None
+                if is_cg:
+                    cg_direction = None
+                    prev_grad = None
+                    prev_precond_grad = None
+                if optimizer is not None and config.gs_optimizer.lower() == "lbfgs":
+                    opt_state = optimizer.init(params)
+                _rolled_back = True  # next step's dE cannot converge
+                continue
             _logger.warning(
                 "[iPEPS-AD] %s at step %d — skipping, triggering stall recovery",
                 _gradient_error_text(exc),
@@ -6778,9 +6863,10 @@ def _optimize_gs_ad_multisite(
             candidate=energy_float,
             floor=config.gs_energy_floor,
             # #1095: a certified re-measure of best_params (after a rollback)
-            # replaces best_energy even when higher.  No site-1 check here;
-            # the env refresh's verdict gates it.
-            remeasured=params is best_params and _remeasure_certified(None, _env_cache),
+            # replaces best_energy even when higher; the step's site-1
+            # verdict gates it, else the env refresh's (#1228).
+            remeasured=params is best_params
+            and _remeasure_certified(_site1_ok, _env_cache),
         ):
             best_energy = energy_float
             best_params = params
@@ -7493,6 +7579,10 @@ def _optimize_gs_ad_multisite(
             "num_steps": len(_history_energies),
             "converged": _converged,
             "stop_reason": _stop_reason,
+            "ctm_converged": _hist_ctm_converged,
+            "ctm_sv_diff": _hist_ctm_sv_diff,
+            "ctm_step_multiplier": _hist_ctm_mult,
+            "ctm_stationarity": _hist_ctm_stationarity,
             "final_env_source": _final_env_source,
         }
         if _plog.enabled:
