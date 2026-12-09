@@ -498,8 +498,9 @@ class CTMConfig:
     # unstable fixed point (CTMConvergeInfo.step_multiplier near -1) contracts
     # under mixing, measured on spinless t-V D=3 at chi=20: plain iteration
     # cycles at residual 3.9e-2 forever, 0.3 converges to 6e-9.  Requires
-    # forward_gauge="bond_phase" and ctm_conv_method="elementwise".  Appended
-    # at the end to preserve positional CTMConfig ABI.
+    # forward_gauge="bond_phase" and ctm_conv_method="elementwise".  A sweep
+    # whose start has another layout (a cold start's first) is a plain step
+    # (#1239).  Appended at the end to preserve positional CTMConfig ABI.
     ctm_mixing: float = 0.0
     # What to do when a CTM forward feeding a gradient or a reported energy
     # returns converged=False (#1059/#1060): "raise" (default) fails loudly;
