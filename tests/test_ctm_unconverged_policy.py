@@ -1434,6 +1434,47 @@ def test_each_loop_applies_the_policy_to_its_dphi_probe(monkeypatch, unit_cell, 
         )
 
 
+@pytest.mark.parametrize("unit_cell", ["2site", "1x1", "multisite"])
+def test_site1_checks_the_reused_probe_not_the_last_forward(monkeypatch, unit_cell):
+    """#1062/#1228: a step that reuses the accepted dφ probe's value_and_grad
+    checks that probe's own forward verdict, not whatever forward wrote the
+    module diagnostics last.
+
+    The spy HZ evaluates dφ at α, accepts α (so the next step reuses that
+    probe) and then leaves "unconverged" in the module diagnostics.  The
+    probe's own forward converged, so the run must go on; a site-1 check
+    that read the module would raise at step 2.
+    """
+    real_take = _opt._AcceptedProbeEval.take
+    reused = []
+
+    def take(self, params, ctm_cfg):
+        out = real_take(self, params, ctm_cfg)
+        reused.append(out is not None)
+        return out
+
+    def spy_hz(phi, dphi, phi0, slope, **kw):
+        alpha = 1e-3
+        dphi(alpha)
+        e = float(phi(alpha))
+        _cea._F3_LAST_DIAGNOSTICS["forward_converged"] = False
+        return alpha, e, True
+
+    monkeypatch.setattr(_opt._AcceptedProbeEval, "take", take)
+    monkeypatch.setattr(_ls, "hager_zhang_line_search", spy_hz)
+    cfg = dataclasses.replace(
+        _cfg(unit_cell, "raise", max_iter=200, steps=2, conv_tol=1e-8),
+        gs_line_search=True,
+        gs_line_search_method="hager_zhang",
+        gs_reject_energy_rise=False,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        out = _opt.optimize_gs_ad(_heisenberg_gate(), _init(unit_cell), cfg)
+    assert reused == [False, True], reused  # step 2 reused the probe
+    assert out[-1]["ctm_converged"] == [True, True]
+
+
 def test_policy_scope_defers_stationarity_warning_for_unconverged_forward():
     """Codex P2 on #1070: inside the policy scope an unconverged forward does
     not emit the #841 RuntimeWarning (the caller's typed policy reports it),
