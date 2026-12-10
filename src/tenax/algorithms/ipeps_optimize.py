@@ -6427,10 +6427,9 @@ def _optimize_gs_ad_multisite(
             neighbors,
             **ctm_converge_kwargs(ctm_cfg, env_init=_env_cache.get("envs", None)),
         )
-        _env_cache["envs"] = envs
-        # #1095: record the refresh verdict so _remeasure_certified can
-        # refuse a rising re-measure from an unconverged forward.
-        _env_cache[_VERDICT_KEY] = (envs, bool(info.converged), params_)
+        # #1059 site 2 (#1244): an unconverged refresh never replaces an
+        # existing env.  It records the verdict #1095's re-measure reads.
+        _refresh_env_cache(_env_cache, envs, info, ctm_cfg, params_)
         # See ``_update_env_cache_2s`` (#472, #474): the 2x2 plaquette
         # projector tracks ε_T directly so reactive bumps fire on the
         # multisite forward stack with the default recipe.

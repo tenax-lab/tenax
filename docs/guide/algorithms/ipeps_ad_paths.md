@@ -1452,9 +1452,8 @@ unchanged.
 
 **Coverage.** All of this applies to the fused-CTM implicit-AD optimizers for
 `unit_cell="1x1"` and `"2site"`, and for multisite `Lattice` unit cells
-(#1228), with two differences on multisite: it refuses `gs_checkpoint_path`,
-so a raise there leaves no checkpoint, and its warm-start cache still keeps an
-unconverged refresh. With explicit AD (`gs_implicit_ad=False`)
+(#1228, #1244), with one difference on multisite: it refuses
+`gs_checkpoint_path`, so a raise there leaves no checkpoint (#1245). With explicit AD (`gs_implicit_ad=False`)
 the gradient forward is not checked, though the line search and the final
 energy still are (#1084). Split CTM (`fuse_virtual_legs=False`) and
 `ctm_ad_mode="root_implicit"` do not check convergence yet. Where a forward
