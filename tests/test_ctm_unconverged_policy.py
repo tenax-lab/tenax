@@ -212,15 +212,19 @@ def _init(unit_cell):
     return (_rand(2, 2, 0), _rand(2, 2, 1)) if unit_cell == "2site" else _rand(2, 2, 0)
 
 
-@pytest.mark.parametrize("unit_cell", ["2site", "1x1"])
+@pytest.mark.parametrize("unit_cell", ["2site", "1x1", "multisite"])
 def test_site1_raises_and_checkpoints(unit_cell, tmp_path):
-    cfg = _cfg(unit_cell, "raise", ckpt=str(tmp_path / "ck"))
+    # Multisite refuses gs_checkpoint_path (NotImplementedError); the raise
+    # is what #1228 adds there.
+    ckpt = None if unit_cell == "multisite" else str(tmp_path / "ck")
+    cfg = _cfg(unit_cell, "raise", ckpt=ckpt)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
         with pytest.raises(CTMNotConvergedError) as ei:
             _opt.optimize_gs_ad(_heisenberg_gate(), _init(unit_cell), cfg)
     assert ei.value.site == "gradient"
-    assert (tmp_path / "ck" / "ckpt.last.pkl").exists()
+    if ckpt is not None:
+        assert (tmp_path / "ck" / "ckpt.last.pkl").exists()
     # Final-review I3: the loop's own sweep count and sv_diff, not "n/a" and
     # not the #841 residual; the residual comes separately with its threshold.
     msg = str(ei.value)
@@ -229,7 +233,7 @@ def test_site1_raises_and_checkpoints(unit_cell, tmp_path):
     assert "stationarity residual" in msg and "#841 threshold 1e-08" in msg, msg
 
 
-@pytest.mark.parametrize("unit_cell", ["2site", "1x1"])
+@pytest.mark.parametrize("unit_cell", ["2site", "1x1", "multisite"])
 def test_site1_warn_completes_and_records(unit_cell):
     cfg = _cfg(unit_cell, "warn")
     with warnings.catch_warnings():
@@ -243,7 +247,7 @@ def test_site1_warn_completes_and_records(unit_cell):
     assert len(history["ctm_stationarity"]) == len(history["ctm_converged"])
 
 
-@pytest.mark.parametrize("unit_cell", ["2site", "1x1"])
+@pytest.mark.parametrize("unit_cell", ["2site", "1x1", "multisite"])
 def test_site1_history_sv_diff_is_the_loops(unit_cell, monkeypatch):
     """Final-review I3: history ctm_sv_diff holds the CTM loop's own metric
     (what the loop compared with conv_tol), and ctm_stationarity the #841
@@ -358,7 +362,7 @@ def test_should_restore_best_env():
     assert _should_restore_best_env(envs, 2, chi_max=8) is False  # growth off
 
 
-@pytest.mark.parametrize("unit_cell", ["2site", "1x1"])
+@pytest.mark.parametrize("unit_cell", ["2site", "1x1", "multisite"])
 def test_unconverged_after_best_resets_and_recovers(unit_cell, monkeypatch, caplog):
     """Section 3: a failure away from best_params resets to best (logged with
     the spec's line) and the run continues instead of raising."""
@@ -396,7 +400,7 @@ def test_unconverged_after_best_resets_and_recovers(unit_cell, monkeypatch, capl
     assert out[-1]["ctm_converged"] == [True, True]
 
 
-@pytest.mark.parametrize("unit_cell", ["2site", "1x1"])
+@pytest.mark.parametrize("unit_cell", ["2site", "1x1", "multisite"])
 def test_reset_does_not_false_converge_under_de(unit_cell, monkeypatch):
     """Final-review I1: a reset puts params back on best_params, which the
     step before evaluated from a converged env.  The re-evaluation therefore
@@ -423,7 +427,7 @@ def test_reset_does_not_false_converge_under_de(unit_cell, monkeypatch):
     assert history["converged"] is False, history["energies"]
 
 
-@pytest.mark.parametrize("unit_cell", ["2site", "1x1"])
+@pytest.mark.parametrize("unit_cell", ["2site", "1x1", "multisite"])
 def test_reset_keeps_metric_delta_finite(unit_cell, monkeypatch):
     """The I1 fix used to set prev_energy = inf at the reset, so the next
     step's dE -- the metric preconditioner's delta -- was inf.  Solving
@@ -627,7 +631,7 @@ def test_2site_restore_closure_chi_mismatch_clears_env_cache(monkeypatch):
     assert cleared.count(True) > restored.count(True), (restored, cleared)
 
 
-@pytest.mark.parametrize("unit_cell", ["2site", "1x1"])
+@pytest.mark.parametrize("unit_cell", ["2site", "1x1", "multisite"])
 def test_reset_does_not_restore_an_unconverged_best_env(monkeypatch, unit_cell):
     """Codex P1 on #1070: the cold-start refresh caches an unconverged env
     (readers need *an* env) and the best snapshot copies it.  A later
@@ -665,9 +669,32 @@ def test_reset_does_not_restore_an_unconverged_best_env(monkeypatch, unit_cell):
                 )
             return real_refresh(cache, envs, info, ctm_cfg, params)
 
+        def multisite_refresh(*a, **kw):
+            # The multisite loop's _update_env_cache calls the CTM loop
+            # directly and records the verdict itself.
+            import inspect
+
+            envs, info = real_loop(*a, **kw)
+            if (
+                first_refresh_unconverged
+                and inspect.stack()[1].function == "_update_env_cache"
+            ):
+                refreshes["n"] += 1
+                if refreshes["n"] == 1:
+                    assert kw.get("env_init") is None  # the cold-start case
+                    info = CTMConvergeInfo(
+                        converged=False, iterations=info.iterations, sv_diff=1.0
+                    )
+            return envs, info
+
+        import tenax.algorithms._ctm_python_loop as _loop
+
+        real_loop = _loop.python_loop_ctm_converge
         with monkeypatch.context() as m:
             m.setattr(_pol, "ctm_converge_kwargs", spy)
             m.setattr(_opt, "_refresh_env_cache", refresh)
+            if unit_cell == "multisite":
+                m.setattr(_loop, "python_loop_ctm_converge", multisite_refresh)
             m.setattr(_opt, "_log_ctm_not_converged_reset", log)
             _fail_forwards(m, {2})
             cfg = _cfg(unit_cell, "raise", max_iter=200, steps=3, retries=2)
@@ -1405,6 +1432,47 @@ def test_each_loop_applies_the_policy_to_its_dphi_probe(monkeypatch, unit_cell, 
             and "line_search" in str(x.message)
             for x in w
         )
+
+
+@pytest.mark.parametrize("unit_cell", ["2site", "1x1", "multisite"])
+def test_site1_checks_the_reused_probe_not_the_last_forward(monkeypatch, unit_cell):
+    """#1062/#1228: a step that reuses the accepted dφ probe's value_and_grad
+    checks that probe's own forward verdict, not whatever forward wrote the
+    module diagnostics last.
+
+    The spy HZ evaluates dφ at α, accepts α (so the next step reuses that
+    probe) and then leaves "unconverged" in the module diagnostics.  The
+    probe's own forward converged, so the run must go on; a site-1 check
+    that read the module would raise at step 2.
+    """
+    real_take = _opt._AcceptedProbeEval.take
+    reused = []
+
+    def take(self, params, ctm_cfg):
+        out = real_take(self, params, ctm_cfg)
+        reused.append(out is not None)
+        return out
+
+    def spy_hz(phi, dphi, phi0, slope, **kw):
+        alpha = 1e-3
+        dphi(alpha)
+        e = float(phi(alpha))
+        _cea._F3_LAST_DIAGNOSTICS["forward_converged"] = False
+        return alpha, e, True
+
+    monkeypatch.setattr(_opt._AcceptedProbeEval, "take", take)
+    monkeypatch.setattr(_ls, "hager_zhang_line_search", spy_hz)
+    cfg = dataclasses.replace(
+        _cfg(unit_cell, "raise", max_iter=200, steps=2, conv_tol=1e-8),
+        gs_line_search=True,
+        gs_line_search_method="hager_zhang",
+        gs_reject_energy_rise=False,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        out = _opt.optimize_gs_ad(_heisenberg_gate(), _init(unit_cell), cfg)
+    assert reused == [False, True], reused  # step 2 reused the probe
+    assert out[-1]["ctm_converged"] == [True, True]
 
 
 def test_policy_scope_defers_stationarity_warning_for_unconverged_forward():
