@@ -167,8 +167,12 @@ def test_joint_gmres_matches_separate_complex():
     # assert_allclose passes on two NaN gradients (equal_nan); this test also
     # stands in for the deleted test_complex128_ad 1-site finiteness check.
     assert np.all(np.isfinite(np.asarray(g_joint)))
+    # The solve tolerance, as for the other joint/separate pairs: in complex
+    # arithmetic the two programs round differently.  At gmres_tol=1e-11 they
+    # differed by 1.8e-13 (relative 1.06e-12) locally and 1.16e-12 on CI, which
+    # failed rtol=1e-12; the real case above agrees to 2e-14.
     np.testing.assert_allclose(
-        np.asarray(g_joint), np.asarray(g_sep), rtol=1e-12, atol=1e-14
+        np.asarray(g_joint), np.asarray(g_sep), rtol=1e-10, atol=1e-12
     )
 
 
