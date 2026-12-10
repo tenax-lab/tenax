@@ -554,8 +554,18 @@ def test_a_fermionic_joint_solve_matches_the_two_solvers_composed(spy):
                 conv_tol=1e-10,
                 gmres_tol=1e-11,
                 adjoint_chain_rule="joint",
+                # Frozen projectors, the direct-call default this test was
+                # written on.  Since #1233 the default resolves to "flow";
+                # here the flowing adjoint does not reach gmres_tol, the
+                # frozen fallback runs a second joint solve, and the oracle
+                # has two calls to choose from.
+                projector_backward="lorentzian",
             )
         )
     )((A, B))
+    assert (
+        cea.get_last_implicit_ad_diagnostics()["projector_backward_used"]
+        == "lorentzian"
+    )
     got = _check_against_oracle(_joint_solve_call(spy))
     assert int(got[2]) > 0  # regime: the Neumann phase ran
