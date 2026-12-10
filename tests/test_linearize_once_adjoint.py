@@ -494,36 +494,74 @@ def test_a_u1_su_state_matches_separate():
     _assert_tree_close(grad("joint"), grad("separate"))
 
 
-@pytest.mark.slow
-def test_a_fermionic_su_state_matches_separate():
+def _fermionic_su_pair():
+    """A D=2 spinless-fermion simple-update pair that has not collapsed.
+
+    Started from identical sublattices, the sweep can collapse to a product
+    state: with PRNGKey 0/1 and no tilt the bond weights ended at
+    [1.7e-268, 1], the network contracted to zero (E = 0, every RDM trace 0)
+    and the forward CTM never converged, so both tests compared solvers on a
+    zero environment.  Opposite occupation tilts seed the CDW (the #999 fix),
+    and the pair is converted to physical tensors before the CTM.  Measured:
+    weights [0.29, 1], E = -1.1476, forward converged in 57 sweeps at chi=8.
+    """
+    from tenax.algorithms._tensor_utils import scale_bond_axis
     from tenax.algorithms.fermionic_ipeps import (
         FPEPSConfig,
         _fpeps_simple_update,
         _initialize_fpeps,
         spinless_fermion_gate,
     )
+    from tenax.algorithms.ipeps_simple_update import _to_physical_pair
 
     cfg = FPEPSConfig(D=2, t=1.0, V=1.0, mu=2.0, dt=0.05)
     H = spinless_fermion_gate(cfg)
-    A = _initialize_fpeps(cfg, jax.random.PRNGKey(0))
-    B = _initialize_fpeps(cfg, jax.random.PRNGKey(1))
-    A, B, _ = _fpeps_simple_update(A, H, max_D=2, dt=0.05, steps=100, B=B)
+    A0 = _initialize_fpeps(cfg, jax.random.PRNGKey(0))
+    a = scale_bond_axis(A0, "phys", jnp.array([4.0, 0.25]))
+    b = scale_bond_axis(A0, "phys", jnp.array([0.25, 4.0]))
+    A, B, lam = _fpeps_simple_update(a, H, max_D=2, dt=0.05, steps=100, B=b)
+    weights = np.concatenate([np.asarray(w) for w in jax.tree.leaves(lam)])
+    # Regime: every bond keeps both of its D=2 directions.
+    assert weights.min() > 1e-2 * weights.max(), weights
+    A, B = _to_physical_pair(A, B, lam)
+    return A, B, H
+
+
+def _fermionic_energy(p, H, mode, **kw):
+    return jnp.real(
+        ctm_energy_implicit(
+            {(0, 0): p[0], (1, 0): p[1]},
+            CHECKERBOARD_NEIGHBORS,
+            H,
+            chi=8,
+            max_iter=200,
+            conv_tol=1e-10,
+            gmres_tol=1e-11,
+            adjoint_chain_rule=mode,
+            **kw,
+        )
+    )
+
+
+def _assert_fermionic_regime(energy):
+    """The forward is a converged CTM of a state that does not vanish."""
+    diag = cea.get_last_implicit_ad_diagnostics()
+    assert diag["forward_converged"], diag
+    assert float(energy) < -0.5, float(energy)
+
+
+@pytest.mark.slow
+def test_a_fermionic_su_state_matches_separate():
+    A, B, H = _fermionic_su_pair()
 
     def grad(mode):
-        return jax.grad(
-            lambda p: jnp.real(
-                ctm_energy_implicit(
-                    {(0, 0): p[0], (1, 0): p[1]},
-                    CHECKERBOARD_NEIGHBORS,
-                    H,
-                    chi=8,
-                    max_iter=200,
-                    conv_tol=1e-10,
-                    gmres_tol=1e-11,
-                    adjoint_chain_rule=mode,
-                )
-            )
+        # Frozen, as below: a flowing backward discarded in one mode only
+        # would compare a frozen gradient against a flowing one.
+        e, g = jax.value_and_grad(
+            lambda p: _fermionic_energy(p, H, mode, projector_backward="lorentzian")
         )((A, B))
+        _assert_fermionic_regime(e)
+        return g
 
     _assert_tree_close(grad("joint"), grad("separate"))
 
@@ -531,38 +569,16 @@ def test_a_fermionic_su_state_matches_separate():
 @pytest.mark.slow
 @pytest.mark.usefixtures("fresh_vjp_cache")
 def test_a_fermionic_joint_solve_matches_the_two_solvers_composed(spy):
-    from tenax.algorithms.fermionic_ipeps import (
-        FPEPSConfig,
-        _fpeps_simple_update,
-        _initialize_fpeps,
-        spinless_fermion_gate,
-    )
-
-    cfg = FPEPSConfig(D=2, t=1.0, V=1.0, mu=2.0, dt=0.05)
-    H = spinless_fermion_gate(cfg)
-    A = _initialize_fpeps(cfg, jax.random.PRNGKey(0))
-    B = _initialize_fpeps(cfg, jax.random.PRNGKey(1))
-    A, B, _ = _fpeps_simple_update(A, H, max_D=2, dt=0.05, steps=100, B=B)
-    jax.grad(
-        lambda p: jnp.real(
-            ctm_energy_implicit(
-                {(0, 0): p[0], (1, 0): p[1]},
-                CHECKERBOARD_NEIGHBORS,
-                H,
-                chi=8,
-                max_iter=200,
-                conv_tol=1e-10,
-                gmres_tol=1e-11,
-                adjoint_chain_rule="joint",
-                # Frozen projectors, the direct-call default this test was
-                # written on.  Since #1233 the default resolves to "flow";
-                # here the flowing adjoint does not reach gmres_tol, the
-                # frozen fallback runs a second joint solve, and the oracle
-                # has two calls to choose from.
-                projector_backward="lorentzian",
-            )
-        )
+    A, B, H = _fermionic_su_pair()
+    # Frozen projectors, the direct-call default this test was written on.
+    # Since #1233 the default resolves to "flow", whose discarded backward
+    # (#1111) would run a second joint solve and leave the oracle two calls;
+    # on this state the flowing adjoint residual (8.7e-12) sits close to
+    # gmres_tol=1e-11, so the fallback is a platform lottery.
+    e, _ = jax.value_and_grad(
+        lambda p: _fermionic_energy(p, H, "joint", projector_backward="lorentzian")
     )((A, B))
+    _assert_fermionic_regime(e)
     assert (
         cea.get_last_implicit_ad_diagnostics()["projector_backward_used"]
         == "lorentzian"
