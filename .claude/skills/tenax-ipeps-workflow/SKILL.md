@@ -261,7 +261,7 @@ config = iPEPSConfig(
     ),
     gs_implicit_ad=False,             # explicit AD
     gs_explicit_ad_steps=30,          # CTM steps to differentiate
-    gs_explicit_ad_warmup=10,         # warmup steps (no gradient)
+    gs_explicit_ad_warmup=10,         # minimum warmup steps (no gradient)
     gs_optimizer="lbfgs",
     gs_line_search_method="hager_zhang",
     gs_metric_precond=True,

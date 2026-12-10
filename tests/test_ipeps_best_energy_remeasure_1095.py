@@ -297,8 +297,10 @@ def test_uncertified_rising_remeasure_keeps_best_multisite(monkeypatch):
 
 
 def test_uncertified_rising_remeasure_keeps_best_multisite_explicit_ad(monkeypatch):
-    """Refresh-verdict path: explicit AD writes no forward verdict, so site 1
-    is off and an unconverged env refresh refuses."""
+    """Site-1 verdict path on explicit AD: since #1084 its gradient forward
+    writes a verdict too, which wins over the env refresh's.  (The refresh
+    verdict, now reached only by the split paths, is unit-tested in
+    ``test_remeasure_certified_site1_verdict_then_refresh_verdict``.)"""
     _assert_uncertified_remeasure_kept_best(
-        _run_multisite(monkeypatch, unconverged_remeasure=True, gs_implicit_ad=False)
+        _run_multisite(monkeypatch, site1_unconverged=True, gs_implicit_ad=False)
     )
