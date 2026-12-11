@@ -22,9 +22,10 @@ NO_RUNNER_MSG = (
 )
 
 
-def _job(shard, conclusion, *, ran=True, os_tag="macOS, "):
+def _job(shard, conclusion, *, ran=True, os_tag="macOS, ", attempt=1):
     return {
-        "id": 100 + shard,
+        "id": 100 * attempt + shard,
+        "run_attempt": attempt,
         "name": f"Core shard {shard} ({os_tag}Python 3.12)",
         "status": "completed",
         "conclusion": conclusion,
@@ -125,11 +126,13 @@ def test_only_macos_core_shards_are_selected():
     ]
 
 
-def test_main_fails_closed_on_an_api_error(monkeypatch):
+@pytest.mark.parametrize("which", ["_gh_jobs", "_gh_json"])
+def test_main_fails_closed_on_an_api_error(monkeypatch, which):
     def boom(*a, **k):
         raise RuntimeError("gh: HTTP 502")
 
-    monkeypatch.setattr(gate, "_gh_json", boom)
+    monkeypatch.setattr(gate, "_gh_jobs", lambda *a: [_no_runner(1)[0], _ok(2)[0]])
+    monkeypatch.setattr(gate, which, boom)
     assert gate.main(["tenax-lab/tenax", "1", "1", "--expect", "2"]) == 1
 
 
@@ -137,15 +140,49 @@ def test_main_reads_annotations_only_for_runnerless_cancels(monkeypatch):
     jobs = [_job(1, "success"), _job(2, "cancelled", ran=False)]
     calls = []
 
-    def fake(path):
+    def fake_jobs(path):
         calls.append(path)
-        if "/jobs" in path:
-            return {"jobs": jobs}
+        return jobs
+
+    def fake_json(path):
+        calls.append(path)
         return [{"annotation_level": "failure", "message": NO_RUNNER_MSG}]
 
-    monkeypatch.setattr(gate, "_gh_json", fake)
+    monkeypatch.setattr(gate, "_gh_jobs", fake_jobs)
+    monkeypatch.setattr(gate, "_gh_json", fake_json)
     assert gate.main(["tenax-lab/tenax", "7", "2", "--expect", "2"]) == 0
     assert calls == [
-        "repos/tenax-lab/tenax/actions/runs/7/attempts/2/jobs?per_page=100",
+        "repos/tenax-lab/tenax/actions/runs/7/jobs?filter=all&per_page=100",
         "repos/tenax-lab/tenax/check-runs/102/annotations",
     ]
+
+
+def _run_main(monkeypatch, jobs, attempt):
+    monkeypatch.setattr(gate, "_gh_jobs", lambda path: jobs)
+    monkeypatch.setattr(
+        gate,
+        "_gh_json",
+        lambda path: [{"annotation_level": "failure", "message": NO_RUNNER_MSG}],
+    )
+    return gate.main(["tenax-lab/tenax", "7", str(attempt), "--expect", "2"])
+
+
+def test_a_gate_only_rerun_reads_the_retained_shards(monkeypatch):
+    # Codex P2 on #1249: attempt 2 re-ran only the gate; the shards keep
+    # their attempt-1 results.
+    jobs = [_job(1, "success"), _job(2, "success")]
+    assert _run_main(monkeypatch, jobs, attempt=2) == 0
+
+
+def test_a_rerun_shard_replaces_its_earlier_attempt(monkeypatch):
+    # Shard 2 failed in attempt 1 and passed when re-run; shard 1 retained.
+    jobs = [_job(1, "success"), _job(2, "failure"), _job(2, "success", attempt=2)]
+    assert _run_main(monkeypatch, jobs, attempt=2) == 0
+    # ... and the reverse: a later failure is what counts.
+    jobs = [_job(1, "success"), _job(2, "success"), _job(2, "failure", attempt=2)]
+    assert _run_main(monkeypatch, jobs, attempt=2) == 1
+
+
+def test_a_later_attempt_than_the_gates_is_ignored(monkeypatch):
+    jobs = [_job(1, "success"), _job(2, "success"), _job(2, "failure", attempt=3)]
+    assert _run_main(monkeypatch, jobs, attempt=2) == 0

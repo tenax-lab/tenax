@@ -16,7 +16,9 @@ with less macOS coverage.  The daily scheduled run and pushes to main still
 run the macOS shards and the macOS full-test buckets.
 
 Usage: macos_gate.py <repo> <run_id> <run_attempt> --expect <n_shards>
-Reads the jobs with ``gh api`` (GH_TOKEN needs actions:read and checks:read).
+Reads the jobs of every attempt with ``gh api`` and judges each shard by its
+newest execution up to <run_attempt>, so a partial re-run counts the shards
+it kept (GH_TOKEN needs actions:read and checks:read).
 Exits 0 to pass, 1 to fail; any API error fails closed.
 """
 
@@ -35,6 +37,35 @@ def _gh_json(path: str):
         ["gh", "api", path], check=True, capture_output=True, text=True
     ).stdout
     return json.loads(out)
+
+
+def _gh_jobs(path: str) -> list[dict]:
+    """Every job on every page of a jobs listing."""
+    out = subprocess.run(
+        ["gh", "api", "--paginate", "--jq", ".jobs[]", path],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    return [json.loads(line) for line in out.splitlines() if line.strip()]
+
+
+def latest_attempts(jobs: list[dict], run_attempt: int) -> list[dict]:
+    """Each job's newest execution up to ``run_attempt``.
+
+    A partial re-run repeats only some jobs; the rest keep their earlier
+    results (Codex P2 on #1249).  A gate re-run alone after an API error would
+    otherwise see no shards, and a re-run shard would hide its sibling.
+    """
+    newest: dict[str, dict] = {}
+    for job in jobs:
+        attempt = job.get("run_attempt", 1)
+        if attempt > run_attempt:
+            continue
+        name = job.get("name", "")
+        if name not in newest or attempt > newest[name].get("run_attempt", 1):
+            newest[name] = job
+    return list(newest.values())
 
 
 def select_shards(jobs: list[dict]) -> list[dict]:
@@ -99,12 +130,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--expect", type=int, required=True)
     args = p.parse_args(argv)
     try:
-        jobs = _gh_json(
-            f"repos/{args.repo}/actions/runs/{args.run_id}"
-            f"/attempts/{args.run_attempt}/jobs?per_page=100"
-        )["jobs"]
+        jobs = _gh_jobs(
+            f"repos/{args.repo}/actions/runs/{args.run_id}/jobs?filter=all&per_page=100"
+        )
         shards = []
-        for job in select_shards(jobs):
+        for job in select_shards(latest_attempts(jobs, int(args.run_attempt))):
             # Only a runnerless cancel can pass on its annotations.
             ann = (
                 _gh_json(f"repos/{args.repo}/check-runs/{job['id']}/annotations")
