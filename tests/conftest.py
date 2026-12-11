@@ -496,6 +496,8 @@ _FILE_MARKERS = {
     # raises ValueError before the first CTM sweep, and recommended against the
     # path the code runs by default.  Nothing else in the suite reads the docs.
     "test_docs_ad_paths_808.py": "core",
+    # The macOS CI gate skips no-runner cancels; pure Python, no JAX work.
+    "test_ci_macos_gate.py": "core",
     # #800 item 2: the root-implicit quadrants against the production enlarged
     # corner.  Milliseconds, no CTM convergence.  ``core`` because every
     # endpoint here has dimension chi, so an endpoint swap is invisible to

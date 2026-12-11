@@ -403,9 +403,9 @@ def _remeasure_certified(site1_ok: bool | None, env_cache: dict) -> bool:
     likely to be unconverged under ``on_unconverged="warn"``.  An uncertified
     high value must not raise the bar: a worse state could then become best
     and the original ``best_params`` would be lost.  Uses this step's site-1
-    verdict when one was written (implicit AD); otherwise the env refresh's
-    verdict, accepting anything not positively unconverged (split paths and
-    explicit AD record none).  A LOWER re-measure is accepted by the normal
+    verdict when one was written (fused implicit or explicit AD, #1084);
+    otherwise the env refresh's verdict, accepting anything not positively
+    unconverged (the split paths record none).  A LOWER re-measure is accepted by the normal
     rule regardless.
     """
     if site1_ok is not None:
@@ -668,8 +668,11 @@ class _AcceptedProbeEval:
     Only the implicit-AD loss is reused: it lands on the CTM fixed point
     whatever env it is warm-started from, so the probe (seeded from the φ
     probe at the same α) and a fresh call (seeded from the pre-line-search
-    env) agree to the CTM tolerance.  The explicit-AD loss runs a fixed
-    number of sweeps from the seed, so its value depends on the seed.
+    env) agree to the CTM tolerance.  The explicit-AD loss is not reused:
+    it ran a fixed number of sweeps from the seed, so its value depended on
+    the seed.  Since #1084 its warmup converges first, which may make reuse
+    valid there too (not measured); its forward verdict is checked
+    (``explicit_verdict``).
 
     The env cache needs nothing: the differentiated loss only *reads*
     ``env_cache["envs"]``, so the skipped call would have left it exactly
@@ -681,12 +684,19 @@ class _AcceptedProbeEval:
     """
 
     def __init__(
-        self, enabled: bool, check_policy: bool = False, check_adjoint: bool = False
+        self,
+        enabled: bool,
+        check_policy: bool = False,
+        check_adjoint: bool = False,
+        explicit_verdict: bool = False,
     ):
         self._enabled = enabled
+        # The fused explicit-AD loss writes a forward verdict too (#1084):
+        # check it, but never reuse its probe (see above).
+        self._diag = enabled or explicit_verdict
         # Apply ``on_unconverged`` to the probe forward (#1059; every
         # optimizer passes it, multisite since #1228).
-        self._check_policy = enabled and check_policy
+        self._check_policy = self._diag and check_policy
         # Apply ``adjoint_residual_ceiling`` to the probe's backward (#1004):
         # only where the fused engine runs, since the split CTM's backward
         # records no residual and a stale one may sit in the diagnostics.
@@ -728,7 +738,7 @@ class _AcceptedProbeEval:
         import tenax.algorithms._ctm_energy_ad as _cea
 
         t0 = _time.perf_counter()
-        if self._enabled:
+        if self._diag:
             _cea.reset_forward_diagnostics()
         # The verdict is acted on just below, so the forward defers its #841
         # stationarity warning for an unconverged loop to us.
@@ -750,7 +760,7 @@ class _AcceptedProbeEval:
                 raise
         grads = _euclidean_grads(grads)
         diag = None
-        if self._enabled:
+        if self._diag:
             # Snapshot now: later φ probes and env refreshes overwrite the
             # module diagnostics before the next step's site-1 check.
             diag = _cea.get_last_implicit_ad_diagnostics()
@@ -758,6 +768,7 @@ class _AcceptedProbeEval:
                 if plog is not None:
                     plog.log_dphi(float("inf"), seed_env, diag)
                 return None
+        if self._enabled:
             # #1004: nor may a gradient whose adjoint solve failed.
             if self._check_adjoint and _adjoint_over_ceiling(diag, cfg) is not None:
                 if plog is not None:
@@ -769,7 +780,7 @@ class _AcceptedProbeEval:
             dt = _time.perf_counter() - t0
             self._probe = (alpha, trial, cfg, energy, grads, dt, diag)
         if plog is not None:
-            # Explicit AD writes no forward diagnostics (diag stays None: n/a).
+            # The split paths write no forward diagnostics (diag stays None: n/a).
             plog.log_dphi(energy, seed_env, diag)
         return grads
 
@@ -2575,7 +2586,10 @@ def _optimize_gs_ad_tensor(
     # Line searches in a row parked at a CTM fold (#1219).
     _fold = _FoldWatch(config.gs_fold_patience)
     _ls_eval = _AcceptedProbeEval(
-        enabled=config.gs_implicit_ad, check_policy=True, check_adjoint=not use_split
+        enabled=config.gs_implicit_ad,
+        check_policy=True,
+        check_adjoint=not use_split,
+        explicit_verdict=not use_split,  # #1084
     )
     current_stage_idx = 0
     stage_start_step = 0
@@ -2596,9 +2610,11 @@ def _optimize_gs_ad_tensor(
     _hist_ctm_sv_diff: list[float] = []
     _hist_ctm_mult: list = []
     _hist_ctm_stationarity: list[float] = []
-    # The implicit-AD fused forward writes ``forward_converged``; the split
-    # and explicit-AD paths do not, so skip the check (and the pop) there.
-    _site1_check = config.gs_implicit_ad and not use_split
+    # The fused forward writes ``forward_converged``, implicit or explicit
+    # AD (#1084); the split paths do not, so skip the check (and the pop)
+    # there.  Only the implicit backward records an adjoint residual (#1004).
+    _site1_check = not use_split
+    _adjoint_check = config.gs_implicit_ad and not use_split
 
     def _restore_best_env():
         """Reset for CTMNotConvergedError: restore the best env when it is
@@ -2923,12 +2939,13 @@ def _optimize_gs_ad_tensor(
                     ctm_cfg=ctm_cfg,
                 )
                 grads = _euclidean_grads(grads)
-            if _site1_check:
+            if _adjoint_check:
                 # #1004: refuse a gradient whose adjoint solve failed,
                 # before the step records anything.
                 _site1_adjoint_check(
                     step + 1, ctm_cfg, policy=True, diagnostics=_reused_diag
                 )
+            if _site1_check:
                 _site1_ok = _site1_forward_info(
                     step + 1,
                     ctm_cfg,
@@ -4590,7 +4607,10 @@ def _optimize_gs_ad_tensor_2site(
     # Line searches in a row parked at a CTM fold (#1219).
     _fold = _FoldWatch(config.gs_fold_patience)
     _ls_eval = _AcceptedProbeEval(
-        enabled=config.gs_implicit_ad, check_policy=True, check_adjoint=not use_split_2s
+        enabled=config.gs_implicit_ad,
+        check_policy=True,
+        check_adjoint=not use_split_2s,
+        explicit_verdict=not use_split_2s,  # #1084
     )
     current_stage_idx = 0
     stage_start_step = 0
@@ -4672,7 +4692,9 @@ def _optimize_gs_ad_tensor_2site(
     _layout_recheck_uncertified: list[int] = []
     # The implicit-AD fused forward writes ``forward_converged``; the split
     # and explicit-AD paths do not, so skip the check (and the pop) there.
-    _site1_check_2s = config.gs_implicit_ad and not use_split_2s
+    # As in the 1-site loop: fused implicit or explicit AD (#1084).
+    _site1_check_2s = not use_split_2s
+    _adjoint_check_2s = config.gs_implicit_ad and not use_split_2s
 
     # CTM conv_tol schedule (shared helper with 1-site optimizer)
     _conv_tol_schedule_2s = config.gs_ctm_conv_tol_schedule
@@ -5122,7 +5144,7 @@ def _optimize_gs_ad_tensor_2site(
                         ctm_cfg=ctm_cfg_2s,
                     )
                     grads = _euclidean_grads(grads)
-                if _site1_check_2s:
+                if _adjoint_check_2s:
                     # #1004: refuse a gradient whose adjoint solve failed,
                     # before the step records anything.
                     _site1_adjoint_check(
@@ -5131,6 +5153,7 @@ def _optimize_gs_ad_tensor_2site(
                         policy=True,
                         diagnostics=_reused_diag,
                     )
+                if _site1_check_2s:
                     _site1_ok = _site1_forward_info(
                         step + 1,
                         ctm_cfg_2s,
@@ -6516,7 +6539,7 @@ def _optimize_gs_ad_multisite(
     # Site 1 of #1059 (#1228): the fused implicit-AD forward writes
     # ``forward_converged``; the split and explicit-AD paths do not, so skip
     # the check (and the pop) there, as on 2-site.
-    _site1_check = config.gs_implicit_ad and ctm_cfg.fuse_virtual_legs
+    _site1_check = ctm_cfg.fuse_virtual_legs  # implicit or explicit AD (#1084)
     # Per-step gradient-forward convergence verdicts (site 1).
     _hist_ctm_converged: list[bool] = []
     _hist_ctm_sv_diff: list[float] = []
@@ -6542,6 +6565,7 @@ def _optimize_gs_ad_multisite(
         enabled=config.gs_implicit_ad,
         check_policy=True,  # #1228
         check_adjoint=_adjoint_check,
+        explicit_verdict=ctm_cfg.fuse_virtual_legs,  # #1084
     )
     current_stage_idx = 0
     stage_start_step = 0

@@ -1763,3 +1763,171 @@ def test_site1_forward_info_returns_verdict(monkeypatch):
         assert _opt._site1_forward_info(1, warn, None, diagnostics=snap) is False
     snap["forward_converged"] = True
     assert _opt._site1_forward_info(1, warn, None, diagnostics=snap) is True
+
+
+# ---------------------------------------------------------------------------
+# #1084: the explicit-AD gradient forward converges its warmup and records a
+# verdict; the optimizer applies ``on_unconverged`` to it (site 1).
+# ---------------------------------------------------------------------------
+
+
+def _dense_site(seed, D=2, d=2):
+    from tenax.core import DenseTensor, FlowDirection, TensorIndex, U1Symmetry
+
+    sym = U1Symmetry()
+    bond, phys = np.zeros(D, np.int32), np.zeros(d, np.int32)
+    indices = tuple(
+        TensorIndex.from_charges(sym, q.copy(), flow, label=label)
+        for q, flow, label in (
+            (bond, FlowDirection.OUT, "u"),
+            (bond, FlowDirection.IN, "d"),
+            (bond, FlowDirection.OUT, "l"),
+            (bond, FlowDirection.IN, "r"),
+            (phys, FlowDirection.IN, "phys"),
+        )
+    )
+    rng = np.random.default_rng(seed)
+    return DenseTensor(rng.standard_normal((D, D, D, D, d)), indices)
+
+
+def _explicit_energy(**kw):
+    """One explicit-AD value_and_grad: 1 warmup + 1 differentiated sweep.
+
+    Seed 3 needs 25 cold sweeps to reach 1e-10 at chi=4 (measured), so the
+    fixed 2-sweep forward is far from converged.
+    """
+    import jax
+
+    from tenax.algorithms._ctm_energy_ad import ctm_energy_explicit
+    from tenax.algorithms._ctm_tensor_convergence import SINGLE_SITE_NEIGHBORS
+    from tenax.algorithms.ipeps import heisenberg_gate
+
+    def energy(sites):
+        return jnp.real(
+            ctm_energy_explicit(
+                sites,
+                SINGLE_SITE_NEIGHBORS,
+                heisenberg_gate(),
+                chi=4,
+                warmup_steps=1,
+                backprop_steps=1,
+                **kw,
+            )
+        )
+
+    _cea.reset_forward_diagnostics()
+    e, g = jax.value_and_grad(energy)({(0, 0): _dense_site(3)})
+    leaves = jax.tree.leaves(g)
+    return e, leaves, dict(_cea.get_last_implicit_ad_diagnostics())
+
+
+def test_explicit_forward_converges_its_warmup():
+    _, grads, d = _explicit_energy(conv_tol=1e-10, max_iter=200)
+    assert d["forward_converged"] is True
+    assert d["forward_sv_diff"] < 1e-10
+    # The warmup ran past its 1-sweep minimum: 2 sweeps are not converged
+    # (next test), so the verdict above is not vacuous.
+    assert d["forward_iterations"] > 2
+    assert all(bool(jnp.all(jnp.isfinite(x))) for x in grads)
+
+
+def test_explicit_forward_unconverged_when_the_warmup_is_capped():
+    _, _, d = _explicit_energy(conv_tol=1e-10, max_iter=1)
+    assert d["forward_converged"] is False
+    assert d["forward_iterations"] == 2
+    assert d["forward_sv_diff"] > 1e-10
+
+
+def test_explicit_forward_nan_residual_is_unconverged(monkeypatch):
+    # ``max(0.0, nan)`` is 0.0: a plain max would certify a NaN residual
+    # (#974).  Patched at the verdict only; the warmup loop has its own.
+    monkeypatch.setattr(_cea, "_ctm_sv_diff", lambda *a, **k: jnp.nan)
+    _, _, d = _explicit_energy(conv_tol=1e-10, max_iter=200)
+    assert d["forward_converged"] is False
+
+
+def test_explicit_forward_without_conv_tol_writes_no_verdict():
+    _, _, d = _explicit_energy()
+    assert "forward_converged" not in d
+
+
+def _explicit_cfg(unit_cell, policy):
+    # max_iter=3 caps the warmup at 3 sweeps; conv_tol=1e-14 is out of reach.
+    return dataclasses.replace(
+        _cfg(unit_cell, policy),
+        gs_implicit_ad=False,
+        gs_explicit_ad_warmup=1,
+        gs_explicit_ad_steps=1,
+    )
+
+
+@pytest.mark.parametrize("unit_cell", ["2site", "1x1", "multisite"])
+def test_site1_explicit_raises(unit_cell):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        with pytest.raises(CTMNotConvergedError) as ei:
+            _opt.optimize_gs_ad(
+                _heisenberg_gate(), _init(unit_cell), _explicit_cfg(unit_cell, "raise")
+            )
+    assert ei.value.site == "gradient"
+    assert ei.value.info.iterations == 4  # 3 warmup sweeps + 1 differentiated
+
+
+@pytest.mark.parametrize("unit_cell", ["2site", "1x1", "multisite"])
+def test_site1_explicit_warn_records(unit_cell, monkeypatch):
+    # Explicit AD runs no adjoint solve, so a residual left by an earlier
+    # implicit run must not refuse its gradients (#1004 stays implicit-only).
+    monkeypatch.setitem(_cea._F3_LAST_DIAGNOSTICS, "adjoint_residual", 10.0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        out = _opt.optimize_gs_ad(
+            _heisenberg_gate(), _init(unit_cell), _explicit_cfg(unit_cell, "warn")
+        )
+    history = out[-1]
+    assert history["ctm_converged"], "no per-step convergence recorded"
+    assert all(c is False for c in history["ctm_converged"])
+
+
+def test_probe_checks_an_explicit_verdict_without_reuse():
+    cfg = CTMConfig(chi=4, on_unconverged="raise")
+    x = jnp.ones(3)
+
+    def loss(converged):
+        def f(p):
+            _cea._F3_LAST_DIAGNOSTICS["forward_converged"] = converged
+            return jnp.sum(p**2)
+
+        return f
+
+    explicit = _opt._AcceptedProbeEval(
+        enabled=False, check_policy=True, explicit_verdict=True
+    )
+    assert explicit.probe(loss(False), 0.5, x, cfg) is None
+    assert explicit.probe(loss(True), 0.5, x, cfg) is not None
+    assert explicit._probe is None  # nothing carried to the next step
+    # The split paths record no verdict: a stale one is not read.
+    split = _opt._AcceptedProbeEval(enabled=False, check_policy=True)
+    assert split.probe(loss(False), 0.5, x, cfg) is not None
+
+
+@pytest.mark.parametrize("unit_cell", ["2site", "1x1", "multisite"])
+def test_explicit_line_search_probe_checks_the_verdict(unit_cell, monkeypatch):
+    # Wiring, not a run: the dphi probe is not reached on every fixture (a
+    # Hager-Zhang search can end on phi alone; multisite does here).
+    built = []
+    real_init = _opt._AcceptedProbeEval.__init__
+
+    def init(self, *a, **k):
+        real_init(self, *a, **k)
+        built.append(self)
+
+    monkeypatch.setattr(_opt._AcceptedProbeEval, "__init__", init)
+    cfg = dataclasses.replace(
+        _cfg(unit_cell, "warn", steps=1), gs_implicit_ad=False, gs_explicit_ad_steps=1
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        _opt.optimize_gs_ad(_heisenberg_gate(), _init(unit_cell), cfg)
+    assert len(built) == 1
+    assert built[0]._check_policy is True
+    assert built[0]._enabled is False  # explicit probes are never reused

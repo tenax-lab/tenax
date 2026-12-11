@@ -613,6 +613,10 @@ def make_ctm_energy_fn(
                     ctm_cfg.ctmrg_heuristic_increase_chi_step_size
                 ),
                 chi_max=ctm_cfg.chi_max,
+                # #1084: converge the warmup and record the forward verdict
+                # that the optimizer's site-1 check reads.
+                conv_tol=ctm_cfg.conv_tol,
+                max_iter=ctm_cfg.max_iter,
             )
         return ctm_energy_implicit(
             site_tensors,

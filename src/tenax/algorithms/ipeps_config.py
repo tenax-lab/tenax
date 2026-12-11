@@ -1088,7 +1088,9 @@ class iPEPSConfig:
     # compatibility; mapped to gs_implicit_ad in __post_init__.
     gs_explicit_ad: bool | None = None
     gs_explicit_ad_steps: int = 20  # CTM steps for explicit AD backprop phase
-    gs_explicit_ad_warmup: int = 3  # warmup CTM steps (no gradient tracking)
+    # Minimum warmup CTM steps (no gradient tracking); the warmup goes on
+    # until the CTM converges at ctm.conv_tol, up to ctm.max_iter (#1084).
+    gs_explicit_ad_warmup: int = 3
     # TBPTT cutoff (#506): when set, only the last K of ``gs_explicit_ad_steps``
     # sweeps are differentiated; the leading ``gs_explicit_ad_steps - K`` sweeps
     # use ``jax.lax.stop_gradient`` so JAX skips their backward.  CTM converges

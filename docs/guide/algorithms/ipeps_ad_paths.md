@@ -192,6 +192,18 @@ Forward:  A → warmup sweeps (stop_gradient) → N CTM sweeps (no gauge fix, ch
 Backward: dE/dA via backprop through all N sweeps
 ```
 
+**Converged warmup** (#1084): under `optimize_gs_ad` the warmup runs until the
+corner singular values move by less than `CTMConfig.conv_tol`, for at least
+`gs_explicit_ad_warmup` and at most `CTMConfig.max_iter` sweeps. The N
+differentiated sweeps then start at a fixed point, even from a cold start
+(step 1, or after a reset). The residual of the last differentiated sweep is
+the gradient forward's `converged` flag, which `on_unconverged` acts on. The
+measurement uses the `"sv"` metric, since this path applies no gauge fix.
+Measured at D=3 (χ=16 and 24) on simple-update states, the former fixed 3 + 20
+sweeps from a cold start left a residual of 1e-5 (1x1) to 1e-4 (2-site), with
+an energy 1e-7 to 1e-6 from the converged one; warm starts were at round-off.
+At D=2 the fixed sweeps already converged (residual 6e-15 or less).
+
 **Strengths** (measured before #1074's routing, under which this path
 applies no forward gauge; not re-measured): best reported energy at chi=16
 (-0.6628 with qr projectors — below both converged D=2 χ=16 optima, −0.660231
@@ -223,7 +235,8 @@ converged variational value), scales cleanly to chi=64+, never NaNs.
   (the flag is a no-op on non-eigh projectors). Currently dense-only;
   U(1) `SymmetricTensor` support is deferred to Approach B of the plan.
 - `gs_explicit_ad_steps=30` — number of backprop CTM sweeps.
-- `gs_explicit_ad_warmup=10` — warmup sweeps (stop_gradient).
+- `gs_explicit_ad_warmup=10` — minimum warmup sweeps (stop_gradient); the
+  warmup goes on until the CTM converges (#1084).
 
 #### Projector response in the gradient (`projector_backward="flow"`)
 
@@ -1454,8 +1467,8 @@ unchanged.
 `unit_cell="1x1"` and `"2site"`, and for multisite `Lattice` unit cells
 (#1228, #1244), with one difference on multisite: it refuses
 `gs_checkpoint_path`, so a raise there leaves no checkpoint (#1245). With explicit AD (`gs_implicit_ad=False`)
-the gradient forward is not checked, though the line search and the final
-energy still are (#1084). Split CTM (`fuse_virtual_legs=False`) and
+the fused gradient forward is checked as well (#1084), on the residual of its
+last differentiated sweep; see Path 1 for its converged warmup. Split CTM (`fuse_virtual_legs=False`) and
 `ctm_ad_mode="root_implicit"` do not check convergence yet. Where a forward
 is not checked, the optimizer continues on an unconverged forward without
 raising or warning.
