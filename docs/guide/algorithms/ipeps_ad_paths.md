@@ -1456,10 +1456,20 @@ unchanged.
 so a raise there leaves no checkpoint, and its warm-start cache still keeps an
 unconverged refresh. With explicit AD (`gs_implicit_ad=False`)
 the gradient forward is not checked, though the line search and the final
-energy still are (#1084). Split CTM (`fuse_virtual_legs=False`) and
-`ctm_ad_mode="root_implicit"` do not check convergence yet. Where a forward
-is not checked, the optimizer continues on an unconverged forward without
-raising or warning.
+energy still are (#1084). Split CTM (`fuse_virtual_legs=False`) does not
+check convergence yet. Where a forward is not checked, the optimizer continues
+on an unconverged forward without raising or warning.
+
+**Root-implicit engines** (`ctm_ad_mode="root_implicit"` on `"1x1"` and
+`"2site"`, and `"root_implicit_symmetric"`) check two forwards (#1084): each
+step's gradient forward, which the engine runs itself, and the CTM behind the
+final energy. The gradient forward is checked before the engine's
+root-residual gate. Its convergence measure is the largest element-wise change
+of the normalised environment over the last sweep, not the corner singular
+values, and the message names it as such. These engines have no rollback,
+line search or warm-start cache, and they refuse `gs_checkpoint_path`, so under
+`"raise"` an unconverged forward stops the run with `CTMNotConvergedError` and
+leaves no checkpoint.
 
 ## Stall recovery (`gs_stall_recovery`)
 

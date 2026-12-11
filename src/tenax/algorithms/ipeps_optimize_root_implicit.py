@@ -334,6 +334,51 @@ def _tie_checkerboard_grad(grad):
     )
 
 
+def _gradient_forward_check(ctm_cfg, step: int):
+    """The engines' ``on_forward`` hook: #1059 site 1 for this path (#1084).
+
+    Each engine runs its own CTM forward and records ``converged``; this
+    sends it to ``check_ctm_converged``.  Under ``on_unconverged="raise"`` the
+    ``CTMNotConvergedError`` leaves the optimizer: this path has no rollback
+    to send it to.  ``step`` is 1-based, as on the other optimizer loops.
+    """
+    from tenax.algorithms._ctm_convergence_policy import (
+        GradientForwardInfo,
+        check_ctm_converged,
+    )
+
+    def check(meta: dict) -> None:
+        info = GradientForwardInfo(
+            converged=bool(meta["converged"]),
+            iterations=int(meta["iters"]),
+            sv_diff=float(meta["residual"]),
+            metric="max element change",
+        )
+        check_ctm_converged(
+            info,
+            site="gradient",
+            policy=ctm_cfg.on_unconverged,
+            step=step,
+            conv_tol=ctm_cfg.conv_tol,
+            chi=ctm_cfg.chi,
+        )
+
+    return check
+
+
+def _check_final_ctm(info, ctm_cfg) -> None:
+    """#1059 site 4: the CTM behind the returned energy (#1084)."""
+    from tenax.algorithms._ctm_convergence_policy import check_ctm_converged
+
+    check_ctm_converged(
+        info,
+        site="final_energy",
+        policy=ctm_cfg.on_unconverged,
+        conv_tol=ctm_cfg.conv_tol,
+        chi=ctm_cfg.chi,
+    )
+
+
 def optimize_gs_ad_root_implicit(
     hamiltonian_gate,
     A_init,
@@ -506,7 +551,7 @@ def optimize_gs_ad_root_implicit(
         def _fan(params):
             return _fan_checkerboard(params, indices_A, indices_B)
 
-        def _energy_and_grad(params):
+        def _energy_and_grad(params, on_forward=None):
             energy, grad = cell_root_implicit_energy_and_grad(
                 _fan(params),
                 gate=gate,
@@ -516,14 +561,16 @@ def optimize_gs_ad_root_implicit(
                 max_iter=ctm_cfg.max_iter,
                 conv_tol=ctm_cfg.conv_tol,
                 min_iter=ctm_cfg.min_iter,
+                on_forward=on_forward,
             )
             return energy, _tie_checkerboard_grad(grad)
 
         def _final_env(params):
             A_by_cell = _fan(params)
-            envs, _info = python_loop_ctm_converge(
+            envs, info = python_loop_ctm_converge(
                 A_by_cell, _NBRS, **ctm_converge_kwargs(ctm_cfg)
             )
+            _check_final_ctm(info, ctm_cfg)
             E = float(
                 jnp.real(
                     compute_energy_ctm_tensor_multisite(A_by_cell, envs, _NBRS, gate)
@@ -557,7 +604,7 @@ def optimize_gs_ad_root_implicit(
                 # structure, which is the entire point of Phase 3.
                 return params
 
-            def _energy_and_grad(params):
+            def _energy_and_grad(params, on_forward=None):
                 # Three values, always: this engine has no ``return_diagnostics``
                 # flag.  ``collect_backward_jaxpr=False`` skips six
                 # ``jax.make_jaxpr`` traces of ~40k-equation programs, which are
@@ -570,6 +617,7 @@ def optimize_gs_ad_root_implicit(
                     conv_tol=ctm_cfg.conv_tol,
                     min_iter=ctm_cfg.min_iter,
                     collect_backward_jaxpr=False,
+                    on_forward=on_forward,
                 )
                 return energy, grad
         else:
@@ -590,7 +638,7 @@ def optimize_gs_ad_root_implicit(
             def _tensor_of(params):
                 return DenseTensor(params, indices)
 
-            def _energy_and_grad(params):
+            def _energy_and_grad(params, on_forward=None):
                 return asym_root_implicit_energy_and_grad(
                     _tensor_of(params),
                     gate,
@@ -599,6 +647,7 @@ def optimize_gs_ad_root_implicit(
                     conv_tol=ctm_cfg.conv_tol,
                     min_iter=ctm_cfg.min_iter,
                     rel_floor=ctm_cfg.rel_floor,
+                    on_forward=on_forward,
                 )
 
         A = A * (1.0 / (A.norm() + 1e-10))
@@ -617,9 +666,10 @@ def optimize_gs_ad_root_implicit(
             caller comparing against the rest of the library needs.
             """
             A_t = _tensor_of(params)
-            envs, _info = python_loop_ctm_converge(
+            envs, info = python_loop_ctm_converge(
                 {(0, 0): A_t}, SINGLE_SITE_NEIGHBORS, **ctm_converge_kwargs(ctm_cfg)
             )
+            _check_final_ctm(info, ctm_cfg)
             env = envs[(0, 0)]
             E = float(compute_energy_ctm_tensor(A_t, env, gate, d_phys))
             return A_t, env, E
@@ -677,7 +727,9 @@ def optimize_gs_ad_root_implicit(
     for step in range(config.gs_num_steps):
         steps_run = step + 1
         _step_t0 = _time.perf_counter()
-        energy_val, grads = _energy_and_grad(params)
+        energy_val, grads = _energy_and_grad(
+            params, on_forward=_gradient_forward_check(ctm_cfg, step + 1)
+        )
         # Through the pytree, not through the array.  The dense gradient is a
         # raw ``jax.Array``; the symmetric one is a ``SymmetricTensor``, and
         # ``jnp.isfinite`` on that raises.  Both are single-leaf pytrees, so

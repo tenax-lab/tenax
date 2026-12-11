@@ -1317,6 +1317,7 @@ def asym_root_implicit_energy_and_grad(
     on_root_residual: str = "raise",
     return_diagnostics: bool = False,
     rel_floor: float | None = None,
+    on_forward=None,
 ):
     """Energy and ``dE/dA`` for a 1x1 unit cell via asymmetric root implicit AD.
 
@@ -1359,6 +1360,11 @@ def asym_root_implicit_energy_and_grad(
     ``rel_floor`` is in force and is capped at ``_DERIVED_RESIDUAL_CEILING`` so
     that over-clamping is rejected rather than hidden; the base value itself is
     never capped, so a caller who wants a loose gate still gets one.
+    ``on_forward``, when given, is called with the forward's ``{"iters",
+    "residual", "converged"}`` right after it runs -- before the root-residual
+    gate, so a caller's convergence policy sees an unconverged forward first
+    (#1084).  ``residual`` is the largest element-wise change of the
+    normalised environment over the last sweep.
     """
     _check_root_residual_policy(on_root_residual)
     from tenax.algorithms._ctm_c4v_root_implicit import _solve_root_adjoint
@@ -1376,6 +1382,8 @@ def asym_root_implicit_energy_and_grad(
         return_projectors=True,
         rel_floor=rel_floor,
     )
+    if on_forward is not None:
+        on_forward(dict(meta))
     rank_report = retained_rank_report(env, a_arr, chi, rel_floor)
     if rank_report["usable_rank"] < chi:
         # Only the default clamp has finite-difference evidence behind the

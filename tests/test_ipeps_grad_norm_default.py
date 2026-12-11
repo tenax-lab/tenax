@@ -357,7 +357,15 @@ def _root_cfg(unit_cell: str, **kw) -> iPEPSConfig:
         gs_metric_precond=False,
         gs_line_search=False,
         return_history=True,
-        ctm=CTMConfig(chi=4, max_iter=20, conv_tol=1e-10, ctm_ad_mode="root_implicit"),
+        # The engine is scripted and the final CTM short, so it does not converge;
+        # #1084 checks it, and this test is about something else.
+        ctm=CTMConfig(
+            chi=4,
+            max_iter=20,
+            conv_tol=1e-10,
+            ctm_ad_mode="root_implicit",
+            on_unconverged="warn",
+        ),
     )
     base.update(kw)
     return iPEPSConfig(**base)

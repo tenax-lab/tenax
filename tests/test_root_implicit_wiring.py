@@ -274,6 +274,9 @@ def test_rel_floor_forwards_and_nonfinite_grads_warn(monkeypatch):
             conv_tol=1e-10,
             ctm_ad_mode="root_implicit",
             rel_floor=1e-5,
+            # The final CTM (5 sweeps) does not converge; #1084 checks it, and
+            # this test is about the masked gradient.
+            on_unconverged="warn",
         ),
     )
 
