@@ -244,18 +244,16 @@ def _record(seen):
 
 
 def _starved(fn, *args, **kw):
+    from tenax.algorithms._ad_primitives import RootResidualError
+
+    starve = dict(max_iter=2, min_iter=1, conv_tol=1e-14, root_residual_warn=1e-300)
+    # The gate fires on this input: without a hook, RootResidualError.
+    with pytest.raises(RootResidualError):
+        fn(*args, **starve, **kw)
+    # With one, the hook runs first and sees the unconverged forward.
     seen = []
-    # A starved forward would fail the root-residual gate (RootResidualError);
-    # the hook has to run first.
     with pytest.raises(_Seen):
-        fn(
-            *args,
-            max_iter=2,
-            min_iter=1,
-            conv_tol=1e-14,
-            on_forward=_record(seen),
-            **kw,
-        )
+        fn(*args, **starve, on_forward=_record(seen), **kw)
     assert len(seen) == 1
     assert seen[0]["converged"] is False
     assert seen[0]["iters"] == 2
