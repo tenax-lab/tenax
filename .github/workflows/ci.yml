@@ -502,6 +502,7 @@ jobs:
         # Sizing: macOS ran 27-52 min unsharded (median ~44), so two shards put
         # it near the ubuntu bound of ~24 min.  Four bought ~6 more minutes and
         # cost the merge.
+        # ``test-macos`` passes ``--expect 2`` to macos_gate.py: keep in step.
         shard: ["1", "2"]
 
     steps:
@@ -574,20 +575,45 @@ jobs:
 
   # Carries the branch-protected "Tests (macOS, Python 3.12)" context; see the
   # ubuntu aggregator above for why the name has to survive verbatim.
+  #
+  # A shard GitHub never gave a runner does not fail the gate.  macOS arm64
+  # capacity runs short: the job is cancelled with "The job was not acquired
+  # by Runner of type hosted even after multiple attempts" before any test
+  # runs, and a failed required check drops the PR from the merge queue
+  # (#1243: three drops, every Linux check green).  ``macos_gate.py`` passes
+  # such a shard with a warning and fails on anything else, closed on any API
+  # error.  The daily run and pushes to main still run the macOS shards.
   test-macos:
     name: Tests (macOS, Python 3.12)
     needs: [core-shard-macos]
     if: always()
     runs-on: ubuntu-latest
+    permissions:
+      actions: read  # the run's jobs
+      checks: read  # a cancelled shard's annotations
+      contents: read  # checkout
     steps:
-      - name: Gate on the macOS core shards
+      - name: Fast path
+        id: fast
         run: |
           echo "core-shard-macos result: ${{ needs.core-shard-macos.result }}"
-          if [ "${{ needs.core-shard-macos.result }}" != "success" ]; then
-            echo "::error::A macOS core shard did not pass - see the 'Core shard * (macOS' jobs."
-            exit 1
+          if [ "${{ needs.core-shard-macos.result }}" = "success" ]; then
+            echo "All macOS core shards passed."
+            echo "done=true" >> "$GITHUB_OUTPUT"
           fi
-          echo "All macOS core shards passed."
+
+      - uses: actions/checkout@v6
+        if: steps.fast.outputs.done != 'true'
+        with:
+          sparse-checkout: .github/scripts
+
+      - name: Gate on the macOS core shards
+        if: steps.fast.outputs.done != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 .github/scripts/macos_gate.py "${{ github.repository }}" \
+            "${{ github.run_id }}" "${{ github.run_attempt }}" --expect 2
 
   # The declared JAX floor, tested (#1105).  Every other job resolves the
   # newest JAX, so nothing ever ran against ``jax>=<floor>`` in pyproject: the
