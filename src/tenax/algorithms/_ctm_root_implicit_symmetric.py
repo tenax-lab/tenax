@@ -1869,6 +1869,7 @@ def sym_root_implicit_energy_and_grad(
     root_residual_warn: float = 1e-6,
     on_root_residual: str = "raise",
     collect_backward_jaxpr: bool = True,
+    on_forward=None,
 ):
     """Energy and ``dE/dA`` for a 1x1 unit cell, block sparse throughout.
 
@@ -1930,6 +1931,12 @@ def sym_root_implicit_energy_and_grad(
     is the plain real solve at no extra cost.  No ``SymmetricTensor`` adapter
     is needed on top of that — the tensors flatten to a single array leaf and
     ``jax.tree.unflatten`` puts them back.
+
+    ``on_forward``, when given, is called with the forward's ``{"iters",
+    "residual", "converged"}`` right after it runs -- before the root-residual
+    gate, so a caller's convergence policy sees an unconverged forward first
+    (#1084).  ``residual`` is the largest phase-aligned element-wise change of
+    the normalised environment over the last sweep.
     """
     _check_root_residual_policy(on_root_residual)
     from tenax.algorithms._ctm_c4v_root_implicit import _solve_root_adjoint
@@ -1950,6 +1957,8 @@ def sym_root_implicit_energy_and_grad(
         min_iter=min_iter,
         return_projectors=True,
     )
+    if on_forward is not None:
+        on_forward(dict(meta))
     root_cov, root_residual = root_parametrize_sym(
         env,
         a_const,

@@ -67,7 +67,15 @@ def _cfg(**kw):
         su_init=False,
         gs_num_steps=1,
         gs_metric_precond=False,
-        ctm=CTMConfig(chi=4, max_iter=20, conv_tol=1e-10, ctm_ad_mode="root_implicit"),
+        # The engine is scripted and the final CTM short, so it does not converge;
+        # #1084 checks it, and this test is about something else.
+        ctm=CTMConfig(
+            chi=4,
+            max_iter=20,
+            conv_tol=1e-10,
+            ctm_ad_mode="root_implicit",
+            on_unconverged="warn",
+        ),
     )
     base.update(kw)
     return iPEPSConfig(**base)
