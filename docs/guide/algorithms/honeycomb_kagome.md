@@ -204,3 +204,22 @@ gates `CTMConfig` at entry on the implicit-AD invariants
 (`projector_method='svd'`, `forward_gauge` in `('phase', 'bond_phase')` —
 the `'auto'` default resolves to `'bond_phase'` —
 `ctm_conv_method='elementwise'`).
+
+### Unconverged CTM forwards
+
+Both PESS optimizers apply `CTMConfig.on_unconverged` to every CTM forward
+they use (#1084), as `optimize_gs_ad` does (see "Unconverged CTM forwards"
+in [iPEPS AD paths](ipeps_ad_paths.md)):
+
+| Forward | `"raise"` (default) | `"warn"` |
+|---|---|---|
+| initial energy, each step's gradient | `CTMNotConvergedError` stops the run | warn, continue |
+| line-search φ probe | scored `+inf`, so rejected | warn, keep it |
+| Hager-Zhang dφ probe | ends the line search at its best converged φ point | warn, keep it |
+| multisite warm-start refresh | does not replace the cached env (cached on a cold start) | warn, likewise |
+
+The error names the forward in `.site` (`"initial_energy"`, `"gradient"`)
+and the 1-based L-BFGS step in `.step`. These optimizers have no rollback,
+so a raise ends the run without a result. If every probe of a line search
+is rejected, the step makes no progress and the run ends, as on a failed
+line search.

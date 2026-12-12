@@ -597,6 +597,13 @@ def optimize_pess_ad(
 
     Returns:
         ``(optimized_state, final_energy_per_site)``.
+
+    Raises:
+        CTMNotConvergedError: under ``config.on_unconverged="raise"`` (the
+            default), when the CTM forward of the initial energy or of a
+            step's gradient does not converge (#1084).  An unconverged
+            line-search probe is rejected instead; ``"warn"`` warns and
+            continues.
     """
     # #973: drop any previous run's adjoint seed before this run's first
     # gradient -- see invalidate_implicit_ad_warm_start's docstring.
@@ -895,6 +902,13 @@ def optimize_pess_3site_multisite_ad(
 
     Returns:
         ``(optimized_state, final_energy_per_site)``.
+
+    Raises:
+        CTMNotConvergedError: under ``config.on_unconverged="raise"`` (the
+            default), when the CTM forward of the initial energy or of a
+            step's gradient does not converge (#1084).  An unconverged
+            line-search probe is rejected instead; ``"warn"`` warns and
+            continues.
     """
     # #973: drop any previous run's adjoint seed before this run's first
     # gradient -- see invalidate_implicit_ad_warm_start's docstring.

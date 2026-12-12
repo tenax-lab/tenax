@@ -211,6 +211,24 @@ def test_unconverged_phi_probe_warns(opt, monkeypatch):
         _run(opt, script, monkeypatch, policy="warn")
 
 
+@pytest.mark.parametrize("opt", _OPTIMIZERS)
+def test_warn_emits_one_line_search_warning_per_step(opt, monkeypatch):
+    # Every φ probe after the initial energy is unconverged: one warning per
+    # step, the rest counted by the run's warning scope.
+    script = _Script(plain=set(range(2, 200)))
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        _run(opt, script, monkeypatch, policy="warn", max_iter=2)
+    sites = [
+        str(w.message).split("(")[1].split(")")[0]
+        for w in caught
+        if issubclass(w.category, CTMNotConvergedWarning)
+    ]
+    # The probe message names no step; the scope dedupes per step anyway.
+    assert sites.count("site=line_search") == 2
+    assert sum(kind == "plain" and not ok for kind, ok in script.log) > 2
+
+
 # --- line-search dφ probe (site 3) ------------------------------------------
 
 
@@ -279,6 +297,17 @@ def test_probes_pass_converged_and_unverdicted_forwards():
     assert dphi({}) == (2.5, "g")
 
 
+def test_probes_do_not_read_a_stale_verdict():
+    # An earlier forward left "unconverged"; a probe that runs no CTM must not
+    # be judged by it.
+    cfg = _config("raise")
+    _verdict_loss(False)({})
+    phi, dphi = po._line_search_probes(lambda p: 2.5, lambda p: (2.5, "g"), cfg)
+    assert phi({}) == 2.5
+    _verdict_loss(False)({})
+    assert dphi({}) == (2.5, "g")
+
+
 def test_probes_warn_policy_keeps_the_value():
     phi, dphi = po._line_search_probes(
         _verdict_loss(False), _verdict_loss(False, (1.25, "g")), _config("warn")
@@ -335,7 +364,10 @@ def _starved_config():
 def test_real_single_site_loss_starved_ctm_raises():
     state = IPESSState.random(D=2, d=3, key=jax.random.PRNGKey(0))
     gates = kagome_xxz_pess_cg_gates(delta=1.0, d=3)
-    with pytest.raises(CTMNotConvergedError) as exc:
+    # The policy owns the unconverged forward: no legacy #841 RuntimeWarning
+    # from the forward ahead of the error.
+    with warnings.catch_warnings(), pytest.raises(CTMNotConvergedError) as exc:
+        warnings.simplefilter("error", RuntimeWarning)
         po.optimize_pess_ad(state, gates, _starved_config(), max_iter=1)
     assert exc.value.site == "initial_energy"
     assert exc.value.info.iterations == 2
@@ -344,7 +376,8 @@ def test_real_single_site_loss_starved_ctm_raises():
 def test_real_multisite_loss_starved_ctm_raises():
     state = IPESSState.random(D=2, d=3, key=jax.random.PRNGKey(0))
     gates = kagome_3site_bond_gates(delta=1.0, d=3)
-    with pytest.raises(CTMNotConvergedError) as exc:
+    with warnings.catch_warnings(), pytest.raises(CTMNotConvergedError) as exc:
+        warnings.simplefilter("error", RuntimeWarning)
         po.optimize_pess_3site_multisite_ad(state, gates, _starved_config(), max_iter=1)
     assert exc.value.site == "initial_energy"
     assert np.isfinite(exc.value.info.sv_diff)
