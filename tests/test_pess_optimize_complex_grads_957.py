@@ -48,6 +48,7 @@ import pytest
 jax.config.update("jax_enable_x64", True)
 
 from tenax.algorithms import pess_optimize
+from tenax.algorithms._ctm_convergence_policy import CTMConvergeInfo
 from tenax.algorithms._pess_multisite_energy import kagome_3site_bond_gates
 from tenax.algorithms.ipeps_config import CTMConfig
 from tenax.algorithms.pess import IPESSState, kagome_xxz_pess_cg_gates
@@ -95,10 +96,12 @@ def _no_warm_start():
     ~3e-3 no matter the gradient convention. No-op'ing ``python_loop_ctm_converge``
     (used *only* by ``_update_env_cache``; the energy path uses
     ``ctm_energy_implicit``) makes every step cold-start, isolating the gradient
-    convention this test targets.
+    convention this test targets.  The stub reports a converged (no-op) refresh
+    so the #1084 cache policy stores its ``None`` env.
     """
+    info = CTMConvergeInfo(converged=True, iterations=0, sv_diff=0.0)
     return _patch.object(
-        pess_optimize, "python_loop_ctm_converge", lambda *a, **k: (None, {})
+        pess_optimize, "python_loop_ctm_converge", lambda *a, **k: (None, info)
     )
 
 
