@@ -716,11 +716,12 @@ def test_reset_does_not_restore_an_unconverged_best_env(monkeypatch, unit_cell):
 import tenax.algorithms._ctm_python_loop as _cpl  # noqa: E402
 
 
-@pytest.mark.parametrize("unit_cell", ["2site", "1x1"])
+@pytest.mark.parametrize("unit_cell", ["2site", "1x1", "multisite"])
 @pytest.mark.parametrize("policy", ["raise", "warn"])
 def test_site2_refuses_to_cache_unconverged(monkeypatch, policy, unit_cell):
     """Spy on the env each python_loop call is SEEDED with. An unconverged
-    warm-start refresh must not become the next call's env_init."""
+    warm-start refresh must not become the next call's env_init, and under
+    "warn" it warns from the env-cache site (multisite since #1244)."""
     import inspect
 
     real = _cpl.python_loop_ctm_converge
@@ -740,8 +741,8 @@ def test_site2_refuses_to_cache_unconverged(monkeypatch, policy, unit_cell):
 
     monkeypatch.setattr(_cpl, "python_loop_ctm_converge", spy)
     cfg = _cfg(unit_cell, policy, max_iter=300, steps=3)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", UserWarning)
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
         try:
             _opt.optimize_gs_ad(_heisenberg_gate(), _init(unit_cell), cfg)
         except CTMNotConvergedError as exc:
@@ -756,6 +757,12 @@ def test_site2_refuses_to_cache_unconverged(monkeypatch, policy, unit_cell):
     assert all(e is not poisoned["env"] for e in seen), (
         "unconverged env was used as a seed"
     )
+    if policy == "warn":
+        assert any(
+            issubclass(x.category, CTMNotConvergedWarning)
+            and "env_cache" in str(x.message)
+            for x in w
+        ), [str(x.message)[:80] for x in w]
 
 
 def _fake_info(converged):
