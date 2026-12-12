@@ -24,7 +24,12 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+import tenax.algorithms._ctm_energy_ad as _cea
 from tenax.algorithms._cache_fingerprint import declare_cache_key
+from tenax.algorithms._ctm_convergence_policy import (
+    check_ctm_converged,
+    set_ctm_warning_step,
+)
 from tenax.algorithms._ctm_energy_ad import (
     ctm_energy_implicit,
     invalidate_implicit_ad_warm_start,
@@ -32,6 +37,7 @@ from tenax.algorithms._ctm_energy_ad import (
 from tenax.algorithms._ctm_python_loop import python_loop_ctm_converge
 from tenax.algorithms._ctm_tensor_convergence import SINGLE_SITE_NEIGHBORS
 from tenax.algorithms._ipeps_optimize_shared import _euclidean_grads
+from tenax.algorithms._line_search import LineSearchAborted
 from tenax.algorithms._pess_multisite_energy import (
     compute_energy_pess_3site_multisite,
 )
@@ -41,6 +47,13 @@ from tenax.algorithms.ipeps_ad_policy import (
     validate_ctm_for_implicit_ad,
 )
 from tenax.algorithms.ipeps_config import CTMConfig
+from tenax.algorithms.ipeps_optimize import (
+    _gradient_forward_info,
+    _policy_scope,
+    _probe_forward_rejected,
+    _refresh_env_cache,
+    _with_ctm_warning_scope,
+)
 from tenax.algorithms.pess import (
     IPESSState,
     pess_to_kagome_3site_multisite,
@@ -389,6 +402,59 @@ def _hager_zhang_line_search_step(
     return new_params, f_alpha, alpha
 
 
+def _forward_checked(fn, *args):
+    """``fn(*args)`` and a snapshot of the CTM forward diagnostics it wrote.
+
+    Runs inside the #1059 policy scope, so an unconverged forward leaves its
+    verdict to the caller (#1084).
+    """
+    _cea.reset_forward_diagnostics()
+    with _policy_scope(True):
+        out = fn(*args)
+    return out, dict(_cea.get_last_implicit_ad_diagnostics())
+
+
+def _check_forward(diag: dict, config: CTMConfig, *, site: str, step=None) -> None:
+    """Apply ``config.on_unconverged`` to the forward behind ``diag`` (#1084).
+
+    A ``diag`` with no forward verdict (no CTM ran) passes, as on iPEPS.
+    """
+    info = _gradient_forward_info(diag)
+    if info is not None:
+        check_ctm_converged(
+            info,
+            site=site,
+            policy=config.on_unconverged,
+            step=step,
+            conv_tol=config.conv_tol,
+            chi=config.chi,
+        )
+
+
+def _line_search_probes(loss_fn, grad_fn, config: CTMConfig):
+    """φ and dφ callables that reject an unconverged probe forward (#1084).
+
+    Under ``on_unconverged="raise"`` an unconverged φ probe scores ``+inf`` and
+    an unconverged dφ probe raises ``LineSearchAborted``, which ends a
+    Hager-Zhang search at its best converged φ point.  (The search turns any
+    other exception from dφ into NaN, so the abort must be explicit.)  Under
+    ``"warn"`` both warn and return the value.  Shares the iPEPS verdict,
+    ``_probe_forward_rejected``.
+    """
+
+    def phi_loss(p):
+        energy, diag = _forward_checked(loss_fn, p)
+        return float("inf") if _probe_forward_rejected(diag, config) else energy
+
+    def dphi_grad(p):
+        out, diag = _forward_checked(grad_fn, p)
+        if _probe_forward_rejected(diag, config):
+            raise LineSearchAborted("dφ probe: CTM forward did not converge (#1084)")
+        return out
+
+    return phi_loss, dphi_grad
+
+
 def _run_line_search(
     method: str,
     params: dict,
@@ -468,6 +534,7 @@ def _validate_convc_cg_gates(cg_gates: CGGates) -> None:
         )
 
 
+@_with_ctm_warning_scope
 def optimize_pess_ad(
     initial_state: IPESSState,
     cg_gates: CGGates,
@@ -580,9 +647,14 @@ def optimize_pess_ad(
     opt_state = optimizer.init(params)
     grad_fn = jax.value_and_grad(loss)
 
-    last_energy = float(loss(params))
+    phi_loss, dphi_grad = _line_search_probes(loss, grad_fn, config)
+    energy0, diag = _forward_checked(loss, params)
+    _check_forward(diag, config, site="initial_energy")
+    last_energy = float(energy0)
     for step in range(max_iter):
-        e_val, grads = grad_fn(params)
+        set_ctm_warning_step(step + 1)
+        (e_val, grads), diag = _forward_checked(grad_fn, params)
+        _check_forward(diag, config, site="gradient", step=step + 1)
         last_energy = float(e_val)
         # #957: JAX pairs complex cotangents unconjugated, so the descent
         # vector every Euclidean consumer here expects (Optax update below, the
@@ -595,7 +667,13 @@ def optimize_pess_ad(
         grads = _euclidean_grads(grads)
         direction, opt_state = optimizer.update(grads, opt_state, params)
         params, last_energy, alpha = _run_line_search(
-            line_search_method, params, direction, grads, last_energy, loss, grad_fn
+            line_search_method,
+            params,
+            direction,
+            grads,
+            last_energy,
+            phi_loss,
+            dphi_grad,
         )
         if verbose:
             print(
@@ -788,6 +866,7 @@ def build_pess_loss_3site_multisite(
     return loss_fn
 
 
+@_with_ctm_warning_scope
 def optimize_pess_3site_multisite_ad(
     initial_state: IPESSState,
     bond_gates: dict,
@@ -884,12 +963,14 @@ def optimize_pess_3site_multisite_ad(
 
     def _update_env_cache(p: dict) -> None:
         site_tensors = _build_site_tensors_for_warm_start(p)
-        envs, _ = python_loop_ctm_converge(
+        envs, info = python_loop_ctm_converge(
             site_tensors,
             _MULTISITE_COORD_NEIGHBORS,
             **ctm_converge_kwargs(config, env_init=_env_cache.get("envs")),
         )
-        _env_cache["envs"] = envs
+        # #1084: an unconverged refresh keeps the previous env (cached anyway
+        # on a cold start); never raises, the gradient forward is checked.
+        _refresh_env_cache(_env_cache, envs, info, config, params=p)
 
     def loss(p: dict) -> jnp.ndarray:
         return loss_fn_state(_params_to_state(p))
@@ -901,12 +982,17 @@ def optimize_pess_3site_multisite_ad(
     opt_state = optimizer.init(params)
     grad_fn = jax.value_and_grad(loss)
 
-    last_energy = float(loss(params))
+    phi_loss, dphi_grad = _line_search_probes(loss, grad_fn, config)
+    energy0, diag = _forward_checked(loss, params)
+    _check_forward(diag, config, site="initial_energy")
+    last_energy = float(energy0)
     _update_env_cache(params)
     best_energy = last_energy
     best_params = params
     for step in range(max_iter):
-        e_val, grads = grad_fn(params)
+        set_ctm_warning_step(step + 1)
+        (e_val, grads), diag = _forward_checked(grad_fn, params)
+        _check_forward(diag, config, site="gradient", step=step + 1)
         last_energy = float(e_val)
         # #957: JAX pairs complex cotangents unconjugated, so the descent
         # vector every Euclidean consumer here expects (Optax update below, the
@@ -919,7 +1005,13 @@ def optimize_pess_3site_multisite_ad(
         grads = _euclidean_grads(grads)
         direction, opt_state = optimizer.update(grads, opt_state, params)
         params, last_energy, alpha = _run_line_search(
-            line_search_method, params, direction, grads, last_energy, loss, grad_fn
+            line_search_method,
+            params,
+            direction,
+            grads,
+            last_energy,
+            phi_loss,
+            dphi_grad,
         )
         # Skip refresh on rejected steps (alpha == 0): params is unchanged
         # from the prior iterate so the cache is already current, and the
