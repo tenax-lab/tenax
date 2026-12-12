@@ -67,6 +67,10 @@ class GradientForwardInfo(NamedTuple):
     stationarity_threshold: float | None = None
     # Signed step multiplier of the forward loop (#1060); NaN when unknown.
     step_multiplier: float = float("nan")
+    # What ``sv_diff`` measures, for the message.  The root-implicit engines
+    # compare the largest element-wise change, not corner singular values
+    # (#1084).
+    metric: str = "sv_diff"
 
 
 def _plateau_bailed(info) -> bool:
@@ -129,7 +133,8 @@ def _describe(info, site, step, conv_tol, chi) -> str:
     where = f"site={site}" + (f", step {step}" if step is not None else "")
     msg = (
         f"CTM forward did not converge ({where}): sweeps "
-        f"{_fmt(getattr(info, 'iterations', None), 'd')}, sv_diff "
+        f"{_fmt(getattr(info, 'iterations', None), 'd')}, "
+        f"{getattr(info, 'metric', 'sv_diff')} "
         f"{_fmt(getattr(info, 'sv_diff', None), '.3g')} vs conv_tol "
         f"{_fmt(conv_tol, 'g')}, chi={_fmt(chi, 'd')}, step multiplier "
         f"{format_step_multiplier(info)}"
@@ -168,11 +173,13 @@ class CTMNotConvergedError(RuntimeError):
     """A CTM forward feeding a gradient or a reported energy did not converge.
 
     Raised under ``CTMConfig(on_unconverged="raise")`` (the default) by
-    ``optimize_gs_ad`` on the fused-CTM implicit-AD 1x1 and 2-site paths, and
-    by ``ctm_tensor_2site(..., strict=True)`` (#1059).  The optimizer first
-    tries to recover by resetting to the best params; it re-raises (after
-    writing ``ckpt.last.pkl`` when ``gs_checkpoint_path`` is set) when it
-    cannot.
+    ``optimize_gs_ad`` on the fused-CTM implicit-AD 1x1 and 2-site paths, by
+    the root-implicit engines (#1084), and by
+    ``ctm_tensor_2site(..., strict=True)`` (#1059).  The fused-CTM optimizer
+    first tries to recover by resetting to the best params; it re-raises
+    (after writing ``ckpt.last.pkl`` when ``gs_checkpoint_path`` is set) when
+    it cannot.  The root-implicit engines have no rollback: the error stops
+    the run.
 
     Attributes:
         info: The forward's convergence info (``converged``, ``iterations``,
