@@ -825,19 +825,26 @@ def _make_trotter_gate_tensor(
         phys_idx = site_tensor.indices[-1]  # last leg = phys
         sym = phys_idx.symmetry
         charges = phys_idx.charges
+        ket_flow = phys_idx.flow
     else:
         sym = U1Symmetry()
         charges = np.zeros(d, dtype=np.int32)
+        ket_flow = FlowDirection.IN
 
+    # si/sj contract against the site's phys legs, so they take the OPPOSITE
+    # flow with the same charges -- the one convention on which block-sparse
+    # (pairs by charge value) and dense (pairs by position) contraction agree
+    # (#834).  Same-flow legs put each product block on the key
+    # Q_theta - 2(q_si + q_sj) and dropped every q_si + q_sj != 0 sector
+    # without a warning; the OUT si_out then came back as an OUT phys leg
+    # (#889).  si_out/sj_out become the new phys legs, so they take the
+    # site's own flow.
+    gate_in_flow = FlowDirection(-int(ket_flow))
     indices = (
-        TensorIndex.from_charges(sym, charges.copy(), FlowDirection.IN, label="si"),
-        TensorIndex.from_charges(sym, charges.copy(), FlowDirection.IN, label="sj"),
-        TensorIndex.from_charges(
-            sym, charges.copy(), FlowDirection.OUT, label="si_out"
-        ),
-        TensorIndex.from_charges(
-            sym, charges.copy(), FlowDirection.OUT, label="sj_out"
-        ),
+        TensorIndex.from_charges(sym, charges.copy(), gate_in_flow, label="si"),
+        TensorIndex.from_charges(sym, charges.copy(), gate_in_flow, label="sj"),
+        TensorIndex.from_charges(sym, charges.copy(), ket_flow, label="si_out"),
+        TensorIndex.from_charges(sym, charges.copy(), ket_flow, label="sj_out"),
     )
 
     if isinstance(site_tensor, SymmetricTensor):
