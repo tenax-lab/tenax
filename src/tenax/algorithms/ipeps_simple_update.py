@@ -65,13 +65,22 @@ def _truncation_base_charges(
     The fermionic single-site path needs it, because there ``A.l`` and ``A.r``
     are the same physical bond and the next step crashes if the layout drifts
     (#558/#559/#563).  On the bosonic 2-site checkerboard they are *different*
-    bonds, nothing downstream requires a fixed layout, and imposing it is
-    actively wrong: measured on U(1)-Sz D=3 at step 0 it kept
-    ``[4.611, 1.428, 0.159]`` when the true top-3 were
-    ``[6.378, 4.611, 4.183]`` -- discarding the largest singular value of
-    ``theta`` and retaining 25.6% of the weight where the optimal choice keeps
-    87.0%.  Repeated, that drives ``lambda`` to zero and the state with it
-    (#865).
+    bonds, nothing downstream requires a fixed layout, and the pin can only
+    cost weight.  Measured on ``heisenberg_u1sz_init_pair(D=3, PRNGKey(0))``
+    at step 0 (``h_AB``), pinned against global top-3 (kept weight in
+    parentheses)::
+
+        dt=0.05  global 10.832, 7.578, 4.546    (0.9996)  pinned: the same
+        dt=0.5   global 11.082, 7.712, 4.401    (0.9531)  pinned: the same
+        dt=2.0   global 17.532, 12.310, 12.201  (0.6451)
+                 pinned 17.532, 12.310, 8.711   (0.5676)
+
+    #865 first measured a much worse pin -- ``[4.611, 1.428, 0.159]`` kept
+    against a top-3 of ``[6.378, 4.611, 4.183]``, 25.6% of the weight -- but
+    that ``theta`` came from the mis-wired gate of #889, which dropped every
+    charged sector before the SVD saw it.  With the gate fixed the pin is
+    inert at ordinary time steps and still discards weight at large ones, so
+    the bosonic path keeps the global truncation.
 
     ``pin_sectors=False`` restores the global top-D truncation on a fermionic
     2-site bond, which lets the SU move weight between sectors; the pin is
@@ -582,8 +591,9 @@ def _simple_update_2site_horizontal_tensor(
     #    globally largest singular values.  Only the fermionic single-site path
     #    needs it (#558/#559/#563), where ``A.l`` and ``A.r`` are the same
     #    physical bond and the next step crashes if the layout drifts.  Here
-    #    they are different bonds, and imposing it discarded the *largest*
-    #    singular value of theta -- see :func:`_truncation_base_charges`.
+    #    they are different bonds, and the pin can only discard weight (at
+    #    dt=2.0 it keeps 0.568 of it against 0.645) -- see
+    #    :func:`_truncation_base_charges`.
     base_charges = _truncation_base_charges(A, "r", pin_sectors)
     U, sigma, Vh, s_full = truncated_svd(
         theta,

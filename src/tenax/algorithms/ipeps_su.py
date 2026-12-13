@@ -317,10 +317,14 @@ def _align_gate_to_ket(gate: Tensor, site: Tensor) -> Tensor:
     matching implements" (#834).  A ket site tensor has ``phys`` ``IN``, so a
     gate that acts on it must have ``si``/``sj`` ``OUT``.
 
-    ``ipeps_simple_update._make_trotter_gate_tensor`` builds ``si``/``sj``
-    ``IN`` and ``si_out``/``sj_out`` ``OUT`` -- the same flow as the ket on the
-    contracted legs, i.e. exactly the pairing #834 is about.  That is not a
-    cosmetic mismatch.  Measured on ``heisenberg_u1sz_init_pair(D=3)`` at
+    ``ipeps_simple_update._make_trotter_gate_tensor`` used to build
+    ``si``/``sj`` ``IN`` and ``si_out``/``sj_out`` ``OUT`` -- the same flow as
+    the ket on the contracted legs, i.e. exactly the pairing #834 is about.
+    #889 fixed the builder, which now reads the flow off the site's ``phys``
+    leg, so a gate built with ``site_tensor=`` arrives aligned and this
+    function returns it untouched.  It stays as the check on a hand-built gate
+    (flows, and charges against ``phys``).  That was not a cosmetic
+    mismatch.  Measured on ``heisenberg_u1sz_init_pair(D=3)`` at
     ``dt=0.05``, one horizontal update's singular values come out
 
     ==========================  ====================================
@@ -335,11 +339,9 @@ def _align_gate_to_ket(gate: Tensor, site: Tensor) -> Tensor:
     so positional pairing *is* the intended pairing.  The shipped
     ``_simple_update_2site_horizontal_tensor`` inherits the discrepancy: on
     that pair it returns ``lambda = [1, 0.723, 0.656]`` block-sparse against
-    ``[1, 0.700, 0.420]`` dense.  Filed as **#889**, not fixed here -- this
-    module does not own that file.  **Delete this function when #889 lands**,
-    and with it ``_su_step``'s call at the ``theta`` contraction: an aligned
-    gate makes it the identity, and leaving it in place would then flip the
-    flows back the wrong way.)
+    ``[1, 0.700, 0.420]`` dense.  That was **#889**, now fixed in the
+    builder.  An aligned gate makes this function the identity -- the
+    early return below -- so it does not flip the flows back.)
 
     **The mechanism, exactly**, because "it is #834's class" is not precise
     enough to act on and the obvious detector does *not* fire.  With ``theta``'s
@@ -374,8 +376,7 @@ def _align_gate_to_ket(gate: Tensor, site: Tensor) -> Tensor:
     Idempotent: a gate already dual to the ket is returned untouched, so a
     caller who builds one correctly is not punished for it -- and once
     ``_make_trotter_gate_tensor`` is fixed to build ``si`` ``OUT``, this
-    becomes a no-op automatically.  **That is this workaround's removal
-    trigger**; delete it when the gate builder is corrected, not before.
+    becomes a no-op automatically -- which #889 has now done.
 
     Args:
         gate: Two-site gate, labels ``(si, sj, si_out, sj_out)``.
@@ -536,12 +537,12 @@ def _su_step(state: _SUState, gate: Tensor, max_D: int, bond: str) -> _SUState:
     keep counts made the SVD keep ``[4.611, 1.428, 0.159]`` where the top three
     of that same ``theta`` were ``[6.378, 4.611, 4.183]`` -- discarding the
     **largest** singular value and retaining 25.6% of the weight against an
-    optimal 87.0%, at step 0.  (Those six numbers are quoted from
-    ``_truncation_base_charges``, and they were taken on the shipped gate
-    wiring, i.e. on the contraction :func:`_align_gate_to_ket` corrects; the
-    aligned spectrum of the same ``theta`` is ``[10.832, 7.578, 4.546]``.  The
-    conclusion is unaffected -- a pin that discards the largest value is wrong
-    either way -- but the numbers are not this module's.)  Only the fermionic
+    optimal 87.0%, at step 0.  (Those six numbers were taken on the
+    mis-wired gate of #889, now fixed.  On the aligned ``theta``,
+    ``[10.832, 7.578, 4.546]``, the pin is inert at dt=0.05 and 0.5 and keeps
+    0.568 of the weight against 0.645 at dt=2.0; see
+    ``_truncation_base_charges``.  The conclusion is unaffected: the pin can
+    only discard weight.)  Only the fermionic
     single-site path needs the pin, and this module is bosonic (#882 Phase 2).
 
     ``sqrt`` comes from
