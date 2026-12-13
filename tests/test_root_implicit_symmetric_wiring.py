@@ -27,6 +27,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from tenax.algorithms._ctm_convergence_policy import CTMConvergeInfo
 from tenax.algorithms.ipeps_config import CTMConfig, iPEPSConfig
 from tenax.core.index import FlowDirection, TensorIndex
 from tenax.core.symmetry import ZnSymmetry
@@ -80,6 +81,10 @@ def _sym_site(seed: int = 2) -> SymmetricTensor:
         np.random.RandomState(seed),
     )
     return A * (1.0 / (A.norm() + 1e-12))
+
+
+# What the stubbed final CTM reports: converged, since #1084 checks it.
+_CONVERGED = CTMConvergeInfo(converged=True, iterations=1, sv_diff=0.0)
 
 
 def _gate():
@@ -137,7 +142,7 @@ def wired(monkeypatch):
     monkeypatch.setattr(
         loop_mod,
         "python_loop_ctm_converge",
-        lambda sites, nb, **kw: ({(0, 0): None}, {}),
+        lambda sites, nb, **kw: ({(0, 0): None}, _CONVERGED),
     )
     monkeypatch.setattr(
         energy_mod, "compute_energy_ctm_tensor", lambda *a, **k: jnp.asarray(-0.5)
@@ -333,7 +338,7 @@ def test_a_non_finite_symmetric_gradient_is_counted_and_masked(monkeypatch):
     monkeypatch.setattr(
         loop_mod,
         "python_loop_ctm_converge",
-        lambda sites, nb, **kw: ({(0, 0): None}, {}),
+        lambda sites, nb, **kw: ({(0, 0): None}, _CONVERGED),
     )
     monkeypatch.setattr(
         energy_mod, "compute_energy_ctm_tensor", lambda *a, **k: jnp.asarray(-0.5)

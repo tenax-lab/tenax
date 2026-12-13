@@ -6,7 +6,7 @@ zero so the best-so-far state survives.  That rescue is also what makes the run
 
 * ``gs_conv_criterion='grad_norm'`` -- a fully masked gradient has L2 norm
   *exactly* ``0.0``, below any tolerance.  Fires on the masked step itself.
-* ``gs_conv_criterion='dE'`` (the default before v0.8.4) -- a fully masked step is a
+* ``gs_conv_criterion='dE'`` (the default before v0.9.0) -- a fully masked step is a
   no-op, so the *next* step re-evaluates identical params and sees
   ``delta_energy == 0.0``.  Fires one step later.
 
@@ -14,6 +14,9 @@ zero so the best-so-far state survives.  That rescue is also what makes the run
 out of the optimization.  These tests pin the control flow: the loop keeps
 going, and the second test covers the one-step-later variant that a
 per-step-only guard would miss.
+
+The last tests pin ``history["stop_reason"]`` on this loop (#1220),
+including a masked run that stops on the test but is not converged.
 """
 
 from __future__ import annotations
@@ -61,7 +64,15 @@ def _cfg(**kw):
         gs_metric_precond=False,
         gs_line_search=False,
         return_history=True,
-        ctm=CTMConfig(chi=4, max_iter=20, conv_tol=1e-10, ctm_ad_mode="root_implicit"),
+        # The engine is scripted and the final CTM short, so it does not converge;
+        # #1084 checks it, and this test is about something else.
+        ctm=CTMConfig(
+            chi=4,
+            max_iter=20,
+            conv_tol=1e-10,
+            ctm_ad_mode="root_implicit",
+            on_unconverged="warn",
+        ),
     )
     base.update(kw)
     return iPEPSConfig(**base)
@@ -134,4 +145,38 @@ def test_a_masked_step_does_not_false_converge_one_step_later(monkeypatch):
         "no-op; prev_energy must be reset so that manufactured zero cannot "
         f"end the run, got num_steps={hist['num_steps']}"
     )
+    assert hist["converged"] is False
+
+
+@pytest.mark.parametrize(
+    ("steps", "grad", "reason", "num_steps"),
+    [(3, 0.0, "converged", 1), (2, 1e-3, "max_steps", 2), (0, 0.0, "max_steps", 0)],
+    ids=["converged", "max_steps", "zero_steps"],
+)
+def test_the_stop_reason_names_the_exit(monkeypatch, steps, grad, reason, num_steps):
+    """A zero gradient passes the grad_norm test at once; a constant one
+    never does, so the run uses all its steps."""
+    H, A = _tiny_state()
+    _patch(monkeypatch, lambda i: jax.numpy.full(_SHAPE, grad))
+    cfg = _cfg(gs_num_steps=steps, gs_conv_criterion="grad_norm", gs_optimizer="adam")
+    hist = optimize_gs_ad_root_implicit(H, A, cfg)[3]
+    assert hist["num_steps"] == num_steps, f"vacuous: {hist['num_steps']} steps"
+    assert hist["stop_reason"] == reason
+    assert hist["converged"] is (reason == "converged")
+
+
+def test_a_masked_run_stops_on_the_test_but_is_not_converged(monkeypatch):
+    """``stop_reason`` names the exit; ``converged`` stays the run-wide flag.
+    Step 0 is fully masked, step 1 has a zero gradient and passes the test:
+    the loop stops there, but the masked step taints the run (#792)."""
+    H, A = _tiny_state()
+    _patch(
+        monkeypatch,
+        lambda i: jax.numpy.full(_SHAPE, jax.numpy.nan if i == 0 else 0.0),
+    )
+    cfg = _cfg(gs_num_steps=4, gs_conv_criterion="grad_norm")
+    with pytest.warns(RuntimeWarning, match="non-finite gradient"):
+        hist = optimize_gs_ad_root_implicit(H, A, cfg)[3]
+    assert hist["num_steps"] == 2, f"vacuous: {hist['num_steps']} steps"
+    assert hist["stop_reason"] == "converged"
     assert hist["converged"] is False

@@ -33,7 +33,12 @@ from tenax.algorithms._ctm_python_loop import (
     python_loop_ctm_converge,
 )
 from tenax.algorithms._ctm_tensor_convergence import (
+    _corner_singular_values,
+    _ctm_sv_diff,
+    _forced_corner_rank,
     _max_env_leaf_diff,
+    _max_virtual_bond_dim,
+    _nan_safe_max,
     _warn_recipe_1x1_deprecated,
 )
 from tenax.algorithms._ctm_tensor_energy import (
@@ -609,6 +614,32 @@ def _default_energy(site_tensors, envs, gate, coords, neighbors):
         return compute_energy_ctm_tensor_multisite(site_tensors, envs, neighbors, gate)
 
 
+def _record_explicit_forward_verdict(
+    site_tensors, envs_prev, envs, *, conv_tol: float, iterations: int
+) -> None:
+    """Write the explicit forward's verdict under the implicit path's keys (#1084).
+
+    The residual is the CTM loop's ``"sv"`` metric on the last differentiated
+    sweep, measured on stop-gradient copies so the gradient is unchanged.  A
+    NaN residual is not below ``conv_tol``, so it reads as unconverged.
+    """
+    reset_forward_diagnostics()
+    max_rank = _forced_corner_rank(
+        max(_max_virtual_bond_dim(A) ** 2 for A in site_tensors.values())
+    )
+    residual = 0.0
+    for c in sorted(envs):
+        sv = _corner_singular_values(jax.lax.stop_gradient(envs[c].C1))
+        sv_prev = _corner_singular_values(jax.lax.stop_gradient(envs_prev[c].C1))
+        residual = _nan_safe_max(
+            residual, float(_ctm_sv_diff(sv, sv_prev, max_rank=max_rank))
+        )
+    _F3_LAST_DIAGNOSTICS["forward_converged"] = bool(residual < conv_tol)
+    _F3_LAST_DIAGNOSTICS["forward_iterations"] = int(iterations)
+    _F3_LAST_DIAGNOSTICS["forward_sv_diff"] = residual
+    _F3_LAST_DIAGNOSTICS["forward_best_iteration"] = int(iterations)
+
+
 def ctm_energy_explicit(
     site_tensors: dict[Coord, object],
     neighbors: dict[Coord, dict[str, Coord]],
@@ -631,6 +662,8 @@ def ctm_energy_explicit(
     ctmrg_heuristic_increase_chi_threshold: float = 1e-6,
     ctmrg_heuristic_increase_chi_step_size: int = 2,
     chi_max: int | None = None,
+    conv_tol: float | None = None,
+    max_iter: int = 100,
 ) -> jnp.ndarray:
     """Compute iPEPS energy with explicit-differentiation backward.
 
@@ -651,6 +684,17 @@ def ctm_energy_explicit(
     backward contribution is bounded by ``ρ^K × (full contribution)`` —
     negligible for ρ≲0.5 and K≳10.  ``None`` (default) preserves the
     full backward.
+
+    With ``conv_tol`` set (#1084), the warmup runs until the corner
+    singular values settle below ``conv_tol``: at least ``warmup_steps``
+    sweeps, at most ``max(max_iter, warmup_steps)``.  The differentiated
+    sweeps then start at a CTM fixed point, as a warm-started call already
+    does.  The forward verdict goes to ``get_last_implicit_ad_diagnostics()``
+    under the implicit path's keys: ``forward_converged`` is True when the
+    last differentiated sweep moved the corner singular values by less
+    than ``conv_tol``.  The ``"sv"`` metric is the only one available here,
+    since this path applies no gauge fix.  ``None`` (default) keeps the
+    fixed ``warmup_steps`` and writes no verdict.
     """
     if backward_steps is not None:
         if backward_steps < 1:
@@ -684,7 +728,35 @@ def ctm_energy_explicit(
     )
 
     # ---- WARMUP — bump-aware, no-grad ----
-    if warmup_steps > 0:
+    if conv_tol is not None:
+        # #1084: converge the warmup, so the unrolled sweeps start at a
+        # fixed point even from a cold start (3 + 20 cold sweeps leave a
+        # corner-SV residual of 1e-5 to 1e-4 at D=3).  Its output is
+        # stop-gradient anyway; stop-gradient inputs keep its convergence
+        # test's ``float`` off the AD tracers.
+        warmup_result = _run_ctm_loop_with_bump(
+            jit_step,
+            jax.lax.stop_gradient(site_tensors),
+            jax.lax.stop_gradient(envs),
+            chi_current=chi_current,
+            chi_max=chi_max,
+            bump_enabled=ctmrg_heuristic_increase_chi,
+            bump_threshold=ctmrg_heuristic_increase_chi_threshold,
+            bump_step_size=ctmrg_heuristic_increase_chi_step_size,
+            projector_method=projector_method,
+            renormalize=renormalize,
+            projector_backward=projector_backward,
+            gauge_fix_fn=None,
+            max_iter=max(max_iter, warmup_steps),
+            min_iter=warmup_steps,
+            conv_tol=conv_tol,
+            conv_method="sv",
+            plateau_patience=None,
+        )
+        envs = jax.tree.map(jax.lax.stop_gradient, warmup_result.envs)
+        chi_post_warmup = warmup_result.final_chi
+        warmup_sweeps = warmup_result.iterations
+    elif warmup_steps > 0:
         warmup_result = _run_ctm_loop_with_bump(
             jit_step,
             site_tensors,
@@ -727,8 +799,18 @@ def ctm_energy_explicit(
     truncated = 0 if backward_steps is None else max(0, backprop_steps - backward_steps)
     for _ in range(truncated):
         envs = jax.lax.stop_gradient(_step_envs_only(site_tensors, envs))
+    envs_before_last = envs
     for _ in range(backprop_steps - truncated):
+        envs_before_last = envs
         envs = jax.checkpoint(_step_envs_only)(site_tensors, envs)
+    if conv_tol is not None:
+        _record_explicit_forward_verdict(
+            site_tensors,
+            envs_before_last,
+            envs,
+            conv_tol=conv_tol,
+            iterations=warmup_sweeps + backprop_steps,
+        )
 
     if energy_fn is not None:
         return energy_fn(site_tensors, envs, gate)
@@ -751,7 +833,7 @@ def ctm_energy_implicit(
     conv_tol: float = 1e-8,
     projector_method: str = "svd",
     renormalize: bool = True,
-    projector_backward: str = "lorentzian",
+    projector_backward: str = "auto",
     qr_warmup_steps: int = 3,
     chi_ramp=None,
     env_init=None,
@@ -808,7 +890,16 @@ def ctm_energy_implicit(
                            Both passes use the same recipe so the adjoint
                            differentiates the sweep the forward converged.
         renormalize:       Renormalize environments after each sweep.
-        projector_backward: ``"lorentzian"`` (default) or ``"standard"``.
+        projector_backward: ``"auto"`` (default) resolves as in
+                           ``CTMConfig.effective_projector_backward``:
+                           ``"flow"`` (the 2x2 projectors' dP/dA reach the
+                           gradient, #1028) where ``forward_gauge`` resolves
+                           to ``"bond_phase"`` on the ``"2x2"`` recipe, else
+                           ``"lorentzian"``.  Before #841 the default was
+                           ``"lorentzian"``, which freezes the 2x2 projectors:
+                           on a near-optimal D=3 state that gradient had the
+                           wrong sign.  Explicit values: ``"flow"``,
+                           ``"lorentzian"`` or ``"standard"``.
         qr_warmup_steps:   Number of eigh warm-up sweeps before QR kicks in.
         chi_ramp:          Optional chi-ramp schedule.
         env_init:          Optional initial environments.
@@ -953,6 +1044,13 @@ def ctm_energy_implicit(
     forward_gauge = resolve_forward_gauge(
         forward_gauge, implicit_ad=True, chi_ramp=chi_ramp
     )
+    # #841: as the optimizer resolves it (#1028), and before the cache key too.
+    if projector_backward == "auto":
+        projector_backward = (
+            _PROJECTOR_BACKWARD_FLOW
+            if forward_gauge == "bond_phase" and recipe == "2x2"
+            else "lorentzian"
+        )
     if mixing > 0.0 and forward_gauge != "bond_phase":
         # The phase gauge leaves the per-chi-index bond signs free, so mixing
         # would average iterates in unrelated gauges.  Config-driven callers

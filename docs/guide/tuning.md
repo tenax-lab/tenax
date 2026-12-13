@@ -50,6 +50,14 @@ secondary.
 - **When to raise:** the ground-state energy still changes as you
   increase `chi`. For D≤3 square iPEPS, `chi ∈ [16, 32]` is usually
   enough. Kagome or D>3 typically need `chi ≥ 64`.
+- **C4v at D=3:** `chi=16` is not enough (#1219). The `chi=16` CTM fixed
+  point ends a short way along the descent direction, and the line search
+  parks there: the run stalled 3.6e-4 above the unconstrained optimum
+  (`chi=64` scan). With `chi=16, chi_max=32,
+  ctmrg_heuristic_increase_chi=True` the same run reached `chi=32` at step
+  24 and did not stall (200 steps, 68 min on 12 CPU cores, not yet
+  converged). Set `max_iter` above 60: a cold `chi=32` CTM did not converge
+  in 60 sweeps.
 - **When *not* to raise:** doubling `chi` is roughly 64× slower. Pin
   `chi` and tune optimizer knobs first.
 
@@ -93,15 +101,14 @@ Values: `"auto"` (default), `"phase"`, `"bond_phase"`, `"qr"`, `"sigma"`,
   absorption, applied on the implicit-AD path (1-site and 2-site) and by
   the legacy `ad_utils` paths; set it explicitly to opt the implicit path
   out of the bond gauge.  Under `optimize_gs_ad` the explicit-AD and split
-  energies apply no forward gauge, so it has no effect there (#1074).
+  energies apply no forward gauge; explicit AD refuses it (#1074).
 - `"bond_phase"`: `"phase"` plus a per-chi-index sign/phase aligned to
   the previous environment (#841).  Implicit AD only.
 - `"qr"`: legacy QR gauge.  Forward-only CTM, notebooks, diagnostics.
   Explicit user choice is preserved — no silent promotion.
 - `"sigma"`: transfer-matrix eigenvector alignment, required for
-  element-wise CTM convergence at large chi.  1-site path only.  Under
-  `optimize_gs_ad` it is refused on implicit AD and has no effect on
-  explicit AD (#1074).
+  element-wise CTM convergence at large chi.  1-site path only.
+  `optimize_gs_ad` refuses it on both AD paths (#808, #1074).
 - `"none"`: diagnostic only.  Expect instabilities.
 
 **No silent gauge promotion** in AD paths: only `"auto"` is resolved; if
@@ -154,6 +161,27 @@ BiCGStab → GMRES (automatic fallback).
 - `adjoint_maxiter=50` is tight. Raise to `200+` for tight `adjoint_tol`
   or ill-conditioned systems.
 
+### `CTMConfig.adjoint_residual_ceiling` (default `1.0`)
+
+The largest relative adjoint residual ‖(I − Jᵀ)λ − b‖ / ‖b‖ at which the
+1-site, 2-site and multisite optimizers still use an implicit-AD gradient
+(#1004). Above it, a step gradient goes to the gradient-error recovery
+(`gs_stall_recovery`; `stop_reason="ctm_error_budget"` when the budget is
+spent), and a Hager-Zhang dφ probe stops the line search. Between
+`gmres_tol` and the ceiling the gradient is used, with a warning.
+
+- The default refuses a NaN residual and a λ worse than λ = 0. λ = 0
+  records exactly 1.0. Its gradient has no environment response, and the
+  optimizer uses it.
+- A lower ceiling also refuses solves that beat λ = 0 without converging.
+  In the 2026-12-04 replay of #1004, `1e-2` kept the lowest energy at
+  −0.5286; without the ceiling the run reached −0.5684 in 16 steps.
+- `None` turns the check off, which gives the behaviour before #1004.
+- A ceiling below `gmres_tol` raises `ValueError`. The fused implicit-AD
+  engine is the only reader.
+
+See "Adjoint residual ceiling" in `docs/guide/algorithms/ipeps_ad_paths.md`.
+
 ---
 
 ## Optimizer knobs
@@ -181,14 +209,16 @@ Values: `"cg"` (default), `"lbfgs"`, `"adam"`
 
 ### `iPEPSConfig.gs_conv_criterion` (default `"grad_norm"`)
 
-Exit test for the outer loop.  `"grad_norm"` (default since v0.8.4) stops at
+Exit test for the outer loop.  `"grad_norm"` (default since v0.9.0) stops at
 `‖∇E‖₂ < gs_grad_norm_tol` (default `1e-5`, variPEPS's
-`optimizer_convergence_eps`).  The pre-v0.8.4 default `"dE"`
+`optimizer_convergence_eps`).  The pre-v0.9.0 default `"dE"`
 (`|ΔE| < gs_conv_tol`) is deprecated: it declared convergence with
 `‖∇E‖` between `1e-2` and `0.69` in all four D=2/3 square-Heisenberg
 validation runs.  `"both"` needs both.  `gs_conv_tol` is read only by `"dE"`
 and `"both"`.  Runs that never reach the tolerance stop at `gs_num_steps`
-and report `converged=False`.
+and report `converged=False`.  With `return_history=True`,
+`history["stop_reason"]` names the exit that ended the run (section "Why
+a run stopped" in `docs/guide/algorithms/ipeps_ad_paths.md`).
 
 ### `iPEPSConfig.gs_metric_precond` (default `True`)
 
@@ -220,9 +250,94 @@ Values: `None` (auto), `"noise"`, `"reset"`
   near a settled energy is not undone: on D=3 Heisenberg it took a 1x1
   run from E=-0.66819 to -0.033.
 - **`None`** (default) — `"reset"` on every unit cell (1-site was
-  `"noise"` before v0.8.4). The `ctm_ad_mode` engines (`"c4v_reference"`, `"root_implicit"`,
+  `"noise"` before v0.9.0). The `ctm_ad_mode` engines (`"c4v_reference"`, `"root_implicit"`,
   `"root_implicit_symmetric"`) have no stall recovery and ignore this
   setting.
+
+### `iPEPSConfig.gs_fold_patience` (default `5`)
+
+The run ends with `stop_reason="ctm_fold"` and a `RuntimeWarning` after this
+many Hager-Zhang line searches in a row that ended unconverged after at least
+one probe whose CTM was rejected (#1219). `0` turns the stop off.
+
+- **What it detects:** a CTM fold. The CTM fixed point at this chi ends a
+  short way along the descent direction. Each line search stops just before
+  it and accepts a tiny step, and the energy still falls, so stall recovery
+  never fires. At D=3, chi=16 C4v every line search from step 126 on had
+  both signs, the accepted step fell from 2.9e-3 to 9.7e-6, and the energy
+  fell 1e-9 per step for 20 steps.
+- **What it does not count:** an unconverged line search with no rejected
+  probe (common: 9 of the first 14 steps of that run stopped at the
+  `max_step` cap), or a rejected probe in a search that converged.
+- **The fix is a larger chi:** raise `chi`, or set `chi_max` with
+  `ctmrg_heuristic_increase_chi=True`. Stall recovery does not help: a
+  restart from the stalled state at the same chi, with a fresh history and
+  a cold environment, stalled at once.
+- **Multisite:** its line-search probes never reject an unconverged CTM
+  (#1228), so there only dφ probes refused by `adjoint_residual_ceiling`
+  count.
+- The count is not checkpointed: a resumed run starts it at zero.
+
+### `iPEPSConfig.gs_reject_energy_rise` (default `True`)
+
+The line search accepts a step on its φ probe, a forward-only CTM
+warm-started from the step's environment. A probe that stops on a CTM
+plateau can report a decrease that the converged fixed point does not
+have. In the symmetric S5 run (chi=8), the probe was below
+φ0 = -0.5729735284, but the next step's converged energy was
+-0.5728248944.
+
+With this flag on, each step compares its converged energy with the φ0
+of the line search that made the point. If the energy rose by more than
+the threshold below, the optimizer rolls back to `best_params`,
+resets the environment, and clears the L-BFGS / CG / optax state.
+
+- **Threshold (#1224).** A rise counts only if it is larger than
+  `CTMConfig.conv_tol`, and never below 1e-12. Two converged CTMs at one
+  point do not give the same energy: the element-wise stop leaves the
+  tail of a geometric series, and the start (cold, or warm from a nearby
+  point) sets its sign. A scan of `conv_tol` from 1e-6 to 1e-12
+  (Heisenberg J=1, 1x1 states at D=2 and D=3, chi=16 to 48) measured a
+  spread of at most 0.071 × `conv_tol` (D=3 C4v state, chi=24). The
+  threshold is 14 times that. At the default `conv_tol=1e-8`, the rises
+  rejected in #1219 (+1.9e-11 to +1.2e-10) pass, and a false accept like
+  the +1.5e-4 of #1166 is still rejected. If `gs_ctm_conv_tol_schedule`
+  changes `conv_tol` between the accept and the check, the larger of the
+  two applies. The reject log prints the threshold.
+- The threshold is absolute and assumes couplings of order 1. The CTM
+  energy noise scales with the gate, so normalise a gate with much larger
+  couplings to J=1. The accept test of the line search and the stall
+  test keep the 1e-12 floor: in steps 75 to 81 of the chi=32 run of
+  #1219, the accepted steps lowered E by 2.5e-10 to 6.7e-9 each, all
+  below 1e-8.
+- The check is skipped after a rollback and after a chi change, because
+  the two energies are not comparable then. With
+  `ctmrg_heuristic_increase_chi=True`, the chi of the CTM environment is
+  compared (the CTM grows it without changing `CTMConfig.chi`).
+- The step after a rollback is the retry. Its line search starts from
+  `best_params` with a cold environment and no history, so it can take a
+  different step. If the energy rises on the retry too, the run stops and
+  returns `best_params` (`history["stop_reason"]` is
+  `"energy_rise_retry"`): a further rollback restores the same start, so
+  the next retry repeats the step (#1220). If the retry makes no line
+  search (for example, it converges and the chi schedule moves to the
+  next stage), the next accept is a new attempt again. In the D=3 C4v run of #1219
+  at chi=32 (CPU), rejects 3 to 6 repeated reject 2 (the same φ0, α and
+  rise, +5.657e-11): 8 steps, about 6 min, that this rule skips. That
+  rise is CTM noise, below the threshold of #1224, so these rejects no
+  longer occur at the default `conv_tol`.
+- `gs_stall_recovery_retries` limits the number of consecutive rejects:
+  after `gs_stall_recovery_retries + 1` of them, the run stops
+  (`"energy_rise_budget"`). A step that keeps its decrease sets the
+  count back to zero. With
+  `gs_stall_recovery_retries=0` there is no retry.
+- The pending φ0 (with its chi and `conv_tol`), the reject count and the
+  retry status are saved in checkpoints. A φ0 saved before #1224 has no
+  `conv_tol`; the check then uses the current one.
+- Applies to the 1-site, 2-site and multisite AD optimizers, with HZ
+  and Armijo line searches. The `ctm_ad_mode` engines do not use it.
+
+Set `gs_reject_energy_rise=False` to get the behaviour before #1166.
 
 ---
 
@@ -328,6 +443,35 @@ backward costs most of a compile (D=3 U(1): 870 s against 1048 s).  The
 first compile is not shortened, and the directory has no size limit by
 default.  See "Persistent compilation cache" in
 `docs/guide/algorithms/ipeps_ad_paths.md`.
+
+## Diagnostics knobs
+
+### `iPEPSConfig.gs_log_probes` (default `False`)
+
+Prints one line per line-search probe, so that a false accept can be
+traced and replayed.  The line search accepts α on its probes, and a
+probe whose CTM stopped early can report a decrease that the converged
+energy does not have (#1166).  Each line has the form:
+
+```
+[iPEPS-AD:2site-tensor] step 12 probe phi alpha=5.000e-03 E=-0.5729735284 sweeps=41 sv_diff=8.312e-09 conv=True seed=3fa2c1d0
+```
+
+- `phi` is the forward-only energy probe; `dphi` is the implicit-AD
+  `value_and_grad` probe.
+- `seed` is an md5 prefix of the env that the probe's CTM starts from
+  (`cold` if none).
+- `E=inf`: `on_unconverged="raise"` rejected the probe.
+- `sweeps=n/a sv_diff=n/a conv=n/a`: no forward wrote diagnostics (a
+  `dphi` probe under explicit AD, `gs_implicit_ad=False`).
+- `alpha=nan`: a backtracking (`armijo`) probe, which has no HZ alpha.
+
+With `return_history=True` the same data goes to `history["probes"]`, one
+dict per probe with the keys `step`, `kind`, `alpha`, `energy`, `sweeps`,
+`sv_diff`, `converged` and `seed` (`None` for `n/a`).  The flag does not
+change the optimization.  It costs one device-to-host copy of the seed
+env per probe, so keep it off outside debugging.  Used on the 1-site,
+2-site and multisite Tensor AD paths.
 
 ---
 

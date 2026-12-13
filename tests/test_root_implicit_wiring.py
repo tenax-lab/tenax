@@ -274,6 +274,9 @@ def test_rel_floor_forwards_and_nonfinite_grads_warn(monkeypatch):
             conv_tol=1e-10,
             ctm_ad_mode="root_implicit",
             rel_floor=1e-5,
+            # The final CTM (5 sweeps) does not converge; #1084 checks it, and
+            # this test is about the masked gradient.
+            on_unconverged="warn",
         ),
     )
 
@@ -534,7 +537,9 @@ def test_2site_checkerboard_run_through_optimize_gs_ad():
         gs_line_search=False,
         gs_metric_precond=False,
         return_history=True,
-        ctm=CTMConfig(chi=4, max_iter=30, conv_tol=1e-9, ctm_ad_mode="root_implicit"),
+        # 100 sweeps, as the 1x1 test above: at 30 the step-2 forward stopped
+        # at 1.4e-8 and #1084's gradient check (rightly) refused it.
+        ctm=CTMConfig(chi=4, max_iter=100, conv_tol=1e-9, ctm_ad_mode="root_implicit"),
     )
 
     (A, B), envs, E, hist = optimize_gs_ad(gate, None, cfg)

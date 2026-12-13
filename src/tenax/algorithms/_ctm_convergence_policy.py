@@ -67,6 +67,10 @@ class GradientForwardInfo(NamedTuple):
     stationarity_threshold: float | None = None
     # Signed step multiplier of the forward loop (#1060); NaN when unknown.
     step_multiplier: float = float("nan")
+    # What ``sv_diff`` measures, for the message.  The root-implicit engines
+    # compare the largest element-wise change, not corner singular values
+    # (#1084).
+    metric: str = "sv_diff"
 
 
 def _plateau_bailed(info) -> bool:
@@ -99,6 +103,20 @@ def format_step_multiplier(info) -> str:
     return "n/a" if math.isnan(m) else f"{m:.3g}"
 
 
+# A step multiplier at or below this is a two-state cycle (#1060): -1 is a
+# pure flip, below -1 the cycle grows; above it an oscillation still decays.
+_CYCLE_MULTIPLIER = -0.9
+
+
+def _two_state_cycle(info) -> bool:
+    """True when ``info.step_multiplier`` flags a two-state cycle."""
+    try:
+        m = float(getattr(info, "step_multiplier", None))
+    except (TypeError, ValueError):
+        return False
+    return m <= _CYCLE_MULTIPLIER  # False for NaN
+
+
 def _fmt(x, spec: str) -> str:
     if x is None:
         return "n/a"
@@ -115,7 +133,8 @@ def _describe(info, site, step, conv_tol, chi) -> str:
     where = f"site={site}" + (f", step {step}" if step is not None else "")
     msg = (
         f"CTM forward did not converge ({where}): sweeps "
-        f"{_fmt(getattr(info, 'iterations', None), 'd')}, sv_diff "
+        f"{_fmt(getattr(info, 'iterations', None), 'd')}, "
+        f"{getattr(info, 'metric', 'sv_diff')} "
         f"{_fmt(getattr(info, 'sv_diff', None), '.3g')} vs conv_tol "
         f"{_fmt(conv_tol, 'g')}, chi={_fmt(chi, 'd')}, step multiplier "
         f"{format_step_multiplier(info)}"
@@ -138,6 +157,15 @@ def _describe(info, site, step, conv_tol, chi) -> str:
             f"larger CTMConfig(plateau_patience=...) (None disables the bail) "
             f"or a different chi."
         )
+    if _two_state_cycle(info):
+        msg += (
+            " The step multiplier marks a two-state cycle. Linear mixing "
+            "can damp it without moving the fixed point: try "
+            "CTMConfig(ctm_mixing=beta) with beta between 0.5 and 0.9 (needs "
+            "forward_gauge='bond_phase', the implicit-AD default). Mixing "
+            "does not cure every cycle, and it slows a forward that converges "
+            "without it."
+        )
     return msg + " Set CTMConfig(on_unconverged='warn') to continue anyway."
 
 
@@ -145,11 +173,13 @@ class CTMNotConvergedError(RuntimeError):
     """A CTM forward feeding a gradient or a reported energy did not converge.
 
     Raised under ``CTMConfig(on_unconverged="raise")`` (the default) by
-    ``optimize_gs_ad`` on the fused-CTM implicit-AD 1x1 and 2-site paths, and
-    by ``ctm_tensor_2site(..., strict=True)`` (#1059).  The optimizer first
-    tries to recover by resetting to the best params; it re-raises (after
-    writing ``ckpt.last.pkl`` when ``gs_checkpoint_path`` is set) when it
-    cannot.
+    ``optimize_gs_ad`` on the fused-CTM implicit-AD 1x1 and 2-site paths, by
+    the root-implicit engines (#1084), and by
+    ``ctm_tensor_2site(..., strict=True)`` (#1059).  The fused-CTM optimizer
+    first tries to recover by resetting to the best params; it re-raises
+    (after writing ``ckpt.last.pkl`` when ``gs_checkpoint_path`` is set) when
+    it cannot.  The root-implicit engines have no rollback: the error stops
+    the run.
 
     Attributes:
         info: The forward's convergence info (``converged``, ``iterations``,

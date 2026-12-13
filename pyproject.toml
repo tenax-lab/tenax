@@ -134,7 +134,7 @@ filterwarnings = [
     # this filter once a post-0.2.8 optax release lands.
     "ignore:Setting `jax_pmap_shmap_merge` is deprecated:DeprecationWarning",
     # ``gs_conv_criterion='dE'`` is deprecated (issue #448; the default
-    # became ``'grad_norm'`` in v0.8.4, so only an explicit 'dE' warns).
+    # became ``'grad_norm'`` in v0.9.0, so only an explicit 'dE' warns).
     # Tests that exercise the dE criterion on purpose would otherwise repeat
     # it; the dedicated regression tests (tests/test_ipeps_ad_conv_criterion.py
     # ::test_iPEPSConfig_dE_emits_deprecation_warning,
@@ -149,6 +149,20 @@ filterwarnings = [
     # ``pytest.warns`` to verify both still fire.
     "ignore:chi_ramp is deprecated:DeprecationWarning",
     "ignore:chi_auto_bump .* is deprecated:DeprecationWarning",
+    # compute_excitations is deprecated in favour of compute_spectrum (#1052).
+    # test_compute_excitations_is_deprecated un-suppresses it via ``pytest.warns``.
+    "ignore:compute_excitations is deprecated:DeprecationWarning",
+    # ``ctm()`` is deprecated in favour of ``ctm_tensor`` (0.9.3): it now runs
+    # the 2x2 recipe.  Its contract tests still call it on purpose;
+    # test_ctm_warns_that_it_is_deprecated (tests/test_ctm_delegates_to_2x2.py)
+    # un-suppresses it via ``pytest.warns``.
+    "ignore:ctm is deprecated:DeprecationWarning",
+    # ``ctm_2site()`` is deprecated in favour of ``ctm_tensor_2site`` (0.9.3):
+    # it now runs the 2x2 recipe.  Its contract tests still call it on purpose;
+    # test_ctm_2site_warns_that_it_is_deprecated
+    # (tests/test_ctm_2site_delegates_to_2x2.py) un-suppresses it via
+    # ``pytest.warns``.
+    "ignore:ctm_2site is deprecated:DeprecationWarning",
     # Phase-1 deprecation (issue #911): ``recipe='1x1'`` / ``gs_recipe='1x1'``
     # reaches no fixed point in any reachable configuration.  A dozen tests
     # pass it *deliberately* — they exist to assert the collapse and the limit
@@ -165,7 +179,10 @@ line-length = 88
 target-version = "py311"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP"]
+# W605: an invalid escape such as "\`" in a non-raw string.  In a docstring
+# it emits a DeprecationWarning (a SyntaxWarning from Python 3.12) each time
+# the module is compiled, and nothing else reports it.
+select = ["E", "F", "I", "UP", "W605"]
 ignore = ["E501"]
 
 [tool.ruff.lint.per-file-ignores]

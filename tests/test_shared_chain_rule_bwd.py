@@ -56,6 +56,12 @@ def _energy(A_arr, adjoint_method, gmres_tol=1e-6):
             adjoint_method=adjoint_method,
             # Pins the separate chain rule, whose programs these tests count.
             adjoint_chain_rule="separate",
+            # Frozen projectors, the direct-call default these tests were
+            # written on.  Since #1233 the default resolves to "flow", and a
+            # flowing backward that fails its checks runs a second, frozen
+            # backward with its own programs (#1111), which this file would
+            # count as a fallback compiling its own chain rule.
+            projector_backward="lorentzian",
             gmres_tol=gmres_tol,
         )
     )

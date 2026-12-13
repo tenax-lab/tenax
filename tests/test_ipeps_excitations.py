@@ -12,7 +12,7 @@ from tenax.algorithms.ipeps_config import (
     CTMEnvironment,
     iPEPSConfig,
 )
-from tenax.algorithms.ipeps_ctm import ctm
+from tenax.algorithms.ipeps_ctm_convergence import _ctm_via_2x2
 from tenax.algorithms.ipeps_excitations import (
     ExcitationConfig,
     ExcitationResult,
@@ -57,7 +57,7 @@ def small_peps_and_env():
     A = jax.random.normal(key, (D, D, D, D, d))
     A = A / (jnp.linalg.norm(A) + 1e-10)
     config = CTMConfig(chi=8, max_iter=40)
-    env = ctm(A, config)
+    env = _ctm_via_2x2(A, config)
     return A, env, d
 
 
@@ -382,6 +382,15 @@ class TestExcitationEnergies:
         # so we just check finiteness
         assert np.all(np.isfinite(result.energies))
 
+    def test_compute_excitations_is_deprecated(
+        self, small_peps_and_env, heisenberg_gate
+    ):
+        A, env, d = small_peps_and_env
+        E_gs = float(compute_energy_ctm(A, env, heisenberg_gate, d))
+        config = ExcitationConfig(num_excitations=1, null_space_tol=1e-2)
+        with pytest.warns(DeprecationWarning, match="compute_spectrum"):
+            compute_excitations(A, env, heisenberg_gate, E_gs, [(np.pi, 0.0)], config)
+
 
 # ---------------------------------------------------------------------------
 # Tensor-protocol input acceptance (issue #636)
@@ -427,8 +436,10 @@ class TestTensorInputAcceptance:
 
         ref = compute_excitations(A, env, heisenberg_gate, E_gs, momenta, config)
 
-        # Mimic optimize_gs_ad's return types: DenseTensor A + gate, and a
-        # CTM environment whose 8 fields are DenseTensors.
+        # DenseTensor A + gate, as optimize_gs_ad returns them, and a raw
+        # CTMEnvironment whose 8 fields are DenseTensors, which is read by
+        # position.  optimize_gs_ad's own CTMTensorEnv is read by label
+        # (test_ctm_delegates_to_2x2.py).
         A_t = _wrap_array_as_dense_tensor(A)
         gate_t = _wrap_array_as_dense_tensor(heisenberg_gate)
         env_t = CTMEnvironment(*(_wrap_array_as_dense_tensor(f) for f in env))
@@ -459,7 +470,7 @@ class TestTensorInputAcceptance:
     ):
         """A non-8-tensor (e.g. split) environment must raise a clear error
         rather than fail deep in the contraction."""
-        from tenax.algorithms.ipeps_excitations import _as_dense_env
+        from tenax.algorithms._ctm_env_dense import _as_dense_env
 
         A, env, d = small_peps_and_env
         twelve_field_env = tuple(env) + tuple(env[:4])  # 12 fields, like split CTM
@@ -470,7 +481,7 @@ class TestTensorInputAcceptance:
         """SymmetricTensor inputs must raise (dense-only path) rather than
         silently densify a block-sparse tensor — project rule against
         ``todense()`` on the symmetric path."""
-        from tenax.algorithms.ipeps_excitations import _as_dense_array
+        from tenax.algorithms._ctm_env_dense import _as_dense_array
         from tenax.core.index import FlowDirection, TensorIndex
         from tenax.core.symmetry import U1Symmetry
         from tenax.core.tensor import SymmetricTensor
@@ -946,7 +957,7 @@ class TestEnergyFunctionalOracle:
         key = jax.random.PRNGKey(42)
         A = jax.random.normal(key, (2, 2, 2, 2, 2))
         A = A / (jnp.linalg.norm(A) + 1e-10)
-        env = ctm(A, CTMConfig(chi=8, max_iter=40))
+        env = _ctm_via_2x2(A, CTMConfig(chi=8, max_iter=40))
         gate = self.Hzz + 0.5 * self.Hxx
         E_gs = float(compute_energy_ctm(A, env, gate, 2))
         k = jnp.array([0.0, 0.0])

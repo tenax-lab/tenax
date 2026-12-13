@@ -345,8 +345,18 @@ def _run_ctm_loop_with_bump(
             envs = envs_new
         # ``envs`` is now gauge(step(start)); keep the pair for the multiplier.
         envs_fixed = envs
+        # A cold start's initial env shares the step output's shapes but not
+        # its leg order or flows (#1239), so this sweep's start and output
+        # share no layout: they cannot be mixed, and their difference is not
+        # a residual (a transposed C1 has the same shape).
+        same_layout = jax.tree.structure(envs_fixed) == jax.tree.structure(
+            envs_at_iter_start
+        )
         if conv_method == "elementwise":
-            prev_pair, last_pair = last_pair, (envs_at_iter_start, envs_fixed)
+            if same_layout:
+                prev_pair, last_pair = last_pair, (envs_at_iter_start, envs_fixed)
+            else:
+                last_pair = prev_pair = None
 
         total_iter = i + 1 + bump_extra_sweeps
         if total_iter < min_iter:
@@ -355,13 +365,17 @@ def _run_ctm_loop_with_bump(
                     prev_svs[c] = _corner_singular_values(envs[c].C1)
             else:
                 prev_envs = {c: envs[c] for c in envs}
-            if mixing > 0.0:
+            if mixing > 0.0 and same_layout:
                 envs = _mix_envs(envs_fixed, envs_at_iter_start, mixing)
             continue
 
         plateau_metric_valid = False
         if conv_method == "elementwise":
             if prev_envs is None and mixing == 0.0:
+                prev_envs = {c: envs[c] for c in envs}
+                continue
+            if mixing > 0.0 and not same_layout:
+                # A plain step: the next sweep starts in the step's layout.
                 prev_envs = {c: envs[c] for c in envs}
                 continue
             # With mixing the stored iterate is not gauge(step(start)), so the

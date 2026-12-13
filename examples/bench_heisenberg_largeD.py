@@ -14,11 +14,10 @@ cell the script records:
 Purpose: establish a runtime / accuracy baseline for the dense path before
 evaluating block-sparse QR-CTMRG speedups in Phase 3 of issue #570.
 
-Anchor: D=2, chi=8, 100 steps → E ~ -0.6602 (implicit-AD / phase-gauge path).
-QMC reference: E/site ~ -0.6694430.  Note: the ``heisenberg_ipeps_ad.py``
-example docstring quotes E ~ -0.6625 for a sigma+eigh+gmres config that is
-incompatible with the current API (``validate_ctm_for_implicit_ad`` enforces
-phase+svd+elementwise); the reachable energy on the implicit-AD path is -0.6602.
+Anchor: D=2, chi=8, 100 steps → E ~ -0.6602 (implicit-AD / phase-gauge path,
+``gs_c4v=True``).  QMC reference: E/site ~ -0.6694430.  -0.6602 is the C4v
+optimum (-0.660231 at chi=16); the unconstrained 1x1 ansatz (``gs_c4v=False``)
+reaches -0.6625143 at chi=16 by breaking C4v (#1072).
 
 Usage::
 

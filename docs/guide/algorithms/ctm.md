@@ -21,6 +21,13 @@ The general-purpose CTM using the Tensor protocol (works with both
 - For fermionic ``SymmetricTensor``, automatically uses paired moves
   (``_ctm_tensor_paired_moves``) to prevent charge-sector divergence.
   Falls back to ``DenseTensor`` when paired moves cannot be applied.
+- The bonds of a ``SymmetricTensor`` cell must contract: ``r`` with ``l`` and
+  ``d`` with ``u``, each with opposite flows and identical charges. Otherwise
+  ``ctm_tensor`` raises ``ValueError`` and names the bond (#1210). A
+  ``DenseTensor`` pairs legs by position, so it is not checked. Charged C4v
+  input (below) fails this check: its bonds pair negated charges, so ``A``
+  describes the 2-sublattice state ``(A, negate(A))``. Run it with
+  ``ctm_tensor_c4v`` or ``ctm_tensor_2site(A, negate(A))``.
 
 ### C4v CTM (``ctm_tensor_c4v``)
 
@@ -28,8 +35,55 @@ Exploits C4v point-group symmetry for 1-site unit cells. Stores only one
 corner and one edge, performing a **single move per sweep**. This eliminates
 the charge-distribution divergence entirely.
 
-- Only valid for models without sublattice structure.
+- Only valid for models without sublattice structure. A charged
+  ``SymmetricTensor`` does not change this: its charges alternate between the
+  two sublattices, but its state is the uniform state of ``todense(A)`` (see
+  below), so an antiferromagnet still needs ``sublattice_rotate_gate``.
 - Returns a full ``CTMTensorEnv`` by expanding via C4v symmetry relations.
+- Measure the env with ``compute_energy_ctm_tensor(A, env, H, d)`` and the same
+  ``A``.
+
+**Charged input.** A bosonic ``SymmetricTensor`` is C4v input only when its
+four faces carry the same flow-weighted charge at each position: ``u``, ``l``
+OUT with charges ``q``, and ``d``, ``r`` IN with ``sym.dual(q)``. Any other
+layout raises ``ValueError``. A tensor that conserves the uniform U(1) (``d``
+IN with the charges of ``u``) is not C4v input; use ``ctm_tensor``. If a
+virtual charge is not self-dual (U(1) ``[-1, 1]``, or Z3 charge 1), the bonds
+conserve the staggered U(1) (staggered Z_n for Z_n input), and ``A`` describes
+the 2-sublattice state ``(A, negate(A))``. ``negate`` replaces each charge
+``q`` with ``sym.dual(q)`` and keeps the data, so this is the uniform state of
+``todense(A)``. peps-torch builds its U(1) C4v state the same way (Hasik,
+Poilblanc and Becca, SciPost Phys. 10, 012 (2021)). ``ctm_tensor_c4v`` runs a
+2-sublattice sweep on such input (#762, #763), and
+``compute_energy_ctm_tensor`` measures the 2-sublattice state.
+
+| Input | Sweep |
+|---|---|
+| ``DenseTensor`` | C4v sweep |
+| fermionic ``SymmetricTensor`` | densified, then the C4v sweep |
+| bosonic ``SymmetricTensor``, self-dual charges (Z2, all-zero U(1), Z4 charge 2) | C4v sweep |
+| bosonic ``SymmetricTensor``, a charge that is not self-dual | 2-sublattice sweep |
+
+- On charged input, ``projector_method`` must be ``"eigh"`` and the data must
+  be real; otherwise ``NotImplementedError``.
+- The chi legs can carry fewer than ``chi`` states. The sweep keeps each
+  mirror pair (``q``, ``sym.dual(q)``) whole, so a cut that falls inside a
+  pair drops that pair. On the #762 fixture, chi=3, 7 and 9 keep 2, 6 and 8
+  states and give the energies of chi=2, 6 and 8. Read the kept dimension
+  from ``env.C1`` when you scan chi.
+- ``compute_energy_ctm_tensor`` raises ``ValueError`` for a charged ``A`` with
+  an env that was not built for it. An example is the env of the general
+  ``ctm_tensor`` on ``todense(A)``. The general ``ctm_tensor`` refuses the
+  charged ``A`` itself and names the bond (#1210).
+- Cost, on a charged D=2 U(1) state (the #762 fixture, CPU,
+  ``conv_tol=1e-10``): the 2-sublattice sweep took 12 s at chi=8 (54 sweeps)
+  and 30 s at chi=16 (164 sweeps). ``ctm_tensor_c4v`` on ``todense(A)`` took
+  1.6 s and 1.8 s, and the energies agree to 4e-10. At D=2, the block
+  bookkeeping costs more than the blocks save.
+- A dense CTM is not always a reference for a charged state: its truncation
+  does not keep the (q, ``sym.dual(q)``) pairs exact. On a monomer-dimer U(1)
+  state (``vc = [0, 1]``) at chi=8, the energies of the dense ``ctm_tensor`` and
+  of the block-sparse ``ctm_tensor_2site(A, negate(A))`` differ by 5.1e-2.
 
 ### 2-site CTM (``ctm_tensor_2site``)
 
@@ -109,10 +163,10 @@ after each CTM sweep. Five modes are supported, plus the ``"auto"`` default:
 | Value | Description |
 |-------|-------------|
 | ``"auto"`` (default) | Resolved per path (``resolve_forward_gauge``): ``"bond_phase"`` on the fused implicit-AD path with no ``chi_ramp`` and ``ctm_ad_mode=None``; ``"phase"`` everywhere else (explicit AD, split CTM, ``chi_ramp``, ``ctm_ad_mode`` engines, legacy ``ad_utils`` paths). Never warns. |
-| ``"phase"`` | variPEPS-style Frobenius normalization + phase fixing. Cheapest gauge fix. Applied by ``ctm_energy_implicit`` (accepted on the implicit path, 1-site and 2-site) and the legacy ``ad_utils`` paths. What ``"auto"`` resolves to off the implicit path, but ``optimize_gs_ad``'s explicit and split energies apply no forward gauge, so there it has no effect (#1074). |
+| ``"phase"`` | variPEPS-style Frobenius normalization + phase fixing. Cheapest gauge fix. Applied by ``ctm_energy_implicit`` (accepted on the implicit path, 1-site and 2-site) and the legacy ``ad_utils`` paths. What ``"auto"`` resolves to off the implicit path, but ``optimize_gs_ad``'s explicit and split energies apply no forward gauge; explicit AD refuses it set explicitly (#1074). |
 | ``"bond_phase"`` | Implicit-AD path only (``ctm_energy_implicit``): ``"phase"`` plus one sign/phase per chi index of every bond family, aligned to the previous environment (#841). An exact gauge transform that pins the per-bond-index signs the projector SVD re-draws each sweep. What ``"auto"`` runs on the implicit path; set explicitly elsewhere, it raises. |
 | ``"qr"`` | Legacy QR decomposition on corners with sign-fixed diagonal. Fast and stable for simple update and forward-only CTM. |
-| ``"sigma"`` | Transfer-matrix eigenvector alignment via power iteration. Required for element-wise CTM convergence at large chi (1-site path). Under ``optimize_gs_ad`` it is refused on implicit AD and has no effect on explicit AD (#1074). |
+| ``"sigma"`` | Transfer-matrix eigenvector alignment via power iteration. Required for element-wise CTM convergence at large chi (1-site path). ``optimize_gs_ad`` refuses it on both AD paths (#808, #1074). |
 | ``"none"`` | No gauge fix. Diagnostic / benchmark mode only — isolates the cost of gauge fixing from the rest of the sweep. Not recommended for production runs. |
 
 Without a gauge fix, the ``eigh`` projector CTM converges spectrally (corner
@@ -153,9 +207,12 @@ full rank but limit-cycles, with the energy ranging over 3.4e-3--4.9e-3 across
 the last 40 of 240 sweeps.
 
 For ``qr`` or ``eigh`` on a C4v-symmetric state, use ``ctm_tensor_c4v`` -- a
-different function that calls the same projector, runs all three methods at full
-rank, and agrees with ``recipe="2x2"`` to 1e-12. The SymmetricTensor/block-sparse
-``"qr"`` path is a later phase.
+different function that calls the same projector and runs all three methods at
+full rank. It does not always reach the fixed point of ``recipe="2x2"`` (#833).
+On 6 random C4v-symmetric D=3 states at chi=12, 4 agree with ``2x2`` to 1e-14.
+On the other 2, both runs converge, and the energies differ by 7.6e-4 and
+1.7e-3 (relative). It is not known which fixed point is correct. The
+SymmetricTensor/block-sparse ``"qr"`` path is a later phase.
 ```
 
 ### AD backward method
@@ -175,36 +232,30 @@ See {doc}`ipeps_ad_paths` for the complete recommended configuration.
 from tenax import ctm_tensor, ctm_tensor_c4v, compute_energy_ctm_tensor
 
 # A is an iPEPS site tensor (DenseTensor or SymmetricTensor)
-# with 5 legs (u, d, l, r, phys)
-env = ctm_tensor(A, chi=32, max_iter=100, conv_tol=1e-10)
+# with 5 legs (u, d, l, r, phys).  ctm_tensor refuses a charged C4v
+# SymmetricTensor with a ValueError (#1210); ctm_tensor_c4v runs it.
+env, _ = ctm_tensor(A, chi=32, max_iter=100, conv_tol=1e-10)  # (env, max truncation error)
 E = compute_energy_ctm_tensor(A, env, hamiltonian_gate, d=2)
 
-# Or with C4v symmetry (1-site, no sublattice)
+# Or with C4v symmetry (1-site, no sublattice; a charged SymmetricTensor A
+# describes the 2-sublattice state (A, negate(A)), see "Charged input" above)
 env_c4v = ctm_tensor_c4v(A, chi=32, max_iter=100, conv_tol=1e-10)
+E_c4v = compute_energy_ctm_tensor(A, env_c4v, hamiltonian_gate, d=2)
 ```
 
 (ctm-convergence-check)=
 ## Checking whether the CTM actually converged
 
-`ctm`, `ctm_2site`, `ctm_split` and `ctm_tensor` return an environment whether
-or not the sweep met `conv_tol` — running out of `max_iter` is not an error.
-Pass `return_meta=True` for a `CTMConvergenceInfo` saying which happened, rather
-than inferring it from an energy that silently moves with `max_iter` (#839):
+`ctm_tensor`, `ctm_split` and the deprecated `ctm` and `ctm_2site` return an
+environment whether or not the sweep met `conv_tol` — running out of `max_iter`
+is not an error. Pass `return_meta=True` for a `CTMConvergenceInfo` saying which
+happened, rather than inferring it from an energy that silently moves with
+`max_iter` (#839). `info.diff` is the convergence criterion — the change in the
+corner singular values, not in the energy. `ipeps()` performs this check itself
+and warns.
 
-```python
-from tenax import CTMConfig, ctm_2site
-
-env_A, env_B, info = ctm_2site(A, B, CTMConfig(chi=16), return_meta=True)
-if not bool(info.converged):
-    print(f"stopped at max_iter after {int(info.n_iter)} sweeps, "
-          f"criterion still {float(info.diff):.2e}")
-```
-
-`info.diff` is the convergence criterion — the change in the corner singular
-values, not in the energy. `ipeps()` performs this check itself and warns.
-
-`ctm_tensor` takes the same flag, and returns the info as a *third* element
-after `(env, max_truncation_error)`:
+`ctm_tensor` returns the info as a *third* element after
+`(env, max_truncation_error)`:
 
 ```python
 from tenax import ctm_tensor
@@ -213,11 +264,35 @@ from tenax.algorithms._ctm_diagnostics import env_is_collapsed
 env, eps_T, info = ctm_tensor(A, chi=16, max_iter=100, return_meta=True)
 if not info.converged:
     # inf means the criterion never produced a value: either fewer than two
-    # sweeps ran, or the corner collapsed to rank 1 and the criterion refused
-    # to certify it (#898).  Only the second is unfixable by more sweeps.
-    reason = "collapsed" if env_is_collapsed(env) else "budget"
-    print(f"not a fixed point ({reason}): {info.n_iter} sweeps, diff {info.diff:.2e}")
+    # sweeps ran, or a compared corner could not show change and the
+    # criterion refused to certify it (#898).  More sweeps fix the first, and
+    # a corner that recovers to rank > 1; they do not fix one that stays at
+    # rank 1.  A rank-1 corner is exact when no correlation crosses it, as in a
+    # product or a dimer state, and it is also what the collapse of #747
+    # leaves.  In both cases the edge tensors can still move: compare the
+    # energy at two values of max_iter.  A zero or non-finite corner is broken.
+    reason = "rank <= 1" if env_is_collapsed(env) else "budget"
+    print(f"not certified ({reason}): {info.n_iter} sweeps, diff {info.diff:.2e}")
 ```
+
+`ctm_tensor` also takes a keyword-only `min_iter` (default 1; #976). With it,
+`converged` is set only after `min(min_iter, max_iter)` sweeps, QR warm-up
+sweeps included: until then the loop keeps sweeping, even when the criterion
+is already below `conv_tol`. The cap at `max_iter` keeps a small budget
+convergeable, and `0` sets no minimum. The `CTMConfig`-based entry points
+apply the same rule with `CTMConfig.min_iter` (default 10): `ctm()` passes it
+to `ctm_tensor(min_iter=...)`, and `ctm_2site()` and `ipeps()` to the
+multisite loop of `ctm_tensor_2site`. `CTMConfig` raises `TypeError` on a
+`min_iter` that is not an integer, or is a bool, and `ValueError` on a
+negative one, when it is built, by its constructor or by
+`dataclasses.replace`. So a bad value given to a config is refused at every
+entry point that takes one, `ctm_split()` included. Setting `min_iter` on a
+config after it was built runs no check. The two loops check the value that
+they receive, before they build anything, so `ctm()`, `ctm_2site()` and
+`ipeps()` refuse such a value; `ipeps()` reaches its loop only after the
+simple update. `ctm_split()` does not check such a value, and the AD
+optimizers check it only when they rebuild the config, at a step of a
+schedule or when chi grows.
 
 `ctm_tensor_2site` warns instead when the environment is not converged (or
 the hold test left it unverified). Pass `strict=True` to raise
@@ -238,10 +313,27 @@ modes with λ near +1.
   undamped `F`.
 - Requires `forward_gauge="bond_phase"` and `ctm_conv_method="elementwise"`:
   averaging is only meaningful between environments in one fixed gauge.
+- A sweep whose start and output differ in layout (leg order, flows or
+  dimensions) is a plain step that cannot certify convergence; mixing
+  resumes on the next sweep. That is the first sweep of every cold start:
+  the initial environment does not use the step's leg order and flows.
+  Before #1239 every cold start with `ctm_mixing > 0` raised a
+  `ValueError`, so `optimize_gs_ad` failed at step 1.
 - `CTMConvergeInfo.step_multiplier` reports the signed λ estimate of the last
   two sweeps: near −1 is a flip cycle mixing cures, near +1 a slow
   contraction it slows further, NaN fewer than two comparable sweeps. A log
   therefore names which failure an unconverged forward hit.
+- When that multiplier is −0.9 or below, the `CTMNotConvergedError` /
+  `CTMNotConvergedWarning` message calls it a two-state cycle and suggests
+  `ctm_mixing` between 0.5 and 0.9. Mixing does not cure every cycle, and
+  it costs sweeps where the plain forward converges. Measured on warm starts
+  from the symmetric 2-site XXZ benchmark (D=3, χ=16, S5 checkpoints 40–49):
+  of 16 forwards that converge with and without mixing, β=0.5 needed 3.9×
+  the sweeps in total (1.6–8.3× per forward; same energy to 6e-10). Of the
+  two forwards that cycle without mixing, one (the step-51 forward)
+  converged in 10 sweeps for β from 0.4 to 0.9 but still cycled at β=0.3;
+  the other still cycled for every β from 0.5 to 0.9. So turn mixing on
+  where a cycle is reported, not as a default.
 - Mixing does not cure a forward that wanders without a sign pattern (the
   χ=14 case of #1060).
 
@@ -400,7 +492,7 @@ During the run, the optimizer re-checks the layout at every step boundary
 **1-site:**
 
 - ``ctm_tensor(A, chi, ...)`` — general 4-move CTM.
-- ``ctm_tensor_c4v(A, chi, ...)`` — C4v single-move CTM.
+- ``ctm_tensor_c4v(A, chi, ...)`` — C4v single-move CTM (a 2-sublattice sweep on charged input).
 - ``compute_energy_ctm_tensor(A, env, H, d)`` — energy from CTM environment.
 
 **2-site:**

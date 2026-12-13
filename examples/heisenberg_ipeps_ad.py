@@ -15,7 +15,9 @@ Two configurations are compared:
 Both use simple update (SU) initialization and C4v symmetry enforcement.
 
 The exact ground-state energy per site is E/N ~ -0.6694 (QMC reference).
-At D=2, chi=8, the best variational energy is E ~ -0.6625.
+With C4v enforced, as here, D=2 gives E ~ -0.6602 (the chi=16 C4v optimum is
+-0.660231).  The unconstrained 1x1 ansatz reaches -0.6625143 by breaking C4v
+(#1072).
 
 Usage::
 

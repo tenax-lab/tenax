@@ -20,15 +20,17 @@ Reference:
 
 from __future__ import annotations
 
+import math
 import warnings
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
+from tenax.algorithms import _einsum_compat
 from tenax.algorithms.ipeps_config import CTMEnvironment, iPEPSConfig
-from tenax.algorithms.ipeps_ctm_convergence import ctm_2site
-from tenax.algorithms.ipeps_rdm import compute_energy_ctm_2site
+from tenax.algorithms.ipeps_ctm_convergence import _ctm_2site_via_2x2
+from tenax.algorithms.ipeps_rdm import _raw_rdm_peak_entries, compute_energy_ctm_2site
 from tenax.algorithms.ipeps_simple_update import (
     _make_trotter_gate_tensor,
     _simple_update_checkerboard_sweep,
@@ -489,9 +491,14 @@ def ipeps(
 
     1. Simple update (imaginary time evolution) -- apply ``exp(-dt * H_bond)``
        on each bond, SVD-truncate to D, update lambda matrices.
-    2. CTM environment computation -- initialise and iteratively absorb
-       rows/columns until convergence.
-    3. Compute energy per site using the CTM environment.
+    2. CTM environments of the pair -- the 2x2 recipe of
+       :func:`ctm_tensor_2site`, with ``config.ctm``'s ``chi``, ``max_iter``,
+       ``conv_tol``, ``renormalize`` and ``min_iter``.
+    3. Energy per site -- half the sum of the four bond energies of the cell.
+
+    Until 0.9.3 steps 2-3 used a legacy 2-site CTM whose two environments did
+    not share a basis, so the energy moved with the bond gauge of the pair,
+    and summed only the two bonds that start on ``A``.
 
     Args:
         hamiltonian_gate: The 2-site Hamiltonian as a 4-leg tensor of shape
@@ -510,7 +517,21 @@ def ipeps(
 
     Returns:
         ``(energy_per_site, (A, B), (env_A, env_B))``, or
-        ``(None, (A, B), None)`` with ``compute_energy=False``.
+        ``(None, (A, B), None)`` with ``compute_energy=False``.  ``env_A`` and
+        ``env_B`` are raw-array ``CTMEnvironment`` named tuples, each field with
+        its legs in the order ``CTMTensorEnv`` documents.
+
+    Raises:
+        TypeError: If ``initial_peps`` is neither a tuple nor ``None``.
+        ValueError: If a site of ``initial_peps`` has virtual bonds other than
+            ``config.max_bond_dim`` on the default simple-update path (#890).
+            Also on CPU with ``compute_energy=True``, before the simple
+            update, if the largest array of the energy step,
+            max(D^8 d^2, chi^2 D^6, chi^2 D^2 d^2, d^4) entries for
+            ``chi = config.ctm.chi`` and ``D = config.max_bond_dim``, has
+            2**31 entries or more (#1193).  Use a smaller chi or D, or a GPU;
+            or pass ``compute_energy=False``, which returns the simple-update
+            state with no CTM, no energy and no size check.
     """
     if initial_peps is not None and not isinstance(initial_peps, tuple):
         raise TypeError(
@@ -543,6 +564,23 @@ def ipeps(
         B_data = jax.random.normal(key_B, (D, D, D, D, d))
         A = _wrap_as_dense_tensor(A_data)
         B = _wrap_as_dense_tensor(B_data)
+
+    # On CPU the energy step refuses a contraction of 2**31 entries or more
+    # (#1193).  Its largest array follows from chi, D and d, so refuse here,
+    # before the simple update, and not after the whole run.  The run goes
+    # where a committed site or gate is, so the platform test reads all three.
+    if compute_energy and _einsum_compat._on_cpu((A, B, hamiltonian_gate)):
+        chi = config.ctm.chi
+        size = _raw_rdm_peak_entries(chi, D, d)
+        if size >= _einsum_compat._CPU_SIZE_LIMIT:
+            raise ValueError(
+                f"ipeps(): at chi={chi}, D={D} and d={d}, the largest array of "
+                f"the energy step has {size:,d} entries, 2**31 or more.  XLA on "
+                "CPU returns zeros, and raises no error, when it transposes "
+                "some arrays this large (#1193), so the energy step refuses "
+                "it.  Use a smaller chi or D, or a GPU; or pass "
+                "compute_energy=False to get the simple-update state alone."
+            )
 
     # Normalize
     norm_A = float(A.norm())
@@ -585,10 +623,15 @@ def ipeps(
     if not compute_energy:
         return None, (A, B), None
 
-    # CTM environment (uses dense arrays)
+    # CTM environments (uses dense arrays): the 2x2 recipe of ctm_tensor_2site,
+    # as raw CTMEnvironments in the leg order compute_energy_ctm_2site
+    # contracts.  The legacy 2-site sweep it replaced in 0.9.3 gave energies
+    # that moved with the bond gauge (tests/test_ipeps_2site_energy.py).
     A_dense = A.todense()
     B_dense = B.todense()
-    env_A, env_B, ctm_info = ctm_2site(A_dense, B_dense, config.ctm, return_meta=True)
+    env_A, env_B, ctm_info, ctm_detail = _ctm_2site_via_2x2(
+        A_dense, B_dense, config.ctm, return_meta=True, _return_detail=True
+    )
 
     # #839: this return signature has no slot for convergence status, and the
     # energy below is computed from the environment either way -- so an
@@ -598,15 +641,32 @@ def ipeps(
     # deliberately small max_iter), and raising would break every such caller.
     # Same policy as ``check_ctm_env`` for a collapsed environment (#747).
     if not bool(ctm_info.converged):
+        diff = float(ctm_info.diff)
+        if math.isinf(diff) and ctm_info.n_iter >= 2:
+            # #898: every sweep after the first compares the corner spectra,
+            # and the helper runs no hold test and no QR warm-up, so an
+            # infinite criterion here means a compared spectrum could not show
+            # change: rank <= 1 below what the state can reach, or zero or
+            # non-finite.  Whether more sweeps can help differs per corner,
+            # and only the loop knows which corners recovered, which are
+            # broken, and whether chi=1 forces rank 1: quote its diagnosis.
+            advice = (
+                f". The CTM loop reports (A is site (0, 0), B is site "
+                f"(1, 0)): {ctm_detail}"
+            )
+        else:
+            advice = (
+                " and may not be a converged value -- it can move with "
+                "max_iter. Raise max_iter, or measure the returned pair with "
+                "ctm_tensor_2site(A, B, chi, ...), which warns with the loop's "
+                "own diagnosis (strict=True raises instead)."
+            )
         warnings.warn(
             f"CTM did not converge in ipeps(): ran the full "
             f"max_iter={config.ctm.max_iter} sweeps at chi={config.ctm.chi} "
             f"without reaching conv_tol={config.ctm.conv_tol:g} (final "
-            f"criterion {float(ctm_info.diff):.3g}). The returned energy is "
-            f"computed from that environment and may not be a converged "
-            f"value -- it can move with max_iter. Raise max_iter, or call "
-            f"ctm_2site(..., return_meta=True) to inspect convergence "
-            f"directly.",
+            f"criterion {diff:.3g}). The returned energy is computed from that "
+            f"environment{advice}",
             UserWarning,
             stacklevel=2,
         )

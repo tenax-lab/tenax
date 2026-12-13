@@ -92,7 +92,9 @@ def _fast_multisite_config(*, return_history: bool, num_steps: int = 3) -> iPEPS
     return iPEPSConfig(
         max_bond_dim=2,
         unit_cell=checkerboard(),
-        ctm=CTMConfig(chi=4, max_iter=5),
+        # As in _fast_config: max_iter=5 never reaches min_iter=10, and since
+        # #1228 the multisite final energy refuses that unconverged CTM too.
+        ctm=CTMConfig(chi=4, max_iter=30),
         gs_num_steps=num_steps,
         gs_learning_rate=1e-2,
         gs_implicit_ad=False,

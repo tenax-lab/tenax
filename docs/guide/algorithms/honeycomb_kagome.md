@@ -4,6 +4,17 @@ Tenax has a native CTM for honeycomb iPEPS and a differentiable iPESS pipeline
 for the kagome lattice. Both build on the square-lattice machinery described in
 {doc}`ipeps`, {doc}`ctm` and {doc}`ipeps_ad_paths`.
 
+`optimize_gs_ad` does not take `honeycomb()`, `kagome()` or `triangular()` as a
+`unit_cell`. Its multisite energy sums each site's right and bottom neighbour in
+`Lattice.neighbor_map`, which is the square lattice coloured by that map, and has
+no term for their other bonds. On `kagome()` a uniform D=2 state gave the
+square-lattice energy to 6e-17, so a "kagome" run optimised the square-lattice
+model (#1004). Since 0.9.3 `optimize_gs_ad` raises `NotImplementedError` for a
+`Lattice` whose non-empty `bonds` are not exactly those right/bottom pairs; use
+the paths on this page instead. The check compares bond types, so a cell that
+drops some copies of a bond, such as a brick wall on a 2x2 cell, passes and is
+optimised as the full square lattice. `ctm_multisite` still takes any `Lattice`.
+
 ## Honeycomb iPEPS CTM (native rank-4)
 
 Native rank-4 CTMRG for honeycomb iPEPS — six corners, three edge
@@ -193,3 +204,22 @@ gates `CTMConfig` at entry on the implicit-AD invariants
 (`projector_method='svd'`, `forward_gauge` in `('phase', 'bond_phase')` —
 the `'auto'` default resolves to `'bond_phase'` —
 `ctm_conv_method='elementwise'`).
+
+### Unconverged CTM forwards
+
+Both PESS optimizers apply `CTMConfig.on_unconverged` to every CTM forward
+they use (#1084), as `optimize_gs_ad` does (see "Unconverged CTM forwards"
+in [iPEPS AD paths](ipeps_ad_paths.md)):
+
+| Forward | `"raise"` (default) | `"warn"` |
+|---|---|---|
+| initial energy, each step's gradient | `CTMNotConvergedError` stops the run | warn, continue |
+| line-search φ probe | scored `+inf`, so rejected | warn, keep it |
+| Hager-Zhang dφ probe | ends the line search at its best converged φ point | warn, keep it |
+| multisite warm-start refresh | does not replace the cached env (cached on a cold start) | warn, likewise |
+
+The error names the forward in `.site` (`"initial_energy"`, `"gradient"`)
+and the 1-based L-BFGS step in `.step`. These optimizers have no rollback,
+so a raise ends the run without a result. If every probe of a line search
+is rejected, the step makes no progress and the run ends, as on a failed
+line search.

@@ -69,23 +69,22 @@ plus the ``"auto"`` default that picks one per path:
 | Value | Description |
 |-------|-------------|
 | ``"auto"`` (default) | Resolved per path: ``"bond_phase"`` on the fused implicit-AD path (no ``chi_ramp``, ``ctm_ad_mode=None``), ``"phase"`` everywhere else. |
-| ``"phase"`` | variPEPS-style Frobenius normalization + phase fixing. Cheapest gauge fix. What ``"auto"`` resolves to on explicit AD, where ``optimize_gs_ad``'s explicit energy applies no forward gauge, so it has no effect (#1074). |
+| ``"phase"`` | variPEPS-style Frobenius normalization + phase fixing. Cheapest gauge fix. Refused on explicit AD, where ``optimize_gs_ad``'s explicit energy applies no forward gauge (#1074). |
 | ``"bond_phase"`` | ``"phase"`` plus a per-chi-index sign/phase aligned to the previous environment (#841); removes the per-index Z2 sign 2-cycle the SVD projectors re-draw each sweep. Implicit AD only; what ``"auto"`` runs there. |
 | ``"qr"`` | Legacy QR decomposition on each corner with sign-fixed diagonal. Fast and stable for simple update and forward-only CTM. |
-| ``"sigma"`` | Transfer-matrix eigenvector alignment via power iteration. Required for element-wise convergence at large chi (1-site path). Under ``optimize_gs_ad`` it is refused on implicit AD and has no effect on explicit AD (#1074). |
+| ``"sigma"`` | Transfer-matrix eigenvector alignment via power iteration. Required for element-wise convergence at large chi (1-site path). ``optimize_gs_ad`` refuses it on both AD paths (#808, #1074). |
 | ``"none"`` | No gauge fix. Diagnostic / benchmark mode only. |
 
 **Forward gauge default**: ``forward_gauge`` defaults to ``"auto"``, which
 runs ``"bond_phase"`` on the implicit-AD path and resolves to ``"phase"`` on
 the explicit path, where ``optimize_gs_ad``'s explicit energy applies no
-forward gauge (#1074) — the implicit-AD
+forward gauge and refuses any other value (#1074) — the implicit-AD
 path in fact *requires* one of those two and validates it
 (``projector_method`` in ``("svd", "qr")``, ``forward_gauge`` in
 ``("phase", "bond_phase")``, ``ctm_conv_method="elementwise"``). There is **no
 silent gauge promotion**: if you set ``forward_gauge="phase"``, ``"sigma"`` or
-``"none"`` explicitly, that choice is passed through as-is (the implicit path
-then refuses ``"sigma"`` and ``"none"``; the explicit-AD energy applies none
-of them, #1074).
+``"none"`` explicitly, implicit AD takes that choice as-is (and then refuses
+``"sigma"`` and ``"none"``); explicit AD refuses all three (#1074).
 
 See {doc}`ipeps_ad_paths` for the complete post-PR-#291 recommended
 configuration, benchmark results, and the split between the explicit-AD
@@ -120,23 +119,27 @@ H_bond = (
 config = iPEPSConfig(
     max_bond_dim=2,
     num_imaginary_steps=200,
-    dt=0.01,
+    dt=0.05,  # dt=0.01 has not reached the ground state by 200 steps (E > 0)
     ctm=CTMConfig(chi=10, max_iter=50),
 )
 
-energy, peps, env = ipeps(H_bond, initial_peps=None, config=config)
-print(f"Energy per site: {energy:.6f}")
+energy, (A, B), (env_A, env_B) = ipeps(H_bond, initial_peps=None, config=config)
+print(f"Energy per site: {energy:.6f}")  # -0.656790
 ```
 
 ## Result
 
-`ipeps()` returns a 3-tuple:
+`ipeps()` always runs the 2-site checkerboard simple update and returns a
+3-tuple (it does not read `iPEPSConfig.unit_cell`, which only selects the
+`optimize_gs_ad` ansatz):
 
 | Element | Type | Description |
 |---------|------|-------------|
 | `energy` | `float` | Energy per site |
-| `peps` | `TensorNetwork` | Optimised PEPS (1x1 unit cell) |
-| `env` | `CTMEnvironment` | Converged CTM environment tensors |
+| `(A, B)` | `tuple[DenseTensor, DenseTensor]` | Site tensors of the two sublattices |
+| `(env_A, env_B)` | `tuple[CTMEnvironment, CTMEnvironment]` | CTM environments, not necessarily converged: `ipeps()` warns when its CTM did not converge |
+
+With `compute_energy=False` it returns `(None, (A, B), None)`.
 
 ## CTMEnvironment
 
@@ -147,21 +150,68 @@ The `CTMEnvironment` named tuple contains the 8 environment tensors:
 
 ## Using CTM standalone
 
-The `ctm()` function can be called independently to compute the
-environment for an existing PEPS tensor:
+`ctm_tensor()` computes the environment of one site tensor `A` repeated on
+every site: a `DenseTensor` or `SymmetricTensor` with 5 legs
+`(u, d, l, r, phys)`, such as the tensor that `optimize_gs_ad()` returns with
+`unit_cell="1x1"`. A checkerboard pair `(A, B)` needs
+`ctm_tensor_2site(A, B, chi, ...)` instead. `ipeps()` always returns such a
+pair, and so does `optimize_gs_ad()` with `unit_cell="2site"`. `ctm_tensor` on
+`A` alone measures the uniform state of `A`, and it raises no error. A raw
+`(D, D, D, D, d)` array `data` becomes a site tensor with
+`DenseTensor(data, indices)`, where the five `TensorIndex` legs are labelled
+`u`, `d`, `l`, `r`, `phys` with flows `OUT`, `IN`, `OUT`, `IN`, `IN`:
 
 ```python
-from tenax import ctm, CTMConfig
+import numpy as np
+from tenax import DenseTensor, FlowDirection, TensorIndex, U1Symmetry
 
-env = ctm(A_tensor, CTMConfig(chi=20, max_iter=100))
+D, d = data.shape[0], data.shape[4]
+sym = U1Symmetry()
+# A dense tensor carries no symmetry, so every charge is zero.
+charges = np.zeros(D, dtype=np.int32)
+phys_charges = np.zeros(d, dtype=np.int32)
+indices = (
+    TensorIndex.from_charges(sym, charges.copy(), FlowDirection.OUT, label="u"),
+    TensorIndex.from_charges(sym, charges.copy(), FlowDirection.IN, label="d"),
+    TensorIndex.from_charges(sym, charges.copy(), FlowDirection.OUT, label="l"),
+    TensorIndex.from_charges(sym, charges.copy(), FlowDirection.IN, label="r"),
+    TensorIndex.from_charges(sym, phys_charges.copy(), FlowDirection.IN, label="phys"),
+)
+A = DenseTensor(data, indices)
+```
+
+```python
+from tenax import compute_energy_ctm_tensor, ctm_tensor
+
+env, _eps_T, info = ctm_tensor(A, chi=20, max_iter=100, return_meta=True)
+if not info.converged:
+    print(f"not converged after {info.n_iter} sweeps, diff {info.diff:.2e}")
+E = compute_energy_ctm_tensor(A, env, hamiltonian_gate, d=2)
+```
+
+```{warning}
+`ctm()` is deprecated since 0.9.3 and emits a `DeprecationWarning`. It now runs
+`ctm_tensor(recipe="2x2")` and returns the raw-array `CTMEnvironment` it always
+returned, so its environments changed in 0.9.3. The 1-site sweep it ran before
+often did not converge: on the Ising PEPS at beta=0.2, where C(1,0) has
+Onsager's exact value, it stopped at chi=12, 16 and 32 without converging, with
+C(1,0) errors of 7.6e-4, 4.3e-4 and 4.3e-4. The 2x2 recipe converges at the
+same chi and agrees with Onsager's exact value to roundoff (below 1e-15). Three
+behaviours differ from before:
+
+- `ctm()` does not run under `jax.jit`, because `ctm_tensor` is a Python loop.
+- `initial_env` raises `ValueError`, because `ctm_tensor` has no warm start.
+- A `CTMConfig.projector_method` other than `"svd"` is ignored with a
+  `UserWarning`, because the 2x2 recipe always uses Fishman SVD.
 ```
 
 ## 2-site checkerboard unit cell
 
 A single-site unit cell cannot capture antiferromagnetic (Néel) order
-because both sublattices share the same tensor. Setting
-`unit_cell="2site"` in `iPEPSConfig` uses a 2-site checkerboard unit cell
-with independent tensors $A$ (sublattice 0) and $B$ (sublattice 1).
+because both sublattices share the same tensor. The 2-site checkerboard
+unit cell has independent tensors $A$ (sublattice 0) and $B$ (sublattice 1).
+Simple update (`ipeps()`) always uses it; for `optimize_gs_ad`, select it
+with `unit_cell="2site"` in `iPEPSConfig`.
 
 On the checkerboard every neighbour of $A$ is $B$ and vice versa, which
 is the minimal unit cell for Néel-ordered states.
@@ -186,10 +236,9 @@ config = iPEPSConfig(
     num_imaginary_steps=200,
     dt=0.05,
     ctm=CTMConfig(chi=10, max_iter=40),
-    unit_cell="2site",
 )
-energy, peps, (env_A, env_B) = ipeps(gate, None, config)
-print(f"Energy per site: {energy:.6f}")  # ~ -0.63
+energy, (A, B), (env_A, env_B) = ipeps(gate, None, config)
+print(f"Energy per site: {energy:.6f}")  # -0.656790
 ```
 
 The checkerboard has **four** inequivalent bonds — `A.r<->B.l`, `B.r<->A.l`,
@@ -216,10 +265,16 @@ anisotropic model (`Jx != Jy`) cannot be expressed today regardless of this
 flag — setting it would silently evolve the uniform model. Per-bond
 gates are #883.
 
-The energy `ipeps()` reports comes from the legacy 2-site CTM, which does not
-converge on a genuinely entangled state — it sits ~0.02 above the truth. For an
-accurate number, measure the returned state with `ctm_tensor(recipe="2x2")`
-(D=2 gives −0.65933, χ-converged).
+`ipeps()` measures the returned pair with the 2x2 recipe of `ctm_tensor_2site`
+at `config.ctm.chi`, and reports half the sum of the four bond energies of the
+cell. The example above prints −0.656790, and the energy is −0.6567903814 at
+χ = 10, 16, 24 and 32 (`conv_tol=1e-10`). Before 0.9.3 the same example printed
+−0.630276, with the warning "CTM did not converge in ipeps()": `ipeps()`
+measured with a legacy 2-site CTM whose two environments did not share a basis,
+so its energy moved with the bond gauge of the pair, and it summed only the two
+bonds that start on `A`. The −0.65933 that this guide gave as the accurate
+number came from `ctm_tensor` on `A` alone, which measures the uniform state of
+`A`, a different state (#900).
 
 When you want only the simple-update state — as a warm start or fixture — skip
 that measurement entirely:
@@ -270,29 +325,38 @@ gauge handed to a CTM.
 This corrects the *weights*, not simple update's dynamics; it does not change
 the state `ipeps()` converges to.
 
-### `ctm_2site()` -- standalone 2-site CTM
+### `ctm_tensor_2site()` -- standalone 2-site CTM
 
-Compute CTM environments for an existing 2-site iPEPS:
+`ctm_tensor_2site(A, B, chi, ...)` computes the environments of a checkerboard
+pair `(A, B)` of `DenseTensor` or `SymmetricTensor` site tensors, such as the
+pair `ipeps()` returns:
 
 ```python
-from tenax import ctm_2site, CTMConfig
+from tenax import compute_energy_ctm_tensor_2site, ctm_tensor_2site
 
-env_A, env_B = ctm_2site(A, B, CTMConfig(chi=20, max_iter=100))
+env_A, env_B = ctm_tensor_2site(A, B, chi=20, max_iter=100)
+E = compute_energy_ctm_tensor_2site(A, B, env_A, env_B, H_bond, d=2)
 ```
 
-> **Note:** ``ctm_2site()`` is the legacy dense CTM used internally by
-> simple update (``ipeps()``).  For AD-based optimization, use
-> ``optimize_gs_ad()`` with ``unit_cell="2site"`` — it routes through
-> the Tensor-protocol multisite CTM which supports both ``DenseTensor``
-> and ``SymmetricTensor``.
+It warns when the environments are not converged; `strict=True` raises
+`CTMNotConvergedError` instead (see the CTM guide).
 
-| Argument | Type | Description |
-|----------|------|-------------|
-| `A` | `jax.Array` | Site tensor for sublattice A, shape `(D, D, D, D, d)` |
-| `B` | `jax.Array` | Site tensor for sublattice B, shape `(D, D, D, D, d)` |
-| `config` | `CTMConfig` | CTM configuration |
+```{warning}
+`ctm_2site()` is deprecated since 0.9.3 and emits a `DeprecationWarning`. It now
+runs the 2x2 recipe of `ctm_tensor_2site` and returns the raw-array
+`CTMEnvironment` pair it always returned, so its environments changed in 0.9.3.
+The sweep it ran before built each sublattice's new boundary from that
+sublattice's own corners and edges, with a projector of its own, so the two
+environments did not share a basis at the A|B seams: on three D=2 simple-update
+states, each in two bond gauges at χ = 6 and 8, the energy of `ipeps()` ranged
+from −0.7815 to +0.8171, while `ctm_tensor_2site` agreed with the 1-site CTM of
+each state to 4e-11. Three behaviours differ from before:
 
-Returns a tuple `(env_A, env_B)` of `CTMEnvironment` named tuples.
+- `ctm_2site()` does not run under `jax.jit`, because the 2x2 recipe is a Python loop.
+- A `CTMConfig.projector_method` other than `"svd"` is ignored with a
+  `UserWarning`, because the 2x2 recipe always uses Fishman SVD.
+- With `return_meta=True`, the fields of `info` are Python scalars, not JAX arrays.
+```
 
 ### `compute_energy_ctm_2site()` -- 2-site energy
 
@@ -305,8 +369,13 @@ from tenax import compute_energy_ctm_2site
 energy = compute_energy_ctm_2site(A, B, env_A, env_B, H_bond, d=2)
 ```
 
-The energy includes one horizontal and one vertical bond per site:
-$E/\text{site} = E_h + E_v$.
+The cell has four bonds, `A.r–B.l`, `B.r–A.l`, `A.d–B.u` and `B.d–A.u`, and two
+sites, so $E/\text{site} = \tfrac{1}{2}\,(E_h^{AB} + E_h^{BA} + E_v^{AB} + E_v^{BA})$.
+Before 0.9.3 this function summed only the two bonds that start on `A` (#493
+fixed the same count in `compute_energy_ctm_tensor_2site`): singlets on every
+`A.r–B.l` bond then read −0.75 per site instead of −0.375. `A` and `B` are raw
+arrays (`A.todense()` for the tensors `ipeps()` returns); `env_A` and `env_B`
+are raw-array `CTMEnvironment`s, as `ipeps()` returns them.
 
 ### AD ground-state optimization
 
@@ -360,8 +429,8 @@ The outer loop stops when ``gs_conv_criterion`` is met, or after
 
 | Criterion | Stops when | Notes |
 |-----------|------------|-------|
-| ``"grad_norm"`` (default since v0.8.4) | ``‖∇E‖₂ < gs_grad_norm_tol`` (``1e-5``) | Stationarity test; variPEPS's outer criterion |
-| ``"dE"`` (default before v0.8.4, deprecated) | ``\|E_k − E_{k−1}\| < gs_conv_tol`` (``1e-8``) | Also fires when a line search barely moves or right after a stall rollback, with ``‖∇E‖`` still large |
+| ``"grad_norm"`` (default since v0.9.0) | ``‖∇E‖₂ < gs_grad_norm_tol`` (``1e-5``) | Stationarity test; variPEPS's outer criterion |
+| ``"dE"`` (default before v0.9.0, deprecated) | ``\|E_k − E_{k−1}\| < gs_conv_tol`` (``1e-8``) | Also fires when a line search barely moves or right after a stall rollback, with ``‖∇E‖`` still large |
 | ``"both"`` | both of the above | Most conservative |
 
 ``‖∇E‖₂`` is the L2 norm of the raw (unpreconditioned) Euclidean gradient
@@ -369,7 +438,7 @@ with respect to the optimizer's parameters — the C4v basis coefficients when
 ``gs_c4v=True``, the site tensors otherwise. A run that exhausts
 ``gs_num_steps`` returns its best state with ``converged=False`` in the
 history; a non-finite gradient never counts as convergence. To restore the
-pre-v0.8.4 behaviour, pass ``gs_conv_criterion="dE"`` (it emits a
+pre-v0.9.0 behaviour, pass ``gs_conv_criterion="dE"`` (it emits a
 ``DeprecationWarning``).
 
 #### Optimizer selection
@@ -434,12 +503,11 @@ manageable, and the backward pass avoids the implicit-diff linear solve
 entirely.
 
 ```{note}
-``forward_gauge`` defaults to ``"auto"``, which resolves to ``"phase"`` on
-this explicit path. Under ``optimize_gs_ad`` the explicit energy
-(``ctm_energy_explicit``) applies no forward gauge, so the setting has no
-effect here; only the legacy ``ad_utils`` entry points apply it. The
-phase-vs-sigma benchmark in {doc}`ipeps_ad_paths` predates this routing
-(#1074).
+Leave ``forward_gauge`` at ``"auto"`` on this explicit path. Under
+``optimize_gs_ad`` the explicit energy (``ctm_energy_explicit``) and its
+forwards apply no forward gauge, so any other value raises
+``NotImplementedError`` (#1074); only the legacy ``ad_utils`` entry points
+apply the setting.
 ```
 
 #### CTM convergence tolerance schedule

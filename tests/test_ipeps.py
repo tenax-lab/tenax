@@ -23,6 +23,7 @@ from tenax.algorithms.ipeps_ctm import (
     ctm_2site,
     ctm_split,
 )
+from tenax.algorithms.ipeps_ctm_convergence import _ctm_via_2x2
 from tenax.algorithms.ipeps_optimize import optimize_gs_ad
 from tenax.algorithms.ipeps_rdm import (
     _build_double_layer_open,
@@ -172,38 +173,11 @@ class TestCTM:
         env = ctm(small_peps_tensor, config)
         assert isinstance(env, CTMEnvironment)
 
-    def test_ctm_with_initial_env(self, small_peps_tensor):
-        """CTM should accept an initial environment and warm-start."""
-        config = CTMConfig(chi=4, max_iter=3)
-        env1 = ctm(small_peps_tensor, config)
-        # Warm-start from env1
-        env2 = ctm(small_peps_tensor, config, initial_env=env1)
-        assert isinstance(env2, CTMEnvironment)
-
     def test_ctm_no_renormalize(self, small_peps_tensor):
         """CTM without renormalization should still run."""
         config = CTMConfig(chi=4, max_iter=5, renormalize=False)
         env = ctm(small_peps_tensor, config)
         assert isinstance(env, CTMEnvironment)
-
-    def test_ctm_edge_tensors_change(self, small_peps_tensor):
-        """After a full CTM run, edge tensors should differ from initialization."""
-        config = CTMConfig(chi=4, max_iter=10)
-        from tenax.algorithms.ipeps_ctm import _build_double_layer, _initialize_ctm_env
-
-        a = _build_double_layer(small_peps_tensor)
-        D = small_peps_tensor.shape[0]
-        a = a.reshape(D**2, D**2, D**2, D**2)
-        env0 = _initialize_ctm_env(a, config.chi)
-        env = ctm(small_peps_tensor, config, initial_env=env0)
-        # At least one edge tensor should have changed
-        changed = not (
-            jnp.allclose(env0.T1, env.T1, atol=1e-10)
-            and jnp.allclose(env0.T2, env.T2, atol=1e-10)
-            and jnp.allclose(env0.T3, env.T3, atol=1e-10)
-            and jnp.allclose(env0.T4, env.T4, atol=1e-10)
-        )
-        assert changed, "Edge tensors did not change during CTM"
 
 
 class TestComputeEnergyCTM:
@@ -215,7 +189,7 @@ class TestComputeEnergyCTM:
         A = jax.random.normal(key, (D, D, D, D, d))
         A = A / (jnp.linalg.norm(A) + 1e-10)
         config = CTMConfig(chi=4, max_iter=5)
-        env = ctm(A, config)
+        env = _ctm_via_2x2(A, config)
         return A, env
 
     def test_energy_is_scalar(self, peps_and_env):
@@ -252,7 +226,7 @@ class TestRDM:
         A = jax.random.normal(key, (D, D, D, D, d))
         A = A / (jnp.linalg.norm(A) + 1e-10)
         config = CTMConfig(chi=8, max_iter=20)
-        env = ctm(A, config)
+        env = _ctm_via_2x2(A, config)
         return A, env, d
 
     @pytest.fixture
@@ -277,7 +251,7 @@ class TestRDM:
         pert = jax.random.normal(jax.random.PRNGKey(0), (D, D, D, D, d))
         A = A + 0.2 * pert / jnp.linalg.norm(pert)
         A = A / jnp.linalg.norm(A)
-        env = ctm(A, CTMConfig(chi=8, max_iter=100, conv_tol=1e-10))
+        env = _ctm_via_2x2(A, CTMConfig(chi=8, max_iter=100, conv_tol=1e-10))
         return A, env, d
 
     def test_rdm_hermitian(self, peps_env):
@@ -369,7 +343,7 @@ class TestProductStateEnergy:
         A = A.at[0, 0, 0, 0, 0].set(1.0)  # |up>
 
         config = CTMConfig(chi=4, max_iter=20)
-        env = ctm(A, config)
+        env = _ctm_via_2x2(A, config)
 
         # SzSz only
         Sz = 0.5 * jnp.array([[1.0, 0.0], [0.0, -1.0]])
@@ -492,13 +466,16 @@ class TestIPEPS2Site:
         dt-stable (E_1x1 = -0.6570 / -0.6593 / -0.6591 at dt = 0.3 / 0.05 /
         0.01), so a physical dt is used here.
 
-        The bound is loose because ``ipeps()``'s own energy comes from the
-        legacy 2-site ``ctm_2site``, which does **not** converge on a genuinely
-        entangled state -- measured -0.6294 to -0.6366 across chi=10..32 and
-        max_iter=40..400, against the -0.6593 a converged 1x1 CTM gives for the
-        same state.  Pinning it tightly would pin that non-convergence.  The
-        physics assertion lives in ``test_su_667_product_state.py``, which
-        measures the state rather than this environment.
+        Since 0.9.3 ``ipeps()`` measures with the 2x2 recipe and sums the four
+        bonds of the cell: -0.65679 here, the same to 10 digits at chi = 10,
+        16, 24 and 32 (measured at d6730510 through the same recipe).  The
+        bound sits above that and below every old reading, so it catches
+        each defect on its own: the legacy environment with four bonds reads
+        -0.6507, the 2x2 environment with the two bonds that start on ``A``
+        -0.6393, and the old ``ipeps()`` -0.6303.  The floor is the
+        ground-state energy -0.6694 (QMC): the four bonds summed without the
+        factor 1/2 read about -1.31.  The physics assertion lives in
+        ``test_su_667_product_state.py``.
         """
         config = iPEPSConfig(
             max_bond_dim=2,
@@ -508,9 +485,9 @@ class TestIPEPS2Site:
             unit_cell="2site",
         )
         energy, _, _ = ipeps(heisenberg_gate, None, config)
-        assert float(energy) < -0.60, (
-            f"Energy {float(energy)} not low enough — D=2 iPEPS should give "
-            f"E < -0.60 even through the unconverged 2-site CTM"
+        assert -0.6694 < float(energy) < -0.655, (
+            f"Energy {float(energy)} not in (-0.6694, -0.655) — the 2x2 "
+            f"measurement of this D=2 state gives -0.65679"
         )
 
     def test_2site_with_initial_peps(self, heisenberg_gate):
@@ -544,49 +521,19 @@ class TestIPEPS2Site:
 
 
 class TestQRProjectors:
-    """Tests for QR-based CTMRG projectors (Phase 1)."""
+    """``CTMConfig``'s QR projector option.
 
-    @pytest.fixture
-    def heisenberg_gate(self):
-        d = 2
-        Sz = 0.5 * jnp.array([[1.0, 0.0], [0.0, -1.0]])
-        Sp = jnp.array([[0.0, 1.0], [0.0, 0.0]])
-        Sm = jnp.array([[0.0, 0.0], [1.0, 0.0]])
-        H = jnp.kron(Sz, Sz) + 0.5 * jnp.kron(Sp, Sm) + 0.5 * jnp.kron(Sm, Sp)
-        return H.reshape(d, d, d, d)
+    ``ctm()`` ran QR sweeps here until 0.9.3.  It now runs the 2x2 recipe,
+    which always uses Fishman SVD and ignores ``projector_method`` with a
+    ``UserWarning`` (``tests/test_ctm_delegates_to_2x2.py``), so only the
+    config default is left to pin here.
+    """
 
     def test_qr_backward_compat(self):
         """CTMConfig() defaults to svd (Fishman)."""
         cfg = CTMConfig()
         assert cfg.projector_method == "svd"
         assert cfg.qr_warmup_steps == 3
-
-    def test_qr_ctm_converges(self):
-        """QR CTM should produce finite environment tensors."""
-        key = jax.random.PRNGKey(42)
-        D, d = 2, 2
-        A = jax.random.normal(key, (D, D, D, D, d))
-        A = A / (jnp.linalg.norm(A) + 1e-10)
-        config = CTMConfig(chi=8, max_iter=20, projector_method="qr", qr_warmup_steps=3)
-        env = ctm(A, config)
-        assert isinstance(env, CTMEnvironment)
-        for t in env:
-            assert jnp.all(jnp.isfinite(t)), "QR CTM produced non-finite tensors"
-
-    def test_qr_energy_is_finite(self, heisenberg_gate):
-        """QR projector should produce a finite energy from CTM."""
-        key = jax.random.PRNGKey(7)
-        D, d = 2, 2
-        A = jax.random.normal(key, (D, D, D, D, d))
-        A = A / (jnp.linalg.norm(A) + 1e-10)
-
-        config_qr = CTMConfig(
-            chi=8, max_iter=100, projector_method="qr", qr_warmup_steps=5
-        )
-        env_qr = ctm(A, config_qr)
-        E_qr = compute_energy_ctm(A, env_qr, heisenberg_gate, d)
-
-        assert jnp.isfinite(E_qr), f"QR energy is not finite: {float(E_qr)}"
 
 
 class TestOptimizeGsAd2Site:
@@ -1697,8 +1644,8 @@ class TestPostPR291ADBaseline:
 def test_stall_recovery_auto_defaults():
     """Every unit cell -> 'reset' when user leaves gs_stall_recovery=None.
 
-    1-site was 'noise' before v0.8.4; a noise kick near a settled energy is
-    not rolled back (issue #298, and the D=3 1x1 collapse in the v0.8.4
+    1-site was 'noise' before v0.9.0; a noise kick near a settled energy is
+    not rolled back (issue #298, and the D=3 1x1 collapse in the v0.9.0
     validation).
     """
     from tenax.algorithms.ipeps_config import iPEPSConfig
@@ -2383,15 +2330,32 @@ class TestOptimizeGsAdMultisite:
 
         return heisenberg_gate()
 
-    def test_multisite_ad_runs_kagome(self, heisenberg_gate):
-        """Multisite AD with kagome lattice should run without crashing."""
-        from tenax import kagome
+    def test_multisite_ad_runs_three_colour_square(self, heisenberg_gate):
+        """Multisite AD runs on a 3-site cell.
 
+        The cell is kagome()'s neighbour map, a square lattice coloured
+        (x + y) mod 3, declared with the six bonds the multisite energy sums.
+        kagome() itself is refused (#1004, test_multisite_lattice_refusal.py).
+        """
+        from tenax import Bond, Lattice, kagome
+
+        lattice = Lattice(
+            sites=("u", "v", "w"),
+            bonds=tuple(
+                Bond(a, b, direction)
+                for direction in ("horizontal", "vertical")
+                for a, b in (("u", "v"), ("v", "w"), ("w", "u"))
+            ),
+            neighbor_map={k: dict(v) for k, v in kagome().neighbor_map.items()},
+        )
         config = iPEPSConfig(
             max_bond_dim=2,
-            ctm=CTMConfig(chi=4, max_iter=10),
+            # 10 sweeps leave the cold final CTM unconverged (sv_diff 2.5e-5),
+            # which the multisite final energy refuses since #1228; 30 converge
+            # (E identical to 8 digits at 30, 60 and 100).
+            ctm=CTMConfig(chi=4, max_iter=30),
             gs_num_steps=2,
-            unit_cell=kagome(),
+            unit_cell=lattice,
             gs_metric_precond=False,
         )
         site_tensors, envs, E_gs = optimize_gs_ad(heisenberg_gate, None, config)

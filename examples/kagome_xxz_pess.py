@@ -18,6 +18,7 @@ Usage::
 from __future__ import annotations
 
 import argparse
+import sys
 import time
 
 import jax
@@ -29,11 +30,12 @@ jax.config.update("jax_enable_x64", True)
 
 from tenax import (  # noqa: E402
     CTMConfig,
+    compute_energy_ctm_tensor,
+    ctm_tensor,
     iPEPSConfig,
     optimize_gs_ad,
 )
-from tenax.algorithms.ipeps_ctm import ctm  # noqa: E402
-from tenax.algorithms.ipeps_rdm import compute_energy_ctm  # noqa: E402
+from tenax.algorithms._ipeps_optimize_shared import _wrap_as_dense_tensor  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Kagome triangle Hamiltonian
@@ -571,15 +573,36 @@ def compute_pess_energy(
     lambdas: list,
     H_tri: np.ndarray,
     chi: int,
-) -> float:
-    """Compute energy per site via PESS -> iPEPS -> CTM.
+    *,
+    max_iter: int = 100,
+    energy_tol: float = 1e-8,
+) -> tuple[float, bool, str]:
+    """Compute energy per site via PESS -> iPEPS -> CTM, and certify the CTM.
 
     1. Map PESS to effective square-lattice iPEPS.
     2. Run CTM to get the environment.
     3. Compute energy using 2-site RDM with an effective 2-site gate.
+    4. Certify the CTM.
 
     For the Kagome lattice with 3 sites per triangle, the energy per site
     is E_triangle / 3.
+
+    ``pess_to_ipeps`` fills only ``r = 0``, so every horizontal bond carries
+    only index 0 and every CTM corner is rank 1 at any ``chi``.  For ``D > 1``
+    the corner criterion of ``ctm_tensor`` cannot certify a rank-1 corner
+    (#898): it reports ``converged=False`` at every budget.  The energy is
+    certified instead: the CTM runs again with ``max_iter + 1`` and with
+    ``2 * max_iter`` sweeps, and neither run may move the energy per site by
+    more than ``energy_tol``.  The first rerun sees a CTM cycle whose period
+    divides ``max_iter``, which the second misses; the second sees a slow
+    convergence, which a one-sweep change underestimates.
+
+    The energy check runs only when ``_r_leg_is_dummy`` finds the dummy leg
+    in the tensor.  Any other CTM that the corner criterion does not
+    certify is reported as not converged.  The check cannot see two cases.
+    An error can decay so slowly that ``2 * max_iter`` sweeps move the energy
+    by less than ``energy_tol``, while it is still wrong by more.  A cycle can
+    give the same energy, to ``energy_tol``, at all three budgets.
 
     Args:
         site_tensors: [S_a, S_b, S_c].
@@ -587,28 +610,73 @@ def compute_pess_energy(
         lambdas: 6 lambda vectors.
         H_tri: (8, 8) triangle Hamiltonian.
         chi: CTM bond dimension.
+        max_iter: CTM sweeps, at least 1.
+        energy_tol: Largest change of the energy per site, from ``max_iter``
+            to ``max_iter + 1`` and to ``2 * max_iter`` sweeps, that
+            certifies a CTM whose ``r`` leg is a dummy.
 
     Returns:
-        Energy per site (float).
+        ``(E/site, certified, notice)``: the energy per site after
+        ``max_iter`` sweeps, whether the CTM is certified, and a one-line
+        report.
+
+    Raises:
+        ValueError: If ``max_iter`` is less than 1.
     """
+    if max_iter < 1:
+        raise ValueError(f"max_iter must be at least 1, got {max_iter}")
     A = pess_to_ipeps(site_tensors, simplex_tensors, lambdas)
     d_eff = A.shape[4]
 
     # Build an effective 2-site gate: H_tri (x) I measures the triangle
     # Hamiltonian on the first super-site of each bond pair only.
-    # compute_energy_ctm returns E_h + E_v = 2*<H_tri>, correctly
+    # compute_energy_ctm_tensor returns E_h + E_v = 2*<H_tri>, correctly
     # accounting for the 2 triangles (up + down) per unit cell.
     # Dividing by 3 gives E/site = 2<H_tri>/3.
     H_eff = np.kron(H_tri, np.eye(d_eff))
-    H_eff_4leg = H_eff.reshape(d_eff, d_eff, d_eff, d_eff)
+    H_eff_4leg = jnp.array(H_eff.reshape(d_eff, d_eff, d_eff, d_eff))
 
-    config = CTMConfig(chi=chi, max_iter=100)
-    env = ctm(A, config)
+    A_t = _wrap_as_dense_tensor(A)
 
-    E = compute_energy_ctm(A, env, jnp.array(H_eff_4leg), d_eff)
-    E_per_site = float(E) / 3.0
+    def energy_after(sweeps):
+        env, _, info = ctm_tensor(A_t, chi, max_iter=sweeps, return_meta=True)
+        E = compute_energy_ctm_tensor(A_t, env, H_eff_4leg, d_eff)
+        return float(E) / 3.0, info
 
-    return E_per_site
+    E_per_site, info = energy_after(max_iter)
+    if info.converged:
+        return E_per_site, True, f"converged in {info.n_iter} sweeps."
+    if not _r_leg_is_dummy(A):
+        notice = (
+            f"NOT converged in {info.n_iter} sweeps (corner diff "
+            f"{info.diff:.1e}); raise --ctm-iter."
+        )
+        return E_per_site, False, notice
+
+    E_next, _ = energy_after(max_iter + 1)
+    E_more, _ = energy_after(2 * max_iter)
+    # np.max, not max: max(x, nan) returns x and drops a NaN energy.
+    change = float(np.max([abs(E_next - E_per_site), abs(E_more - E_per_site)]))
+    certified = change <= energy_tol
+    verdict = "certified" if certified else "NOT certified; raise --ctm-iter"
+    notice = (
+        f"the r leg is a dummy (pess_to_ipeps fills only r = 0), so every "
+        f"corner is rank 1 and the corner criterion cannot certify the CTM "
+        f"(#898). E/site moves by at most {change:.1e} from {max_iter} to "
+        f"{max_iter + 1} and to {2 * max_iter} sweeps: {verdict} "
+        f"(tol {energy_tol:.0e})."
+    )
+    return E_per_site, certified, notice
+
+
+def _r_leg_is_dummy(A) -> bool:
+    """True when the iPEPS tensor has entries only at ``r = 0``.
+
+    ``pess_to_ipeps`` fills only ``r = 0``, so every horizontal bond carries
+    only index 0 and every CTM corner is rank 1.  At ``D = 1``, ``r = 0`` is
+    the only index.
+    """
+    return not np.any(np.asarray(A)[:, :, :, 1:, :])
 
 
 # ---------------------------------------------------------------------------
@@ -616,12 +684,27 @@ def compute_pess_energy(
 # ---------------------------------------------------------------------------
 
 
-def main():
+def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
-        description="Kagome XXZ ground state via PESS simple update"
+        description="Kagome XXZ ground state via PESS simple update",
+        epilog=(
+            "Exit status: 0 if the E/site readout is certified, 1 if not. "
+            "The --ad energy is not certified and does not change the status."
+        ),
     )
     parser.add_argument("--D", type=int, default=2, help="Bond dimension")
     parser.add_argument("--chi", type=int, default=20, help="CTM bond dimension")
+    parser.add_argument(
+        "--ctm-iter",
+        type=int,
+        default=100,
+        metavar="N",
+        help=(
+            "CTM sweeps for the E/site readout. For D > 1 the corner "
+            "criterion cannot certify the CTM, so the readout runs it again "
+            "with N + 1 and 2N sweeps: 4N + 1 sweeps in all."
+        ),
+    )
     parser.add_argument(
         "--delta", type=float, default=1.0, help="XXZ anisotropy parameter"
     )
@@ -638,7 +721,7 @@ def main():
         "--ad-steps", type=int, default=100, help="Number of AD optimization steps"
     )
     parser.add_argument("--lr", type=float, default=1e-3, help="AD learning rate")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     print("Kagome XXZ via PESS simple update")
     print(f"  delta={args.delta}, D={args.D}, chi={args.chi}")
@@ -676,11 +759,12 @@ def main():
     # Compute energy via CTM
     print("\n--- CTM Energy ---")
     t0 = time.perf_counter()
-    energy = compute_pess_energy(
-        site_tensors, simplex_tensors, lambdas, H_tri, args.chi
+    energy, certified, notice = compute_pess_energy(
+        site_tensors, simplex_tensors, lambdas, H_tri, args.chi, max_iter=args.ctm_iter
     )
     ctm_time = time.perf_counter() - t0
     print(f"  E/site = {energy:.6f}")
+    print(f"  CTM: {notice}")
     print(f"  CTM time = {ctm_time:.1f}s")
 
     # Optionally run AD optimization on the mapped iPEPS
@@ -709,7 +793,8 @@ def main():
         print(f"  AD time = {ad_time:.1f}s")
 
     print("\nDone.")
+    return 0 if certified else 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

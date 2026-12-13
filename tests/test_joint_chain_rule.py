@@ -167,8 +167,14 @@ def test_joint_gmres_matches_separate_complex():
     # assert_allclose passes on two NaN gradients (equal_nan); this test also
     # stands in for the deleted test_complex128_ad 1-site finiteness check.
     assert np.all(np.isfinite(np.asarray(g_joint)))
+    # The two chain rules add the same terms in different orders, so they
+    # agree to round-off, which scales with the gradient, not with each entry:
+    # 1.3e-13 to 1.8e-13 absolute here (|g| = 2.9), whatever gmres_tol is
+    # (1e-9 to 1e-13).  An elementwise rtol=1e-12 put a 0.13 entry's bound at
+    # 1.4e-13, on that floor, and the test failed on some CI runners.
+    scale = float(np.max(np.abs(np.asarray(g_sep))))
     np.testing.assert_allclose(
-        np.asarray(g_joint), np.asarray(g_sep), rtol=1e-12, atol=1e-14
+        np.asarray(g_joint), np.asarray(g_sep), rtol=1e-12, atol=1e-12 * scale
     )
 
 

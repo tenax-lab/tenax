@@ -174,6 +174,24 @@ def use_root_implicit_path(config: iPEPSConfig) -> bool:
     )
 
 
+def use_charged_c4v_path(config: iPEPSConfig, A_init) -> bool:
+    """Return ``True`` when ``A_init`` takes the charged C4v loop (spec 2).
+
+    The gate: ``unit_cell="1x1"``, ``gs_c4v=True``, no ``ctm_ad_mode``, and a
+    charged C4v ``SymmetricTensor`` (a virtual charge q with
+    ``q != dual(q)``, see ``_is_charged_c4v``).  It reads index metadata
+    only.
+    """
+    from tenax.algorithms._ctm_c4v_charges import _is_charged_c4v
+
+    return (
+        config.unit_cell == "1x1"
+        and config.gs_c4v
+        and getattr(config.ctm, "ctm_ad_mode", None) is None
+        and _is_charged_c4v(A_init)
+    )
+
+
 def build_ad_ctm_config(config: iPEPSConfig) -> CTMConfig:
     """Return the effective CTMConfig used by iPEPS AD optimizers.
 
@@ -195,6 +213,20 @@ def build_ad_ctm_config(config: iPEPSConfig) -> CTMConfig:
     implicit path (#1028), ``"auto"`` (frozen projectors) everywhere else.
     """
     ctm_cfg = config.ctm
+    if not config.gs_implicit_ad and ctm_cfg.forward_gauge != "auto":
+        # #1074: every explicit-AD route ends in ``ctm_energy_explicit`` or a
+        # split variant, which apply no forward gauge, and the warm-start /
+        # probe / final forwards apply none off bond_phase
+        # (``ctm_converge_kwargs``).  An explicit value would silently run the
+        # same ungauged sweep as "auto", so refuse it, as "bond_phase" was
+        # (Codex P2 on #1057).  Checked on the raw value: "auto" resolves to
+        # "phase" below.
+        raise NotImplementedError(
+            f"forward_gauge={ctm_cfg.forward_gauge!r} has no effect on the "
+            "explicit-AD path (gs_implicit_ad=False): ctm_energy_explicit and "
+            "its forwards apply no gauge fix (#1074). Leave forward_gauge at "
+            "'auto', or use gs_implicit_ad=True."
+        )
     if config.gs_projector_method is not None:
         ctm_cfg = replace(ctm_cfg, projector_method=config.gs_projector_method)
     gauge = ctm_cfg.effective_forward_gauge(implicit_ad=config.gs_implicit_ad)
@@ -517,9 +549,12 @@ def make_ctm_energy_fn(
             # ``ctm_energy_explicit`` takes no ``forward_gauge`` and applies no
             # gauge fix, so ``bond_phase`` (a reference-aligned gauge for the
             # implicit fixed point, #841) would be silently ignored here
-            # (Codex P2 on #1057).  Refuse, as on the split path.  Only an
-            # EXPLICIT ``"bond_phase"`` is refused; the ``"auto"`` default
-            # resolves to ``"phase"`` off the implicit path.
+            # (Codex P2 on #1057).  Refuse, as on the split path.  A backstop
+            # for callers that build this closure directly: under
+            # ``optimize_gs_ad`` ``build_ad_ctm_config`` already refused every
+            # explicit value (#1074), and the ``"auto"`` default arrives here
+            # resolved to ``"phase"``, which cannot be told apart from an
+            # explicit one.
             if ctm_cfg.forward_gauge == "bond_phase":
                 raise NotImplementedError(
                     "forward_gauge='bond_phase' is only implemented on the "
@@ -578,6 +613,10 @@ def make_ctm_energy_fn(
                     ctm_cfg.ctmrg_heuristic_increase_chi_step_size
                 ),
                 chi_max=ctm_cfg.chi_max,
+                # #1084: converge the warmup and record the forward verdict
+                # that the optimizer's site-1 check reads.
+                conv_tol=ctm_cfg.conv_tol,
+                max_iter=ctm_cfg.max_iter,
             )
         return ctm_energy_implicit(
             site_tensors,

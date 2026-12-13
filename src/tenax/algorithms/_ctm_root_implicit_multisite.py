@@ -1081,6 +1081,7 @@ def cell_root_implicit_energy_and_grad(
     root_residual_warn: float = 1e-6,
     on_root_residual: str = "raise",
     return_diagnostics: bool = False,
+    on_forward=None,
 ):
     """Energy and ``dE/dA`` per cell via root implicit differentiation.
 
@@ -1106,6 +1107,11 @@ def cell_root_implicit_energy_and_grad(
 
     The adjoint is identical for both: only the ``energy_of`` body differs, so
     ``jax.vjp`` produces the right cotangents either way.
+    ``on_forward``, when given, is called with the forward's ``{"iters",
+    "residual", "converged"}`` right after it runs -- before the root-residual
+    gate, so a caller's convergence policy sees an unconverged forward first
+    (#1084).  ``residual`` is the largest element-wise change of the
+    normalised environment over the last sweep.
     """
     from tenax.algorithms._ad_primitives import (
         _check_root_residual_policy,
@@ -1147,6 +1153,8 @@ def cell_root_implicit_energy_and_grad(
         min_iter=min_iter,
         return_projectors=True,
     )
+    if on_forward is not None:
+        on_forward(dict(meta))
     root, root_residual = root_parametrize_multisite(
         corners,
         edges,

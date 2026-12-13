@@ -26,14 +26,24 @@ from tenax.algorithms._ctm_energy_ad import invalidate_implicit_ad_warm_start
 from tenax.algorithms._ctm_env_pad import pad_dense_env_chi
 from tenax.algorithms._ctm_tensor_init import CTMTensorEnv
 from tenax.algorithms._ipeps_optimize_shared import (  # noqa: F401
+    _STALL_NOISE_FLOOR,
+    _backtracking_line_search,
     _build_optimizer,
     _converged_outer,
     _euclidean_grads,
     _grad_l2_norm,
+    _is_real_decrease,
     _log_ad_converged,
+    _log_ad_step,
+    _log_ctm_not_converged_reset,
     _normalize_params,
+    _normalize_stall_recovery,
+    _resolve_line_search_method,
     _should_accept_best,
     _su_start_guard_armed,
+    _tree_add,
+    _tree_dot,
+    _tree_scale,
     _use_line_search,
     _warn_implicit_ad_variational_caveat,
     _wrap_as_dense_tensor,
@@ -41,6 +51,7 @@ from tenax.algorithms._ipeps_optimize_shared import (  # noqa: F401
 from tenax.algorithms.ipeps_ad_policy import (
     build_ad_ctm_config,
     resolve_projector_backward,
+    use_charged_c4v_path,
     use_reference_c4v_path,
     use_root_implicit_path,
 )
@@ -149,6 +160,23 @@ def _cache_env_known_converged(cache: dict | None, params=None) -> bool:
         return False
     verdict = cache[_VERDICT_KEY]
     return len(verdict) == 3 and verdict[2] is params
+
+
+def _last_iterate_warm_cache(env_cache: dict, best_env_cache: dict, params):
+    """The warm-fallback cache for a last iterate that IS ``best_params``.
+
+    ``env_cache`` when it is certified at ``params``; otherwise
+    ``best_env_cache``, which always holds ``best_params``' env.  A rollback
+    to the best point can drop ``env_cache`` without restoring the best env
+    (the multisite and 2-site resets do), and the best point's own
+    evaluation is skipped when ``params is best_params``, so without this
+    the certified best env was never offered (Codex P2 on #1230).
+    ``_final_eval_use_warm`` still checks the verdict and chi of the cache
+    returned.
+    """
+    if _cache_env_known_converged(env_cache, params):
+        return env_cache
+    return best_env_cache
 
 
 def _final_eval_use_warm(
@@ -375,9 +403,9 @@ def _remeasure_certified(site1_ok: bool | None, env_cache: dict) -> bool:
     likely to be unconverged under ``on_unconverged="warn"``.  An uncertified
     high value must not raise the bar: a worse state could then become best
     and the original ``best_params`` would be lost.  Uses this step's site-1
-    verdict when one was written (implicit AD); otherwise the env refresh's
-    verdict, accepting anything not positively unconverged (split paths and
-    explicit AD record none).  A LOWER re-measure is accepted by the normal
+    verdict when one was written (fused implicit or explicit AD, #1084);
+    otherwise the env refresh's verdict, accepting anything not positively
+    unconverged (the split paths record none).  A LOWER re-measure is accepted by the normal
     rule regardless.
     """
     if site1_ok is not None:
@@ -407,6 +435,65 @@ def _site1_value_and_grad(loss_fn, params, *, enabled: bool, step_index: int, ct
             raise
 
 
+def _adjoint_over_ceiling(diag: dict | None, ctm_cfg) -> float | None:
+    """#1004: the adjoint residual when it is above ``adjoint_residual_ceiling``.
+
+    ``None`` when the ceiling is off, when no solve recorded a residual
+    (``diag`` empty, or no ``adjoint_residual`` key), or when the residual is
+    within the ceiling.  A NaN residual is above it: fails closed, like
+    ``_adjoint_converged``.
+    """
+    ceiling = ctm_cfg.adjoint_residual_ceiling
+    if ceiling is None or not diag:
+        return None
+    residual = diag.get("adjoint_residual")
+    if residual is None or float(residual) <= ceiling:
+        return None
+    return float(residual)
+
+
+def _site1_adjoint_check(
+    step_index: int, ctm_cfg, *, policy: bool, diagnostics: dict | None = None
+) -> None:
+    """#1004 at site 1: refuse a step gradient whose adjoint solve failed.
+
+    Raises ``AdjointResidualError``, a ``CTMRGGradientError``, when the
+    recorded residual is above ``adjoint_residual_ceiling``, so the loop's
+    gradient-error recovery takes the step.  With ``policy`` (the loops that
+    apply #1059 site 1) the forward verdict comes first, as in
+    ``_site1_value_and_grad``: an unconverged forward raises the policy's
+    ``CTMNotConvergedError``, or warns under ``"warn"``.  Call it before the
+    site-1 history entry: a refused step records no energy (#1082).
+    ``diagnostics`` as in ``_site1_forward_info``.
+    """
+    import tenax.algorithms._ctm_energy_ad as _cea
+    from tenax.algorithms._ad_primitives import AdjointResidualError
+
+    d = (
+        diagnostics
+        if diagnostics is not None
+        else _cea.get_last_implicit_ad_diagnostics()
+    )
+    residual = _adjoint_over_ceiling(d, ctm_cfg)
+    if residual is None:
+        return
+    if policy:
+        _site1_forward_info(step_index, ctm_cfg, None, diagnostics=diagnostics)
+    raise AdjointResidualError(residual, ctm_cfg.adjoint_residual_ceiling)
+
+
+def _gradient_error_text(exc) -> str:
+    """Why a ``CTMRGGradientError`` refused a gradient, for the loops' logs."""
+    from tenax.algorithms._ad_primitives import AdjointResidualError
+
+    if isinstance(exc, AdjointResidualError):
+        return (
+            f"adjoint residual {exc.residual:.3e} > adjoint_residual_ceiling "
+            f"{exc.ceiling:.1e}"
+        )
+    return f"Arnoldi precheck: rho(J^T) = {exc.spectral_radius:.4f} >= 1"
+
+
 def _site3_reject(info, ctm_cfg) -> bool:
     """Site 3 of #1059: should a line-search probe forward be rejected?
 
@@ -432,6 +519,102 @@ def _site3_reject(info, ctm_cfg) -> bool:
         chi=ctm_cfg.chi,
     )
     return False
+
+
+def _env_seed_hash(env) -> str:
+    """First 8 hex chars of the md5 of every array leaf of ``env``; ``cold`` if None.
+
+    Pulls each leaf to the host, so call it only when probe logging is on.
+    """
+    if env is None:
+        return "cold"
+    h = hashlib.md5()
+    for leaf in jax.tree_util.tree_leaves(env):
+        h.update(np.asarray(leaf).tobytes())
+    return h.hexdigest()[:8]
+
+
+def _format_probe_line(
+    tag, step, kind, alpha, energy, sweeps, sv_diff, converged, seed
+) -> str:
+    """One ``gs_log_probes`` line; ``None`` sweeps/sv_diff/converged print ``n/a``."""
+    na = sweeps is None
+    return (
+        f"[iPEPS-AD:{tag}] step {step} probe {kind} "
+        f"alpha={float(alpha):.3e} E={float(energy):.10f} "
+        f"sweeps={'n/a' if na else int(sweeps)} "
+        f"sv_diff={'n/a' if na else format(float(sv_diff), '.3e')} "
+        f"conv={'n/a' if na else bool(converged)} seed={seed}"
+    )
+
+
+def _probe_log_kw(plog, env_cache) -> dict:
+    """``_AcceptedProbeEval.probe`` kwargs; empty (call unchanged) when logging is off."""
+    if not plog.enabled:
+        return {}
+    return {"plog": plog, "seed_env": env_cache.get("envs")}
+
+
+class _ProbeLog:
+    """Opt-in (``gs_log_probes``) record of every line-search probe.
+
+    One instance per optimizer.  ``step`` and ``alpha`` are set by the line
+    search around each probe (``alpha`` stays NaN on the backtracking path,
+    which has no alpha).  Does nothing when ``enabled`` is False.
+    """
+
+    def __init__(self, tag: str, enabled: bool):
+        self.tag = tag
+        self.enabled = enabled
+        self.step = 0
+        self.alpha = float("nan")
+        self.records: list[dict] = []
+
+    def log(self, kind, energy, seed_env, sweeps=None, sv_diff=None, converged=None):
+        if not self.enabled:
+            return
+        seed = _env_seed_hash(seed_env)
+        energy = float(energy)
+        self.records.append(
+            {
+                "step": self.step,
+                "kind": kind,
+                "alpha": self.alpha,
+                "energy": energy,
+                "sweeps": sweeps,
+                "sv_diff": sv_diff,
+                "converged": converged,
+                "seed": seed,
+            }
+        )
+        print(
+            _format_probe_line(
+                self.tag,
+                self.step,
+                kind,
+                self.alpha,
+                energy,
+                sweeps,
+                sv_diff,
+                converged,
+                seed,
+            ),
+            flush=True,
+        )
+
+    def log_phi(self, energy, seed_env, info):
+        """Log a φ probe from the ``python_loop_ctm_converge`` info."""
+        self.log("phi", energy, seed_env, info.iterations, info.sv_diff, info.converged)
+
+    def log_dphi(self, energy, seed_env, diag):
+        """Log a dφ probe from implicit-AD forward diagnostics (None -> n/a)."""
+        info = _gradient_forward_info(diag) if diag else None
+        if info is None:
+            self.log("dphi", energy, seed_env)
+        else:
+            self.log(
+                "dphi", energy, seed_env, info.iterations, info.sv_diff, info.converged
+            )
 
 
 def _probe_forward_rejected(diag: dict, ctm_cfg) -> bool:
@@ -461,28 +644,6 @@ def _probe_forward_rejected(diag: dict, ctm_cfg) -> bool:
     return False
 
 
-def _log_ctm_not_converged_reset(
-    exc, *, conv_tol, n_reset: int, retries: int, verbose: bool
-) -> None:
-    """Spec section 3 reset log line (logger always; stdout when verbose)."""
-    from tenax.algorithms._ctm_convergence_policy import (
-        _fmt,
-        format_step_multiplier,
-    )
-
-    info = exc.info
-    msg = (
-        f"[iPEPS-AD] CTM forward not converged at step {exc.step} "
-        f"(sweeps {_fmt(getattr(info, 'iterations', None), 'd')}, sv_diff "
-        f"{_fmt(getattr(info, 'sv_diff', None), '.3g')} vs tol "
-        f"{_fmt(conv_tol, 'g')}, step multiplier {format_step_multiplier(info)}) "
-        f"— reset to best (#{n_reset}/{retries})"
-    )
-    _logger.warning(msg)
-    if verbose:
-        print(msg, flush=True)
-
-
 class _AcceptedProbeEval:
     """Hand the HZ ``dφ`` probe's ``value_and_grad`` to the next step.
 
@@ -507,8 +668,11 @@ class _AcceptedProbeEval:
     Only the implicit-AD loss is reused: it lands on the CTM fixed point
     whatever env it is warm-started from, so the probe (seeded from the φ
     probe at the same α) and a fresh call (seeded from the pre-line-search
-    env) agree to the CTM tolerance.  The explicit-AD loss runs a fixed
-    number of sweeps from the seed, so its value depends on the seed.
+    env) agree to the CTM tolerance.  The explicit-AD loss is not reused:
+    it ran a fixed number of sweeps from the seed, so its value depended on
+    the seed.  Since #1084 its warmup converges first, which may make reuse
+    valid there too (not measured); its forward verdict is checked
+    (``explicit_verdict``).
 
     The env cache needs nothing: the differentiated loss only *reads*
     ``env_cache["envs"]``, so the skipped call would have left it exactly
@@ -519,11 +683,24 @@ class _AcceptedProbeEval:
     parameters.
     """
 
-    def __init__(self, enabled: bool, check_policy: bool = False):
+    def __init__(
+        self,
+        enabled: bool,
+        check_policy: bool = False,
+        check_adjoint: bool = False,
+        explicit_verdict: bool = False,
+    ):
         self._enabled = enabled
-        # Apply ``on_unconverged`` to the probe forward (#1059; the 1-site
-        # and 2-site optimizers).  The multisite optimizer is not wired yet.
-        self._check_policy = enabled and check_policy
+        # The fused explicit-AD loss writes a forward verdict too (#1084):
+        # check it, but never reuse its probe (see above).
+        self._diag = enabled or explicit_verdict
+        # Apply ``on_unconverged`` to the probe forward (#1059; every
+        # optimizer passes it, multisite since #1228).
+        self._check_policy = self._diag and check_policy
+        # Apply ``adjoint_residual_ceiling`` to the probe's backward (#1004):
+        # only where the fused engine runs, since the split CTM's backward
+        # records no residual and a stale one may sit in the diagnostics.
+        self._check_adjoint = enabled and check_adjoint
         self._probe = None
         self._carry = None
         # Forward diagnostics of the probe whose result ``take`` last handed
@@ -545,7 +722,7 @@ class _AcceptedProbeEval:
         self._probe = None
         self._carry = None
 
-    def probe(self, loss_fn, alpha, trial, cfg):
+    def probe(self, loss_fn, alpha, trial, cfg, plog=None, seed_env=None):
         """``value_and_grad`` at the ``dφ`` trial point.
 
         Returns the grads, or (with ``check_policy``) None when the probe's
@@ -553,13 +730,15 @@ class _AcceptedProbeEval:
         Codex P1 on #1070): the
         gradient of an unconverged forward must not steer the line search,
         and a rejected probe is never carried to the next step.  Under
-        ``"warn"`` it warns and returns the grads (legacy).
+        ``"warn"`` it warns and returns the grads (legacy).  With
+        ``check_adjoint`` it also returns None when the adjoint residual of
+        the probe's backward is above ``adjoint_residual_ceiling`` (#1004).
         """
         self._probe = None  # only the latest successful probe can match
         import tenax.algorithms._ctm_energy_ad as _cea
 
         t0 = _time.perf_counter()
-        if self._enabled:
+        if self._diag:
             _cea.reset_forward_diagnostics()
         # The verdict is acted on just below, so the forward defers its #841
         # stationarity warning for an unconverged loop to us.
@@ -571,24 +750,38 @@ class _AcceptedProbeEval:
             except CTMRGGradientError:
                 # The backward's spectral precheck fired ahead of the verdict
                 # below; an unconverged forward is still a rejection, not a
-                # gradient error (Codex P2 on #1070).
-                if self._check_policy and _probe_forward_rejected(
-                    _cea.get_last_implicit_ad_diagnostics(), cfg
-                ):
+                # gradient error (Codex P2 on #1070).  The log shows the
+                # forward diagnostics that the verdict read (Codex P2 on #1168).
+                diag = _cea.get_last_implicit_ad_diagnostics()
+                if self._check_policy and _probe_forward_rejected(diag, cfg):
+                    if plog is not None:
+                        plog.log_dphi(float("inf"), seed_env, diag)
                     return None
                 raise
         grads = _euclidean_grads(grads)
-        if self._enabled:
+        diag = None
+        if self._diag:
             # Snapshot now: later φ probes and env refreshes overwrite the
             # module diagnostics before the next step's site-1 check.
             diag = _cea.get_last_implicit_ad_diagnostics()
             if self._check_policy and _probe_forward_rejected(diag, cfg):
+                if plog is not None:
+                    plog.log_dphi(float("inf"), seed_env, diag)
+                return None
+        if self._enabled:
+            # #1004: nor may a gradient whose adjoint solve failed.
+            if self._check_adjoint and _adjoint_over_ceiling(diag, cfg) is not None:
+                if plog is not None:
+                    plog.log_dphi(float("inf"), seed_env, diag)
                 return None
             # Async backends (CUDA/TPU) return once the work is enqueued; sync
             # so ``dt`` is evaluation time, like the fresh path's step timer.
             jax.block_until_ready((energy, grads))
             dt = _time.perf_counter() - t0
             self._probe = (alpha, trial, cfg, energy, grads, dt, diag)
+        if plog is not None:
+            # The split paths write no forward diagnostics (diag stays None: n/a).
+            plog.log_dphi(energy, seed_env, diag)
         return grads
 
     def accept(self, alpha, params, direction):
@@ -810,143 +1003,260 @@ def _lattice_to_neighbors(
     return neighbors, name_to_coord, coord_to_name
 
 
+def _refuse_non_square_lattice(lattice: Lattice) -> None:
+    """Refuse a Lattice whose declared bonds are not the bonds its energy sums.
+
+    ``compute_energy_ctm_tensor_multisite`` sums each site's ``right`` and
+    ``bottom`` neighbour in ``neighbor_map`` -- the nearest-neighbour model of
+    a square lattice coloured by that map -- and has no term for any other
+    bond.  So a non-empty ``bonds`` must name exactly those pairs, as
+    ``"horizontal"`` and ``"vertical"`` bonds; ``bonds=()`` declares them, as
+    ``square()`` does.  Pairs are compared unordered, because the builders do
+    not orient them alike (``kagome()``'s vertical u-w has w above u).
+    ``kagome()``, ``honeycomb()`` and ``triangular()`` declare bonds off that
+    grid, and were optimised as the square lattice (#1004).  The comparison
+    is of bond types: it cannot see a lattice that wants fewer copies of a
+    summed bond per cell (a brick wall on a 2x2 cell declares the same types
+    as the 2x2 square lattice), and no check on ``Bond`` can, since a Bond
+    carries no count or cell offset.
+    """
+    if not lattice.bonds:
+        return
+    summed = {
+        (frozenset((site, lattice.neighbor_map[site][side])), direction)
+        for site in lattice.sites
+        for side, direction in (("right", "horizontal"), ("bottom", "vertical"))
+    }
+    declared = {
+        (frozenset((bond.site_i, bond.site_j)), bond.direction)
+        for bond in lattice.bonds
+    }
+    if declared == summed:
+        return
+
+    def _shown(bonds):
+        rows = sorted((min(pair), max(pair), direction) for pair, direction in bonds)
+        return ", ".join(map(str, rows)) or "none"
+
+    raise NotImplementedError(
+        "optimize_gs_ad cannot optimise this Lattice: its multisite energy sums "
+        "each site's 'right' and 'bottom' neighbour in neighbor_map -- the "
+        "nearest-neighbour model of a square lattice coloured by that map -- "
+        "and has no term for any other bond, so it would minimise a different "
+        "model than Lattice.bonds declares.\n"
+        f"  declared, never summed: {_shown(declared - summed)}\n"
+        f"  summed, never declared: {_shown(summed - declared)}\n"
+        "kagome(), honeycomb() and triangular() are refused for this reason. "
+        "For honeycomb, differentiate the native honeycomb CTM energy "
+        "(honeycomb_ctm_energy_implicit); for kagome, use the iPESS optimizer "
+        "optimize_pess_ad with loss_builder='exact' and "
+        "kagome_xxz_pess_cg_gates_exact gates. This path optimises square-"
+        "lattice colourings only: it sums every site's right and bottom bond, "
+        "whatever bonds lists. Such a colouring is accepted with bonds=() or "
+        "with exactly its right/bottom pairs as 'horizontal' and 'vertical' "
+        "bonds."
+    )
+
+
 def _resolve_projector_backward(config: iPEPSConfig) -> iPEPSConfig:
     """Compatibility wrapper around the shared AD policy helper."""
     return resolve_projector_backward(config, logger=_logger)
 
 
-def _normalize_stall_recovery(config, *, unit_cell: str):
-    """Resolve an unset ``gs_stall_recovery`` to ``"reset"`` on every unit cell.
+def _rise_chi(ctm_cfg, envs) -> int | None:
+    """The χ that keys a ``gs_reject_energy_rise`` comparison.
 
-    ``"reset"`` rolls back to ``best_params`` and clears the L-BFGS / CG
-    state; ``"noise"`` kicks the *current* params by ``gs_noise_amplitude``
-    (10 % Frobenius) with no rollback.  The 1-site default used to be
-    ``"noise"``, to break the 1-site C4v run off an SU-init plateau with
-    gradient norms ~1e-10.  That plateau no longer reproduces: Heisenberg
-    1x1 from the default SU start has |g| = 0.30 at D=2 chi=8 and 0.54 at
-    D=3 chi=9, with and without ``gs_c4v``, and at D=2 ``"noise"`` and
-    ``"reset"`` reach the same energy to 1e-10.  The kick is destructive near
-    a settled energy instead: on D=3 chi=16
-    Heisenberg (``forward_gauge="bond_phase"``, ``projector_backward="flow"``)
-    a stall at E=-0.66819 -- fired by a Hager-Zhang approximate-Wolfe step
-    that does not lower E by more than ``_STALL_NOISE_FLOOR`` -- kicked the
-    state to E=-0.033, after which the CTM adjoint diverged (residual up to
-    1e46) and the run never returned to its best energy; the same kick took
-    the 1-site C4v D=3 run from -0.6668 to -0.50.  The 2-site default has
-    been ``"reset"`` since #520 for the same reason.  ``unit_cell`` is kept
-    for the call sites; an explicit user setting is never overridden.
-    Should an SU start be stationary anyway, ``_su_start_guard_armed``
-    keeps the ``"grad_norm"`` test from accepting it before the first
-    optimizer step.
+    ``ctm_cfg.chi``, except under ``ctmrg_heuristic_increase_chi``: the forward
+    then grows the env inside the CTM loop and ``ctm_cfg.chi`` is never synced
+    (see ``_should_restore_best_env``), so the env's own χ is read.  ``None``
+    (unknown, which disarms the check) when that env is missing or has no
+    readable corner.
     """
-    from dataclasses import replace
+    if not getattr(ctm_cfg, "ctmrg_heuristic_increase_chi", False):
+        return ctm_cfg.chi
+    if not envs:
+        return None
+    from tenax.algorithms.ad_utils import _env_chi
 
-    if config.gs_stall_recovery is not None:
-        return config
-    del unit_cell
-    return replace(config, gs_stall_recovery="reset")
+    try:
+        return int(_env_chi(envs))
+    except (AttributeError, TypeError, IndexError, StopIteration):
+        return None
 
 
-_STALL_NOISE_FLOOR: float = 1e-12
-"""Absolute energy decrease below which a step is treated as numerical noise
-rather than real progress.  See ``_is_real_decrease`` and issue #510.
+_RISE_NOISE_PER_CONV_TOL: float = 1.0
+"""The ``gs_reject_energy_rise`` threshold per unit of ``CTMConfig.conv_tol``.
 
-Tied to the J=1 spin-Hamiltonian convention (energies are O(1)) so a 1e-12
-threshold sits 4 orders of magnitude above double-precision round-off on a
-typical -0.6 energy.  Not exposed as config: the existing
-``gs_stall_count_threshold`` / ``gs_stall_recovery_retries`` knobs control
-how the trigger interacts with recovery — the floor itself is a noise level,
-not a tuning parameter.
+Two converged CTMs at one point, one started cold and one warm from a nearby
+point, give energies up to 0.071 × ``conv_tol`` apart (#1224: Heisenberg J=1,
+1x1 states at D=2 and D=3, χ=16 to 48).  The element-wise stop leaves the
+tail of a geometric series, and the start sets its sign.  One ``conv_tol`` is
+14 times that spread, and still far below a false accept like the +1.5e-4 of
+#1166.  Tied to the J=1 convention, like ``_STALL_NOISE_FLOOR``.
 """
 
 
-def _is_real_decrease(
-    new_energy: float, old_energy: float, *, noise: float = _STALL_NOISE_FLOOR
+def _energy_rise_threshold(pending: tuple | None, conv_tol: float | None) -> float:
+    """The rise above φ0 that ``gs_reject_energy_rise`` rejects (#1224).
+
+    The CTM energy noise is linear in ``conv_tol``.  φ0 was converged at the
+    tolerance recorded in ``pending`` (``(φ0, χ, conv_tol)``), and the energy
+    it is compared with at ``conv_tol``.  ``gs_ctm_conv_tol_schedule`` can
+    change the tolerance in between, so the larger one counts.  A ``pending``
+    checkpointed before #1224 is ``(φ0, χ)``, with no tolerance.  Never below
+    the stall noise floor, which is also the threshold when no tolerance is
+    known.
+    """
+    recorded = pending[2] if pending is not None and len(pending) > 2 else None
+    tols = [t for t in (recorded, conv_tol) if t is not None]
+    if not tols:
+        return _STALL_NOISE_FLOOR
+    return max(_STALL_NOISE_FLOOR, _RISE_NOISE_PER_CONV_TOL * max(tols))
+
+
+def _accepted_step_rose(
+    energy: float,
+    pending: tuple | None,
+    *,
+    chi: int | None,
+    rolled_back: bool,
+    threshold: float = _STALL_NOISE_FLOOR,
 ) -> bool:
-    """Return True iff ``new_energy`` is strictly below ``old_energy`` by more
-    than ``noise``.
+    """True iff the converged energy at a line-search-accepted point is above
+    that line search's φ0 (``gs_reject_energy_rise``).
 
-    Defends the stall safety-net against α-collapse line searches that
-    return a step at α≈1e-14 with a floating-point-noise energy decrease.
-    Without this guard the strict ``new < old`` comparison would reset
-    ``stall_count`` on jitter alone and the optimizer could grind for
-    hours without real progress (issue #510, v8b evidence).
+    The line search accepts α on its φ probe, a forward-only CTM; a probe
+    that stops on a CTM plateau can report a decrease that the converged
+    fixed point does not have.  ``energy`` is the next step's converged
+    gradient-forward energy at the accepted point.  ``pending`` is
+    ``(φ0, χ, conv_tol)`` recorded at the accept (``(φ0, χ)`` from a
+    checkpoint written before #1224), or ``None`` when the previous step
+    accepted nothing.  A rollback since the accept (the point is now
+    ``best_params``, not the trial) or a χ change (energies at two χ are not
+    comparable; ``None`` is an unknown χ, see ``_rise_chi``) disarms the
+    check.  A rise must exceed ``threshold``; the loops pass
+    ``_energy_rise_threshold``, since a smaller rise is CTM noise (#1224).
     """
-    if not math.isfinite(new_energy) or not math.isfinite(old_energy):
+    if pending is None or rolled_back:
         return False
-    return new_energy < old_energy - noise
+    phi0, chi0 = pending[0], pending[1]
+    if chi is None or chi0 is None or chi != chi0:
+        return False
+    return _is_real_decrease(phi0, energy, noise=threshold)
 
 
-def _resolve_line_search_method(config: iPEPSConfig, ctm_cfg: CTMConfig) -> str:
-    """Return the concrete line-search method ("armijo" or "hager_zhang").
+class _FoldWatch:
+    """Hager-Zhang line searches in a row parked at a CTM fold (#1219).
 
-    Honours ``config.gs_line_search_method``:
-
-    * ``"armijo"`` / ``"hager_zhang"`` — returned as-is.
-    * ``"auto"`` (#509) — picks Armijo backtracking when
-      ``ctm_cfg.chi < config.gs_line_search_hz_chi_threshold`` and
-      Hager-Zhang otherwise.  Rationale: iPEPS-AD's gradient at small chi
-      carries CTM truncation noise of order ε_T that frequently exceeds
-      HZ's strong-Wolfe curvature tolerance (σ ≈ 0.9); Armijo only checks
-      sufficient decrease and dodges this entirely at ~5-10× lower
-      per-probe cost.
-
-    Each iPEPS optimizer (1-site / 2-site / multisite) calls this helper
-    exactly once after ``ctm_cfg`` is built and caches the result in
-    ``line_search_method``; the dispatch sites inside the optimizer loop
-    consult the cached value, not this function.  That keeps the method
-    stable when ``ctm_cfg.chi`` shifts mid-run under legacy ``chi_ramp``
-    or ``chi_auto_bump`` paths (both deprecated by #512, but still
-    functional — without caching, an "auto" run could silently flip
-    Armijo↔HZ after a bump).  Users wanting stage-specific behaviour
-    should wrap ``optimize_gs_ad`` per chi stage with an explicit method.
+    A search counts when it ends unconverged after at least one probe whose
+    CTM was rejected: a φ probe returned ``+inf``, or a dφ probe's forward was
+    refused.  Any other search restarts the count.  An unconverged search
+    alone is common (the ``max_step`` cap), and so is a rejected probe that
+    the search steps around; neither is a fold.  At D=3, chi=16 C4v every
+    search from step 126 on had both (#1219).  A fold belongs to one chi's
+    fixed point, so a chi change (a schedule stage, a bump) also restarts it.
     """
-    method = config.gs_line_search_method
-    if method == "auto":
-        if ctm_cfg.chi < config.gs_line_search_hz_chi_threshold:
-            return "armijo"
-        return "hager_zhang"
-    return method
+
+    def __init__(self, patience: int):
+        self.patience = patience
+        self.streak = 0
+        self._rejected = 0
+        self._chi = None
+
+    def start(self) -> None:
+        self._rejected = 0
+
+    def phi(self, value: float) -> float:
+        """Pass a φ probe's energy through, counting a rejected one."""
+        if value == math.inf:
+            self._rejected += 1
+        return value
+
+    def rejected(self) -> None:
+        """A dφ probe's forward was refused."""
+        self._rejected += 1
+
+    def finish(self, converged: bool, chi: int | None) -> bool:
+        """True when this search makes ``patience`` fold searches in a row."""
+        if chi != self._chi:
+            self.streak = 0
+            self._chi = chi
+        if converged or self._rejected == 0:
+            self.streak = 0
+        else:
+            self.streak += 1
+        return 0 < self.patience <= self.streak
 
 
-def _tree_dot(a, b) -> float:
-    """Compute real dot product between two pytrees of arrays.
+def _warn_ctm_fold(patience: int, chi: int, step: int) -> None:
+    import warnings
 
-    Returns ``Re(sum_leaves <conj(a_leaf), b_leaf>)`` as a Python float.
+    warnings.warn(
+        f"iPEPS AD stopped at step {step} (stop_reason='ctm_fold'): "
+        f"{patience} line searches in a row ended unconverged after probes "
+        f"whose CTM did not converge.  The CTM fixed point at chi={chi} "
+        "probably ends a short way along the descent direction (a fold, "
+        "#1219), so the optimizer cannot make progress at this chi.  Raise "
+        "chi, or set chi_max with ctmrg_heuristic_increase_chi=True.",
+        RuntimeWarning,
+        stacklevel=3,
+    )
 
-    Implementation note: routes through host NumPy rather than JAX. The
-    function is called by Python-level optimizer plumbing (L-BFGS slope
-    queries, CG beta numerators, Hager-Zhang ``dphi`` callbacks), where
-    every call already terminates in ``float(...)`` and so must materialise
-    to host anyway. The previous JAX path issued ~3 XLA dispatches per
-    leaf plus a ``block_until_ready`` for the final ``float()``; that
-    dispatch overhead (~100-300 µs each on CPU JAX) showed up at 62 % of
-    AD wall-clock in cProfile (``project_f3_landed_line_search_next.md``).
-    Materialising via ``np.asarray`` consolidates the host transfer into
-    a single per-leaf step and lets NumPy do the scalar reduction.
+
+def _log_energy_rise_reject(
+    tag: str,
+    step: int,
+    num_steps: int,
+    phi0: float,
+    energy: float,
+    n: int,
+    retries: int,
+    verbose: bool,
+    *,
+    threshold: float,
+) -> None:
+    msg = (
+        f"[iPEPS-AD:{tag}] step {step + 1}/{num_steps} energy rose after an "
+        f"accepted line search: phi0={phi0:.10f} -> E={energy:.10f} "
+        f"(+{energy - phi0:.3e} > threshold {threshold:.1e}); rollback to best, "
+        f"clear history (reject {n}/{retries + 1})"
+    )
+    _logger.warning(msg)
+    if verbose:
+        print(msg, flush=True)
+
+
+def _energy_rise_stop(n: int, retries: int, *, on_retry: bool) -> str | None:
+    """The ``stop_reason`` that ends the run at this reject, or ``None``.
+
+    ``n`` counts the consecutive rejects, this one included; past ``retries``
+    (``gs_stall_recovery_retries``) the budget is spent.  A reject of an
+    accept made by the retry, the step right after the previous reject's
+    rollback, also ends the run (#1220): a rollback restores the start of
+    that retry (``best_params``, a cold env, no curvature history), so the
+    next retry repeats it, on a deterministic backend to the last digit.
     """
-    leaves_a = jax.tree.leaves(a)
-    leaves_b = jax.tree.leaves(b)
-    if not leaves_a:
-        return 0.0
-    total = 0.0
-    for la, lb in zip(leaves_a, leaves_b):
-        a_np = np.asarray(la).ravel()
-        b_np = np.asarray(lb).ravel()
-        # ``np.vdot`` already takes conj of the first argument and returns
-        # a NumPy scalar; ``.real`` gives the real part as a Python float.
-        total += np.vdot(a_np, b_np).real
-    return float(total)
+    if n > retries:
+        return "energy_rise_budget"
+    if on_retry:
+        return "energy_rise_retry"
+    return None
 
 
-def _tree_scale(tree, alpha: float):
-    """Scale all leaves in a pytree by a scalar."""
-    return jax.tree.map(lambda x: x * alpha, tree)
-
-
-def _tree_add(a, b):
-    """Add two pytrees element-wise."""
-    return jax.tree.map(lambda x, y: x + y, a, b)
+def _log_energy_rise_stop(
+    reason: str, n: int, best_energy: float, verbose: bool
+) -> None:
+    """Print why ``reason`` (from ``_energy_rise_stop``) ends the run."""
+    if not verbose:
+        return
+    if reason == "energy_rise_budget":
+        why = f"energy-rise budget exhausted after {n} rejections"
+    else:
+        why = (
+            "energy rose again on the retry from best_params; "
+            "a further retry repeats it"
+        )
+    print(f"[iPEPS-AD] {why}, returning best E={best_energy:.10f}", flush=True)
 
 
 def _random_noise(key, shape, dtype):
@@ -992,56 +1302,6 @@ def _tangent_project_unit(direction, params):
     return direction - coef * params
 
 
-def _backtracking_line_search(
-    params,
-    direction,
-    grad,
-    energy,
-    loss_fn_fwd,
-    c1=1e-4,
-    rho=0.5,
-    max_steps=8,
-):
-    """Armijo backtracking line search (Python-level, not JIT-traced).
-
-    Args:
-        params: current parameters (pytree)
-        direction: search direction (pytree, same structure as params)
-        grad: gradient at current params (pytree)
-        energy: loss value at current params
-        loss_fn_fwd: forward-only loss function params -> scalar
-        c1: sufficient decrease parameter
-        rho: backtracking factor
-        max_steps: maximum number of backtracks
-
-    Returns:
-        (new_params, new_energy, step_size)
-    """
-    slope = _tree_dot(grad, direction)
-    if slope >= 0:
-        # Direction is not a descent direction; fall back to negative gradient
-        direction = jax.tree.map(lambda g: -g, grad)
-        slope = -_tree_dot(grad, grad)
-
-    # Scale initial step so ||alpha * d|| ~ 0.1 * ||params||
-    dir_norm = math.sqrt(max(_tree_dot(direction, direction), 1e-30))
-    param_norm = math.sqrt(max(_tree_dot(params, params), 1e-30))
-    alpha = min(1.0, 0.1 * param_norm / dir_norm)
-
-    best_trial, best_f, best_alpha = params, energy, 0.0
-    for _ in range(max_steps):
-        trial = _normalize_params(_tree_add(params, _tree_scale(direction, alpha)))
-        f_trial = loss_fn_fwd(trial)
-        if f_trial < best_f:
-            best_trial, best_f, best_alpha = trial, f_trial, alpha
-        if f_trial <= energy + c1 * alpha * slope:
-            return trial, f_trial, alpha
-        alpha *= rho
-
-    # Return best trial seen (stays at current params if nothing improved)
-    return best_trial, best_f, best_alpha
-
-
 def _cg_beta_pr(grad_new, grad_old):
     """Polak-Ribiere+ beta for conjugate gradient."""
     # beta = max(0, g_new . (g_new - g_old) / (g_old . g_old))
@@ -1057,25 +1317,6 @@ def _should_log_step(step: int, num_steps: int, interval: int) -> bool:
     if step == 0 or step == num_steps - 1:
         return True
     return (step + 1) % interval == 0
-
-
-def _log_ad_step(
-    backend: str,
-    step: int,
-    num_steps: int,
-    energy: float,
-    delta_energy: float,
-    best_energy: float,
-    *,
-    grad_norm: float | None = None,
-) -> None:
-    delta_str = "N/A" if not math.isfinite(delta_energy) else f"{delta_energy:.3e}"
-    grad_str = "" if grad_norm is None else f" |g|={grad_norm:.3e}"
-    print(
-        f"[iPEPS-AD:{backend}] step {step + 1}/{num_steps} "
-        f"E={energy:.10f} dE={delta_str}{grad_str} E_best={best_energy:.10f}",
-        flush=True,
-    )
 
 
 def optimize_gs_ad_chi_schedule(
@@ -1199,9 +1440,49 @@ def optimize_gs_ad(
     energy with respect to the site tensor(s), then optimizes with optax.
 
     Supports 1-site (``unit_cell="1x1"``), 2-site (``unit_cell="2site"``),
-    and multi-site (``unit_cell=Lattice(...)``) unit cells.  Accepts dense
+    and multi-site (``unit_cell=Lattice(...)``) unit cells.  A multi-site
+    cell is a square lattice coloured by ``Lattice.neighbor_map``: the energy
+    sums each site's right and bottom bonds, so a ``Lattice`` whose non-empty
+    ``bonds`` are not exactly those pairs -- ``kagome()``, ``honeycomb()``,
+    ``triangular()`` -- raises ``NotImplementedError`` (#1004).  The check
+    compares bond types, so a cell that drops some copies of a bond (a brick
+    wall on a 2x2 cell) passes and is optimised as the full square lattice.
+    Accepts dense
     ``jax.Array`` or Tensor-protocol objects (``DenseTensor``,
     ``SymmetricTensor``).
+
+    A charged C4v ``SymmetricTensor`` (a virtual charge q with
+    ``q != dual(q)``, which ``ctm_tensor_c4v`` runs as the 2-sublattice
+    state (A, negate(A)), #1211) with ``unit_cell="1x1"``, ``gs_c4v=True``
+    and no ``ctm_ad_mode`` takes its own loop: implicit AD through the #1211
+    sweep at the layout of its cold start, on the block data, with L-BFGS
+    and the configured line search.  This path refuses
+    ``gs_implicit_ad=False``, complex data, ``projector_method="qr"``, a
+    ``forward_gauge`` other than ``"auto"`` or ``"bond_phase"``,
+    ``ctm_conv_method="sv"``, ``projector_backward`` ``"standard"`` or
+    ``"lorentzian"``, ``on_unconverged="warn"``, ``chi_ramp``,
+    ``chi_auto_bump``, ``ctmrg_heuristic_increase_chi``, the
+    ``gs_chi_schedule_steps`` and ``gs_ctm_*`` / ``gs_plateau_*``
+    schedules, ``gs_stall_recovery="noise"``, ``gs_checkpoint_path``,
+    ``gs_recipe="1x1"``, ``cg_gates``, ``fuse_virtual_legs=False``, a
+    ``gs_optimizer`` other than ``"lbfgs"``, ``gs_line_search=False``,
+    ``ctm_mixing > 0`` and a ``device_mesh`` that is not ``None``.  It does
+    not apply ``gs_metric_precond``, ``gs_max_grad_norm``,
+    ``gs_reject_energy_rise``, ``gs_grad_spike_ratio``, ``gs_log_interval``
+    or ``gs_log_probes``, and it does not read ``adjoint_solver``,
+    ``adjoint_method``, ``adjoint_chain_rule``, ``adjoint_degen_tol``,
+    ``adjoint_diag_shift``, ``adjoint_arnoldi_precheck``,
+    ``adjoint_arnoldi_threshold``, ``adjoint_residual_ceiling``,
+    ``ad_backward_method``, ``gmres_tol``,
+    ``gmres_restart``, ``gmres_maxiter``, ``gmres_precondition``,
+    ``ad_regularize_svd``, ``min_iter``, ``renormalize``,
+    ``plateau_patience``, ``probe_max_iter`` or ``probe_conv_tol``, nor the
+    settings that act only through a refused setting or on another engine
+    (the ``chi_auto_bump_*`` and ``ctmrg_heuristic_increase_chi_*``
+    sub-settings, ``chi_max``, ``qr_warmup_steps``, ``chi_I``,
+    ``rel_floor`` and ``ctm_chunk_size``).  A charged C4v site with
+    ``unit_cell="2site"`` and ``gs_c4v=True`` is refused.  See Path 4b in
+    ``docs/guide/algorithms/ipeps_ad_paths.md``.
 
     Args:
         hamiltonian_gate: 2-site Hamiltonian of shape ``(d, d, d, d)``.
@@ -1280,8 +1561,26 @@ def optimize_gs_ad(
         the last element.  Besides ``energies``, ``step_times`` and the
         ``ctm_*`` per-step lists, it holds ``ctm_warnings_suppressed`` (int):
         how many repeated unconverged-CTM warnings ``on_unconverged="warn"``
-        swallowed (one warning is kept per site and step, #1083).
+        swallowed (one warning is kept per site and step, #1083).  On the
+        charged C4v path the only ``ctm_*`` list is ``ctm_converged``, and
+        the path adds the per-step lists ``forward_sweeps``,
+        ``adjoint_matvecs`` and ``adjoint_residual``.
+
+        ``history["stop_reason"]`` (str) names the exit that ended the
+        loop (#1220): ``"converged"``, ``"max_steps"``,
+        ``"stall_budget"``, ``"ctm_error_budget"``,
+        ``"energy_rise_budget"``, ``"energy_rise_retry"``,
+        ``"ctm_fold"`` (``gs_fold_patience``, #1219) or
+        ``"chi_ceiling_bailout"``.  ``converged`` still says whether to
+        trust the result; on ``ctm_ad_mode="root_implicit"`` a run whose
+        test passed after a masked gradient step has
+        ``stop_reason="converged"`` and ``converged=False`` (#792).
     """
+    # First, ahead of the root-implicit dispatch (which refuses every Lattice
+    # for its own reason) and of every warning: the multisite energy sums the
+    # square-lattice bonds of neighbor_map only (#1004).
+    if isinstance(config.unit_cell, Lattice):
+        _refuse_non_square_lattice(config.unit_cell)
     if envs_init is not None:
         if config.unit_cell != "2site":
             raise ValueError("envs_init is supported on unit_cell='2site' only")
@@ -1331,7 +1630,13 @@ def optimize_gs_ad(
     # No silent gauge promotion either way -- explicit user choices are
     # preserved on every path.  See
     # docs/plans/2026-04-13-multisite-c4v-reference-ad-plan.md Task 8.
-    if not (use_root_implicit_path(config) or _use_reference_c4v_path(config)):
+    # The charged C4v loop checks its own settings (spec 2) and accepts the
+    # "eigh" projector that this check refuses.
+    if not (
+        use_root_implicit_path(config)
+        or _use_reference_c4v_path(config)
+        or use_charged_c4v_path(config, A_init)
+    ):
         config = _resolve_projector_backward(config)
 
     # Checkpointing is wired for the 2-site and 1-site (incl. coarse-grained
@@ -1340,13 +1645,16 @@ def optimize_gs_ad(
     # (_optimize_gs_ad_tensor_reference_c4v) are NOT wired — block them
     # explicitly so gs_checkpoint_path is never silently ignored (#497).
     if config.gs_checkpoint_path is not None and (
-        isinstance(config.unit_cell, Lattice) or _use_reference_c4v_path(config)
+        isinstance(config.unit_cell, Lattice)
+        or _use_reference_c4v_path(config)
+        or use_charged_c4v_path(config, A_init)
     ):
         raise NotImplementedError(
             "iPEPSConfig.gs_checkpoint_path is not yet supported for generic "
             "Lattice multisite unit cells or the dense C4v-reference path; use "
             "unit_cell='2site' or '1x1' (non-C4v-reference, incl. cg_gates). "
-            "Multisite / C4v-reference checkpoint wiring is a follow-up (#497)."
+            "Multisite / C4v-reference checkpoint wiring is a follow-up (#497). "
+            "The charged C4v path (spec 2) is not wired either."
         )
 
     # gs_recipe='1x1' is wired end-to-end only on the single-site split-CTM
@@ -1388,11 +1696,20 @@ def optimize_gs_ad(
         return _optimize_gs_ad_multisite(hamiltonian_gate, A_init, config)
 
     if config.unit_cell == "2site":
+        _refuse_charged_c4v_2site(A_init, config)
         return _optimize_gs_ad_2site(
             hamiltonian_gate, A_init, config, envs_init=envs_init
         )
     if _use_reference_c4v_path(config):
         return _optimize_gs_ad_tensor_reference_c4v(hamiltonian_gate, A_init, config)
+    if use_charged_c4v_path(config, A_init):
+        # A charged C4v SymmetricTensor (spec 2): implicit AD through the #1211
+        # 2-sublattice sweep on the block data, with no densification.
+        from tenax.algorithms.ipeps_optimize_c4v_charged import (
+            optimize_gs_ad_c4v_charged,
+        )
+
+        return optimize_gs_ad_c4v_charged(hamiltonian_gate, A_init, config)
 
     # CG-with-map_fn: optimizer params are a tuple of raw site arrays.
     # The user can pass that tuple directly as A_init for warm-start /
@@ -1568,6 +1885,26 @@ def _drop_metric_precond_for_fermions(
         stacklevel=3,
     )
     return replace(config, gs_metric_precond=False)
+
+
+def _refuse_charged_c4v_2site(A_init, config) -> None:
+    """Refuse a charged C4v site on the 2-site C4v path (spec 2, section 5).
+
+    The 1x1 charged C4v ansatz is already the 2-sublattice state
+    (A, negate(A)) (#1211).  With ``gs_c4v=False`` the general symmetric
+    2-site path runs as before.
+    """
+    if not config.gs_c4v:
+        return
+    from tenax.algorithms._ctm_c4v_charges import _is_charged_c4v
+
+    sites = A_init if isinstance(A_init, tuple) else (A_init,)
+    if any(_is_charged_c4v(site) for site in sites):
+        raise ValueError(
+            "charged C4v input with unit_cell='2site' and gs_c4v=True is not "
+            "supported: the 1x1 charged C4v ansatz is already the 2-sublattice "
+            "state (A, negate(A)); use unit_cell='1x1'"
+        )
 
 
 def _reject_mislabelled_1x1(config: iPEPSConfig) -> None:
@@ -2169,6 +2506,14 @@ def _optimize_gs_ad_tensor(
     # count toward convergence.  Only the convergence decisions consume it;
     # delta_energy itself (log, metric preconditioner) stays as measured.
     _rolled_back = False
+    # gs_reject_energy_rise: (φ0, χ) of the line search that accepted the
+    # current point, checked against the next converged energy.
+    _rise_pending = None
+    _rise_rejects = 0  # consecutive rejections
+    # #1220: a reject's rollback makes the next step the retry, and
+    # ``_rise_pending_retry`` marks a pending accept that the retry made.
+    _rise_retry = False
+    _rise_pending_retry = False
     prev_grad = None
     cg_direction = None
     prev_precond_grad = None  # for preconditioned CG beta
@@ -2188,6 +2533,8 @@ def _optimize_gs_ad_tensor(
         _wrap_tensor,
     )
 
+    _plog = _ProbeLog("1site-tensor", config.gs_log_probes)
+
     def loss_fn_fwd(p):
         """Forward-only loss for line search — warm-starts CTM from env cache."""
         A_norm = _params_to_A_norm(p)
@@ -2197,18 +2544,22 @@ def _optimize_gs_ad_tensor(
             seed = _split_env_seed(_env_cache.get("envs"))
             env = _split_forward(A_norm, env_init=seed)
             _env_cache["envs"] = {(0, 0): env}
-            return float(compute_energy_split_ctm_tensor(A_norm, env, gate))
+            E_split = float(compute_energy_split_ctm_tensor(A_norm, env, gate))
+            _plog.log("phi", E_split, seed)
+            return E_split
         site_tensors = {(0, 0): A_norm}
+        _seed_env = _env_cache.get("envs", None)
         envs, info = python_loop_ctm_converge(
             site_tensors,
             SINGLE_SITE_NEIGHBORS,
             **ctm_converge_kwargs(
                 ctm_cfg,
-                env_init=_env_cache.get("envs", None),
+                env_init=_seed_env,
                 for_probe=True,
             ),
         )
         if _site3_reject(info, ctm_cfg):
+            _plog.log_phi(float("inf"), _seed_env, info)
             return float("inf")
         # Issue #502: share the just-converged env with the subsequent
         # ``_dphi(α)`` call (and any nearby ``_phi(α')`` probe).  The
@@ -2220,12 +2571,26 @@ def _optimize_gs_ad_tensor(
         # the L-BFGS step boundary.
         _env_cache["envs"] = envs
         if _use_cg:
-            return float(compute_energy_cg(A_norm, envs[(0, 0)], cg_gates, _cg_d_eff))
-        return float(compute_energy_ctm_tensor(A_norm, envs[(0, 0)], gate, d_phys))
+            E_probe = float(
+                compute_energy_cg(A_norm, envs[(0, 0)], cg_gates, _cg_d_eff)
+            )
+        else:
+            E_probe = float(
+                compute_energy_ctm_tensor(A_norm, envs[(0, 0)], gate, d_phys)
+            )
+        _plog.log_phi(E_probe, _seed_env, info)
+        return E_probe
 
     stall_count = 0  # noise recovery: consecutive line search failures
     # HZ dφ evaluation carried into the next step (see _AcceptedProbeEval).
-    _ls_eval = _AcceptedProbeEval(enabled=config.gs_implicit_ad, check_policy=True)
+    # Line searches in a row parked at a CTM fold (#1219).
+    _fold = _FoldWatch(config.gs_fold_patience)
+    _ls_eval = _AcceptedProbeEval(
+        enabled=config.gs_implicit_ad,
+        check_policy=True,
+        check_adjoint=not use_split,
+        explicit_verdict=not use_split,  # #1084
+    )
     current_stage_idx = 0
     stage_start_step = 0
 
@@ -2238,14 +2603,18 @@ def _optimize_gs_ad_tensor(
     _jit_compile_time: float = 0.0
     _first_step = True
     _converged = False
+    # Why the loop ended, for the history (#1220): each exit sets its own.
+    _stop_reason = "max_steps"
     # Site 1 of #1059: per-step gradient-forward convergence verdicts.
     _hist_ctm_converged: list[bool] = []
     _hist_ctm_sv_diff: list[float] = []
     _hist_ctm_mult: list = []
     _hist_ctm_stationarity: list[float] = []
-    # The implicit-AD fused forward writes ``forward_converged``; the split
-    # and explicit-AD paths do not, so skip the check (and the pop) there.
-    _site1_check = config.gs_implicit_ad and not use_split
+    # The fused forward writes ``forward_converged``, implicit or explicit
+    # AD (#1084); the split paths do not, so skip the check (and the pop)
+    # there.  Only the implicit backward records an adjoint residual (#1004).
+    _site1_check = not use_split
+    _adjoint_check = config.gs_implicit_ad and not use_split
 
     def _restore_best_env():
         """Reset for CTMNotConvergedError: restore the best env when it is
@@ -2404,6 +2773,13 @@ def _optimize_gs_ad_tensor(
         _env_cache.update(bundle.get("env_cache", {}))
         best_env_cache = dict(bundle.get("best_env_cache", {}))
         stall_count = int(bundle.get("stall_count", 0))
+        # gs_reject_energy_rise: the φ0 of an accept not yet checked, and the
+        # consecutive-reject count.  Old checkpoints have neither: no check.
+        _rise_pending = bundle.get("rise_pending")
+        _rise_rejects = int(bundle.get("rise_rejects", 0))
+        # The retry status (#1220); an older checkpoint has none: no retry.
+        _rise_retry = bool(bundle.get("rise_retry", False))
+        _rise_pending_retry = bool(bundle.get("rise_pending_retry", False))
 
         if _opt_compat:
             if optimizer is not None and bundle.get("opt_state") is not None:
@@ -2490,6 +2866,10 @@ def _optimize_gs_ad_tensor(
             "prev_grad": prev_grad,
             "prev_precond_grad": prev_precond_grad,
             "stall_count": stall_count,
+            "rise_pending": _rise_pending,
+            "rise_rejects": _rise_rejects,
+            "rise_retry": _rise_retry,
+            "rise_pending_retry": _rise_pending_retry,
             "current_stage_idx": current_stage_idx,
             "stage_start_step": stage_start_step,
             "ctm_cfg_chi": ctm_cfg.chi,
@@ -2559,6 +2939,12 @@ def _optimize_gs_ad_tensor(
                     ctm_cfg=ctm_cfg,
                 )
                 grads = _euclidean_grads(grads)
+            if _adjoint_check:
+                # #1004: refuse a gradient whose adjoint solve failed,
+                # before the step records anything.
+                _site1_adjoint_check(
+                    step + 1, ctm_cfg, policy=True, diagnostics=_reused_diag
+                )
             if _site1_check:
                 _site1_ok = _site1_forward_info(
                     step + 1,
@@ -2613,15 +2999,14 @@ def _optimize_gs_ad_tensor(
                 _rolled_back = True  # next step's dE cannot converge
                 continue
             _logger.warning(
-                "[iPEPS-AD] Arnoldi precheck: rho(J^T) = %.4f >= 1 at step %d — "
-                "skipping, triggering stall recovery",
-                exc.spectral_radius,
+                "[iPEPS-AD] %s at step %d — skipping, triggering stall recovery",
+                _gradient_error_text(exc),
                 step,
             )
             if config.gs_verbose:
                 print(
                     f"[iPEPS-AD:1site-tensor] step {step + 1}/{config.gs_num_steps} "
-                    f"rho(J^T)={exc.spectral_radius:.4f} — stall recovery",
+                    f"{_gradient_error_text(exc)} — stall recovery",
                     flush=True,
                 )
             stall_count += 1
@@ -2666,6 +3051,7 @@ def _optimize_gs_ad_tensor(
                             f"returning best E={best_energy:.10f}",
                             flush=True,
                         )
+                    _stop_reason = "ctm_error_budget"
                     break
                 params = best_params
                 _rolled_back = True  # next step's dE cannot converge
@@ -2698,6 +3084,64 @@ def _optimize_gs_ad_tensor(
             else:
                 _history_step_times.append(float(_step_dt))
             _history_energies.append(energy_float)
+
+        # gs_reject_energy_rise: the converged energy at a line-search-accepted
+        # point must not be above that search's φ0 (a φ probe can stop on a CTM
+        # plateau below the fixed point).  Roll back before the bad point can
+        # update the env cache, best-state tracking or the curvature history.
+        _pending, _rise_pending = _rise_pending, None
+        # #1220: the step after a reject's rollback is the retry.  The status
+        # ends here, so a step that skips its line search (convergence, a chi
+        # stage advance) does not hand it on.
+        _retry_step, _rise_retry = _rise_retry, False
+        _rise_threshold = _energy_rise_threshold(_pending, ctm_cfg.conv_tol)
+        if config.gs_reject_energy_rise and _accepted_step_rose(
+            energy_float,
+            _pending,
+            chi=_rise_chi(ctm_cfg, _env_cache.get("envs")),
+            rolled_back=_rolled_back,
+            threshold=_rise_threshold,
+        ):
+            _rise_rejects += 1
+            _log_energy_rise_reject(
+                "1site-tensor",
+                step,
+                config.gs_num_steps,
+                _pending[0],
+                energy_float,
+                _rise_rejects,
+                config.gs_stall_recovery_retries,
+                config.gs_verbose,
+                threshold=_rise_threshold,
+            )
+            params = best_params
+            _stop = _energy_rise_stop(
+                _rise_rejects,
+                config.gs_stall_recovery_retries,
+                on_retry=_rise_pending_retry,
+            )
+            if _stop is not None:
+                _log_energy_rise_stop(
+                    _stop, _rise_rejects, best_energy, config.gs_verbose
+                )
+                _stop_reason = _stop
+                break
+            _rolled_back = True  # next step re-measures best_params
+            _rise_retry = True  # and the next step is the retry (#1220)
+            _drop_env_cache_for_reset(_env_cache)
+            if is_metric_lbfgs:
+                lbfgs_history.clear()
+                prev_A_flat = None
+                prev_grad_flat = None
+            if is_cg:
+                cg_direction = None
+                prev_grad = None
+                prev_precond_grad = None
+            if optimizer is not None and config.gs_optimizer.lower() == "lbfgs":
+                opt_state = optimizer.init(params)
+            continue
+        if _pending is not None and not _rolled_back:
+            _rise_rejects = 0  # an accepted step held its decrease
 
         # Gradient-spike guard (ported from the 2-site path, #524): a
         # non-variational implicit-AD step shows up as a >Nx gradient blowup
@@ -2924,6 +3368,7 @@ def _optimize_gs_ad_tensor(
                     criterion=config.gs_conv_criterion,
                 )
             _converged = True
+            _stop_reason = "converged"
             break
 
         # Compute search direction
@@ -2963,7 +3408,7 @@ def _optimize_gs_ad_tensor(
             prev_grad = grads
             direction = cg_direction
         elif is_metric_lbfgs:
-            from tenax.algorithms._metric_precond import lbfgs_two_loop
+            from tenax.algorithms._metric_precond import keep_lbfgs_pair, lbfgs_two_loop
 
             if use_c4v:
                 # Plain L-BFGS in coefficient space (already reduced)
@@ -2982,7 +3427,7 @@ def _optimize_gs_ad_tensor(
                 s = p_flat - prev_A_flat
                 y = g_flat - prev_grad_flat
                 sy = float(jnp.real(jnp.vdot(s, y)))
-                if sy > 1e-10:
+                if keep_lbfgs_pair(s, y):
                     rho = 1.0 / sy
                     lbfgs_history.append((s, y, rho))
                     if len(lbfgs_history) > 10:
@@ -3029,6 +3474,9 @@ def _optimize_gs_ad_tensor(
             # Snapshot for env-cache restore after the line search; see
             # ``_restore_env_cache_after_line_search`` (#502 Codex P1).
             _ls_env_snap = ("envs" in _env_cache, _env_cache.get("envs"))
+            _plog.step = step + 1
+            _plog.alpha = float("nan")
+            _fold_hit = False
             if line_search_method == "hager_zhang":
                 from tenax.algorithms._line_search import (
                     LineSearchAborted,
@@ -3044,6 +3492,7 @@ def _optimize_gs_ad_tensor(
 
                 hz_counter = {"phi": 0, "dphi": 0}
                 _ls_eval.start()
+                _fold.start()
 
                 def _phi(alpha):
                     hz_counter["phi"] += 1
@@ -3057,7 +3506,11 @@ def _optimize_gs_ad_tensor(
                     # as +inf (#1059) right where the decrease is.  dphi
                     # at this alpha still reuses this probe's env.
                     _restore_env_cache_after_line_search(_env_cache, _ls_env_snap)
-                    return loss_fn_fwd(trial)
+                    _plog.alpha = alpha
+                    try:
+                        return _fold.phi(loss_fn_fwd(trial))
+                    finally:
+                        _plog.alpha = float("nan")
 
                 def _dphi(alpha):
                     hz_counter["dphi"] += 1
@@ -3066,8 +3519,19 @@ def _optimize_gs_ad_tensor(
                     )
                     # Keeps the energy too: on acceptance at this α the next step
                     # reuses this evaluation instead of repeating it.
-                    g = _ls_eval.probe(loss_fn, alpha, trial, ctm_cfg)
+                    _plog.alpha = alpha
+                    try:
+                        g = _ls_eval.probe(
+                            loss_fn,
+                            alpha,
+                            trial,
+                            ctm_cfg,
+                            **_probe_log_kw(_plog, _env_cache),
+                        )
+                    finally:
+                        _plog.alpha = float("nan")
                     if g is None:  # unconverged forward rejected (#1059)
+                        _fold.rejected()
                         raise LineSearchAborted
                     return _tree_dot(g, direction)
 
@@ -3094,9 +3558,17 @@ def _optimize_gs_ad_tensor(
                         f"converged={converged}",
                         flush=True,
                     )
+                _fold_hit = _fold.finish(
+                    converged, _rise_chi(ctm_cfg, _env_cache.get("envs")) or ctm_cfg.chi
+                )
                 if _is_real_decrease(f_alpha, energy_float):
                     params = _ls_eval.accept(alpha, params, direction)
                     stall_count = 0
+                    _rise_pending = (
+                        energy_float,
+                        _rise_chi(ctm_cfg, _ls_env_snap[1]),
+                        ctm_cfg.conv_tol,
+                    )
                 else:
                     stall_count += 1
             else:
@@ -3115,10 +3587,24 @@ def _optimize_gs_ad_tensor(
                 )
                 if _is_real_decrease(new_energy, energy_float):
                     stall_count = 0
+                    _rise_pending = (
+                        energy_float,
+                        _rise_chi(ctm_cfg, _ls_env_snap[1]),
+                        ctm_cfg.conv_tol,
+                    )
                 else:
                     stall_count += 1
 
             _restore_env_cache_after_line_search(_env_cache, _ls_env_snap)
+            _rise_pending_retry = _retry_step  # #1220
+            if _fold_hit:
+                _warn_ctm_fold(
+                    config.gs_fold_patience,
+                    _rise_chi(ctm_cfg, _env_cache.get("envs")) or ctm_cfg.chi,
+                    step + 1,
+                )
+                _stop_reason = "ctm_fold"
+                break
 
             # Noise recovery on persistent stall (legacy; see issue #298).
             if (
@@ -3254,6 +3740,7 @@ def _optimize_gs_ad_tensor(
                             f"returning best E={best_energy:.10f}",
                             flush=True,
                         )
+                    _stop_reason = "stall_budget"
                     break
                 params = best_params
                 _rolled_back = True  # next step's dE cannot converge
@@ -3451,7 +3938,11 @@ def _optimize_gs_ad_tensor(
         )
     A_final, env_final, E_final, src_final = _eval_fresh(
         params,
-        warm_cache=_env_cache if params is best_params else None,
+        warm_cache=(
+            _last_iterate_warm_cache(_env_cache, best_env_cache, params)
+            if params is best_params
+            else None
+        ),
         # skippable only while a finite best point is available to fall back on
         skippable=params is not best_params and math.isfinite(E_best_fresh),
     )
@@ -3473,12 +3964,15 @@ def _optimize_gs_ad_tensor(
             "jit_compile_time": _jit_compile_time,
             "num_steps": len(_history_energies),
             "converged": _converged,
+            "stop_reason": _stop_reason,
             "ctm_converged": _hist_ctm_converged,
             "ctm_sv_diff": _hist_ctm_sv_diff,
             "ctm_step_multiplier": _hist_ctm_mult,
             "ctm_stationarity": _hist_ctm_stationarity,
             "final_env_source": _final_env_source,
         }
+        if _plog.enabled:
+            history["probes"] = _plog.records
         return A_final, env, E_gs, history
     return A_final, env, E_gs
 
@@ -4093,6 +4587,14 @@ def _optimize_gs_ad_tensor_2site(
     # count toward convergence.  Only the convergence decisions consume it;
     # delta_energy itself (log, metric preconditioner) stays as measured.
     _rolled_back = False
+    # gs_reject_energy_rise: (φ0, χ) of the line search that accepted the
+    # current point, checked against the next converged energy.
+    _rise_pending = None
+    _rise_rejects = 0  # consecutive rejections
+    # #1220: a reject's rollback makes the next step the retry, and
+    # ``_rise_pending_retry`` marks a pending accept that the retry made.
+    _rise_retry = False
+    _rise_pending_retry = False
     prev_grad = None
     cg_direction = None
     prev_precond_grad = None
@@ -4102,7 +4604,14 @@ def _optimize_gs_ad_tensor_2site(
     prev_grad_flat: jnp.ndarray | None = None
     stall_count = 0  # noise recovery: consecutive line search failures
     # HZ dφ evaluation carried into the next step (see _AcceptedProbeEval).
-    _ls_eval = _AcceptedProbeEval(enabled=config.gs_implicit_ad, check_policy=True)
+    # Line searches in a row parked at a CTM fold (#1219).
+    _fold = _FoldWatch(config.gs_fold_patience)
+    _ls_eval = _AcceptedProbeEval(
+        enabled=config.gs_implicit_ad,
+        check_policy=True,
+        check_adjoint=not use_split_2s,
+        explicit_verdict=not use_split_2s,  # #1084
+    )
     current_stage_idx = 0
     stage_start_step = 0
     # Rolling buffer of accepted ``||grad||_2`` for the gradient-spike
@@ -4165,6 +4674,8 @@ def _optimize_gs_ad_tensor_2site(
     _jit_compile_time: float = 0.0
     _first_step = True
     _converged = False
+    # Why the loop ended, for the history (#1220): each exit sets its own.
+    _stop_reason = "max_steps"
     # Site 1 of #1059: per-step gradient-forward convergence verdicts.
     _hist_ctm_converged: list[bool] = []
     _hist_ctm_sv_diff: list[float] = []
@@ -4181,7 +4692,9 @@ def _optimize_gs_ad_tensor_2site(
     _layout_recheck_uncertified: list[int] = []
     # The implicit-AD fused forward writes ``forward_converged``; the split
     # and explicit-AD paths do not, so skip the check (and the pop) there.
-    _site1_check_2s = config.gs_implicit_ad and not use_split_2s
+    # As in the 1-site loop: fused implicit or explicit AD (#1084).
+    _site1_check_2s = not use_split_2s
+    _adjoint_check_2s = config.gs_implicit_ad and not use_split_2s
 
     # CTM conv_tol schedule (shared helper with 1-site optimizer)
     _conv_tol_schedule_2s = config.gs_ctm_conv_tol_schedule
@@ -4227,6 +4740,8 @@ def _optimize_gs_ad_tensor_2site(
                 patience = p
         return patience
 
+    _plog = _ProbeLog("2site-tensor", config.gs_log_probes)
+
     def loss_fn_fwd(params_):
         """Forward-only loss for line search — warm-starts CTM from env cache."""
         if use_c4v:
@@ -4239,24 +4754,29 @@ def _optimize_gs_ad_tensor_2site(
         if use_split_2s:
             # Same gauge-fixed split forward + split energy as the AD loss, so
             # φ(α) (this probe) and dφ/dα (the implicit-AD gradient) agree.
-            envs = _split_forward_2s(site_tensors, _env_cache_2s.get("envs", None))
+            _seed_split = _env_cache_2s.get("envs", None)
+            envs = _split_forward_2s(site_tensors, _seed_split)
             _env_cache_2s["envs"] = envs
-            return float(_forward_energy_2s(A_norm, B_norm, envs))
+            E_split = float(_forward_energy_2s(A_norm, B_norm, envs))
+            _plog.log("phi", E_split, _seed_split)
+            return E_split
+        _seed_env = _env_cache_2s.get("envs", None)
         envs, info = python_loop_ctm_converge(
             site_tensors,
             CHECKERBOARD_NEIGHBORS,
             **ctm_converge_kwargs(
                 ctm_cfg_2s,
-                env_init=_env_cache_2s.get("envs", None),
+                env_init=_seed_env,
                 for_probe=True,
             ),
             **_seeded_layout_kw,
         )
         if _site3_reject(info, ctm_cfg_2s):
+            _plog.log_phi(float("inf"), _seed_env, info)
             return float("inf")
         # Issue #502: see 1-site loss_fn_fwd above for rationale.
         _env_cache_2s["envs"] = envs
-        return float(
+        E_probe = float(
             compute_energy_ctm_tensor_2site(
                 A_norm,
                 B_norm,
@@ -4266,6 +4786,8 @@ def _optimize_gs_ad_tensor_2site(
                 d_phys,
             )
         )
+        _plog.log_phi(E_probe, _seed_env, info)
+        return E_probe
 
     # Base charges for SymmetricTensor env-padding (#453).  Same shape
     # infrastructure used by the 1-site auto-bump.  ``A``'s bond charges
@@ -4354,6 +4876,13 @@ def _optimize_gs_ad_tensor_2site(
         _env_cache_2s.update(bundle.get("env_cache", {}))
         best_env_cache_2s = dict(bundle.get("best_env_cache", {}))
         stall_count = int(bundle.get("stall_count", 0))
+        # gs_reject_energy_rise: the φ0 of an accept not yet checked, and the
+        # consecutive-reject count.  Old checkpoints have neither: no check.
+        _rise_pending = bundle.get("rise_pending")
+        _rise_rejects = int(bundle.get("rise_rejects", 0))
+        # The retry status (#1220); an older checkpoint has none: no retry.
+        _rise_retry = bool(bundle.get("rise_retry", False))
+        _rise_pending_retry = bool(bundle.get("rise_pending_retry", False))
 
         if _opt_compat:
             if optimizer is not None and bundle.get("opt_state") is not None:
@@ -4451,6 +4980,10 @@ def _optimize_gs_ad_tensor_2site(
             "prev_grad": prev_grad,
             "prev_precond_grad": prev_precond_grad,
             "stall_count": stall_count,
+            "rise_pending": _rise_pending,
+            "rise_rejects": _rise_rejects,
+            "rise_retry": _rise_retry,
+            "rise_pending_retry": _rise_pending_retry,
             "current_stage_idx": current_stage_idx,
             "stage_start_step": stage_start_step,
             "ctm_cfg_chi": ctm_cfg_2s.chi,
@@ -4611,6 +5144,15 @@ def _optimize_gs_ad_tensor_2site(
                         ctm_cfg=ctm_cfg_2s,
                     )
                     grads = _euclidean_grads(grads)
+                if _adjoint_check_2s:
+                    # #1004: refuse a gradient whose adjoint solve failed,
+                    # before the step records anything.
+                    _site1_adjoint_check(
+                        step + 1,
+                        ctm_cfg_2s,
+                        policy=True,
+                        diagnostics=_reused_diag,
+                    )
                 if _site1_check_2s:
                     _site1_ok = _site1_forward_info(
                         step + 1,
@@ -4664,15 +5206,14 @@ def _optimize_gs_ad_tensor_2site(
                     _rolled_back = True  # next step's dE cannot converge
                     continue
                 _logger.warning(
-                    "[iPEPS-AD] Arnoldi precheck: rho(J^T) = %.4f >= 1 at step %d — "
-                    "skipping, triggering stall recovery",
-                    exc.spectral_radius,
+                    "[iPEPS-AD] %s at step %d — skipping, triggering stall recovery",
+                    _gradient_error_text(exc),
                     step,
                 )
                 if config.gs_verbose:
                     print(
                         f"[iPEPS-AD:2site-tensor] step {step + 1}/{config.gs_num_steps} "
-                        f"rho(J^T)={exc.spectral_radius:.4f} — stall recovery",
+                        f"{_gradient_error_text(exc)} — stall recovery",
                         flush=True,
                     )
                 stall_count += 1
@@ -4719,6 +5260,7 @@ def _optimize_gs_ad_tensor_2site(
                                 f"returning best E={best_energy:.10f}",
                                 flush=True,
                             )
+                        _stop_reason = "ctm_error_budget"
                         break
                     params = best_params
                     _rolled_back = True  # next step's dE cannot converge
@@ -4755,6 +5297,64 @@ def _optimize_gs_ad_tensor_2site(
                 else:
                     _history_step_times.append(float(_step_dt))
                 _history_energies.append(energy_float)
+
+            # gs_reject_energy_rise: the converged energy at a line-search-accepted
+            # point must not be above that search's φ0 (a φ probe can stop on a CTM
+            # plateau below the fixed point).  Roll back before the bad point can
+            # update the env cache, best-state tracking or the curvature history.
+            _pending, _rise_pending = _rise_pending, None
+            # #1220: the step after a reject's rollback is the retry.  The status
+            # ends here, so a step that skips its line search (convergence, a chi
+            # stage advance) does not hand it on.
+            _retry_step, _rise_retry = _rise_retry, False
+            _rise_threshold = _energy_rise_threshold(_pending, ctm_cfg_2s.conv_tol)
+            if config.gs_reject_energy_rise and _accepted_step_rose(
+                energy_float,
+                _pending,
+                chi=_rise_chi(ctm_cfg_2s, _env_cache_2s.get("envs")),
+                rolled_back=_rolled_back,
+                threshold=_rise_threshold,
+            ):
+                _rise_rejects += 1
+                _log_energy_rise_reject(
+                    "2site-tensor",
+                    step,
+                    config.gs_num_steps,
+                    _pending[0],
+                    energy_float,
+                    _rise_rejects,
+                    config.gs_stall_recovery_retries,
+                    config.gs_verbose,
+                    threshold=_rise_threshold,
+                )
+                params = best_params
+                _stop = _energy_rise_stop(
+                    _rise_rejects,
+                    config.gs_stall_recovery_retries,
+                    on_retry=_rise_pending_retry,
+                )
+                if _stop is not None:
+                    _log_energy_rise_stop(
+                        _stop, _rise_rejects, best_energy, config.gs_verbose
+                    )
+                    _stop_reason = _stop
+                    break
+                _rolled_back = True  # next step re-measures best_params
+                _rise_retry = True  # and the next step is the retry (#1220)
+                _reset_env_cache_2s()  # #518 / R17
+                if is_metric_lbfgs:
+                    lbfgs_history.clear()
+                    prev_params_flat = None
+                    prev_grad_flat = None
+                if is_cg:
+                    cg_direction = None
+                    prev_grad = None
+                    prev_precond_grad = None
+                if optimizer is not None and config.gs_optimizer.lower() == "lbfgs":
+                    opt_state = optimizer.init(params)
+                continue
+            if _pending is not None and not _rolled_back:
+                _rise_rejects = 0  # an accepted step held its decrease
 
             # Update env cache for warm-starting next step
             _update_env_cache_2s(params)
@@ -4996,6 +5596,7 @@ def _optimize_gs_ad_tensor_2site(
                         criterion=config.gs_conv_criterion,
                     )
                 _converged = True
+                _stop_reason = "converged"
                 break
 
             # Compute search direction
@@ -5045,7 +5646,10 @@ def _optimize_gs_ad_tensor_2site(
                 prev_grad = grads
                 direction = cg_direction
             elif is_metric_lbfgs:
-                from tenax.algorithms._metric_precond import lbfgs_two_loop
+                from tenax.algorithms._metric_precond import (
+                    keep_lbfgs_pair,
+                    lbfgs_two_loop,
+                )
 
                 if use_c4v:
                     p_flat = params
@@ -5074,7 +5678,7 @@ def _optimize_gs_ad_tensor_2site(
                     s = p_flat - prev_params_flat
                     y = g_flat - prev_grad_flat
                     sy = float(jnp.real(jnp.vdot(s, y)))
-                    if sy > 1e-10:
+                    if keep_lbfgs_pair(s, y):
                         rho = 1.0 / sy
                         lbfgs_history.append((s, y, rho))
                         if len(lbfgs_history) > 10:
@@ -5153,6 +5757,9 @@ def _optimize_gs_ad_tensor_2site(
                     "envs" in _env_cache_2s,
                     _env_cache_2s.get("envs"),
                 )
+                _plog.step = step + 1
+                _plog.alpha = float("nan")
+                _fold_hit = False
                 if line_search_method == "hager_zhang":
                     from tenax.algorithms._line_search import (
                         LineSearchAborted,
@@ -5170,6 +5777,7 @@ def _optimize_gs_ad_tensor_2site(
 
                     hz_counter = {"phi": 0, "dphi": 0}
                     _ls_eval.start()
+                    _fold.start()
 
                     def _phi(alpha):
                         hz_counter["phi"] += 1
@@ -5185,7 +5793,11 @@ def _optimize_gs_ad_tensor_2site(
                         _restore_env_cache_after_line_search(
                             _env_cache_2s, _ls_env_snap
                         )
-                        return loss_fn_fwd(trial)
+                        _plog.alpha = alpha
+                        try:
+                            return _fold.phi(loss_fn_fwd(trial))
+                        finally:
+                            _plog.alpha = float("nan")
 
                     def _dphi(alpha):
                         hz_counter["dphi"] += 1
@@ -5194,8 +5806,19 @@ def _optimize_gs_ad_tensor_2site(
                         )
                         # Keeps the energy too: on acceptance at this α the next step
                         # reuses this evaluation instead of repeating it.
-                        g = _ls_eval.probe(loss_fn, alpha, trial, ctm_cfg_2s)
+                        _plog.alpha = alpha
+                        try:
+                            g = _ls_eval.probe(
+                                loss_fn,
+                                alpha,
+                                trial,
+                                ctm_cfg_2s,
+                                **_probe_log_kw(_plog, _env_cache_2s),
+                            )
+                        finally:
+                            _plog.alpha = float("nan")
                         if g is None:  # unconverged forward rejected (#1059)
+                            _fold.rejected()
                             raise LineSearchAborted
                         return _tree_dot(g, direction)
 
@@ -5222,9 +5845,19 @@ def _optimize_gs_ad_tensor_2site(
                             f"converged={converged}",
                             flush=True,
                         )
+                    _fold_hit = _fold.finish(
+                        converged,
+                        _rise_chi(ctm_cfg_2s, _env_cache_2s.get("envs"))
+                        or ctm_cfg_2s.chi,
+                    )
                     if _is_real_decrease(f_alpha, energy_float):
                         params = _ls_eval.accept(alpha, params, direction)
                         stall_count = 0
+                        _rise_pending = (
+                            energy_float,
+                            _rise_chi(ctm_cfg_2s, _ls_env_snap[1]),
+                            ctm_cfg_2s.conv_tol,
+                        )
                     else:
                         stall_count += 1
                 else:
@@ -5245,10 +5878,25 @@ def _optimize_gs_ad_tensor_2site(
                     )
                     if _is_real_decrease(new_energy, energy_float):
                         stall_count = 0
+                        _rise_pending = (
+                            energy_float,
+                            _rise_chi(ctm_cfg_2s, _ls_env_snap[1]),
+                            ctm_cfg_2s.conv_tol,
+                        )
                     else:
                         stall_count += 1
 
                 _restore_env_cache_after_line_search(_env_cache_2s, _ls_env_snap)
+                _rise_pending_retry = _retry_step  # #1220
+                if _fold_hit:
+                    _warn_ctm_fold(
+                        config.gs_fold_patience,
+                        _rise_chi(ctm_cfg_2s, _env_cache_2s.get("envs"))
+                        or ctm_cfg_2s.chi,
+                        step + 1,
+                    )
+                    _stop_reason = "ctm_fold"
+                    break
 
                 # Noise recovery on persistent stall (legacy; see issue #298).
                 # Only used by the non-C4v path; C4v defaults to "reset".
@@ -5378,6 +6026,7 @@ def _optimize_gs_ad_tensor_2site(
                                 f"returning best E={best_energy:.10f}",
                                 flush=True,
                             )
+                        _stop_reason = "stall_budget"
                         break
                     params = best_params
                     _rolled_back = True  # next step's dE cannot converge
@@ -5537,6 +6186,7 @@ def _optimize_gs_ad_tensor_2site(
                         _maybe_save_2s_checkpoint(
                             step, chi_before, _best_energy_at_step_start
                         )
+                        _stop_reason = "chi_ceiling_bailout"
                         break
                 else:
                     chi_ceiling_consecutive_2s = 0
@@ -5624,7 +6274,11 @@ def _optimize_gs_ad_tensor_2site(
             env_B_best = envs_best[(1, 0)]
         A_last, B_last, envs_last, E_last, src_last = _eval_fresh_2site(
             params,
-            warm_cache=_env_cache_2s if params is best_params else None,
+            warm_cache=(
+                _last_iterate_warm_cache(_env_cache_2s, best_env_cache_2s, params)
+                if params is best_params
+                else None
+            ),
             # skippable only while a finite best point is available
             skippable=params is not best_params and math.isfinite(E_best_fresh),
         )
@@ -5651,6 +6305,7 @@ def _optimize_gs_ad_tensor_2site(
                 "jit_compile_time": _jit_compile_time,
                 "num_steps": len(_history_energies),
                 "converged": _converged,
+                "stop_reason": _stop_reason,
                 "ctm_converged": _hist_ctm_converged,
                 "ctm_sv_diff": _hist_ctm_sv_diff,
                 "ctm_step_multiplier": _hist_ctm_mult,
@@ -5661,6 +6316,8 @@ def _optimize_gs_ad_tensor_2site(
                 "layout_seed_key": _layout_seed_key,
                 "layout_recheck_uncertified": _layout_recheck_uncertified,
             }
+            if _plog.enabled:
+                history["probes"] = _plog.records
             return (A_final, B_final), (env_A, env_B), E_gs, history
         return (A_final, B_final), (env_A, env_B), E_gs
     finally:
@@ -5676,8 +6333,9 @@ def _optimize_gs_ad_multisite(
     """AD-based ground state optimization for multi-site iPEPS (Lattice unit cell).
 
     Uses implicit differentiation through the multisite CTM fixed point.
-    Generalizes the 2-site Tensor-protocol optimizer to N sites on an
-    arbitrary ``Lattice``.
+    Generalizes the 2-site Tensor-protocol optimizer to N sites on a ``Lattice``
+    that colours the square lattice; ``optimize_gs_ad`` refuses any other
+    first (``_refuse_non_square_lattice``).
 
     Returns ``(site_tensors_dict, envs_dict, E_gs)`` where the dicts are
     keyed by site name (e.g. ``"u"``, ``"v"``, ``"w"``).
@@ -5688,6 +6346,8 @@ def _optimize_gs_ad_multisite(
     config = _normalize_stall_recovery(config, unit_cell="multisite")
     _warn_implicit_ad_variational_caveat(config, path="Multisite Lattice")
 
+    import tenax.algorithms._ctm_energy_ad as _cea
+    from tenax.algorithms._ctm_convergence_policy import CTMNotConvergedError
     from tenax.algorithms._ctm_python_loop import python_loop_ctm_converge
     from tenax.algorithms._ctm_tensor_energy import (
         compute_energy_ctm_tensor_multisite,
@@ -5790,14 +6450,15 @@ def _optimize_gs_ad_multisite(
             neighbors,
             **ctm_converge_kwargs(ctm_cfg, env_init=_env_cache.get("envs", None)),
         )
-        _env_cache["envs"] = envs
-        # #1095: record the refresh verdict so _remeasure_certified can
-        # refuse a rising re-measure from an unconverged forward.
-        _env_cache[_VERDICT_KEY] = (envs, bool(info.converged), params_)
+        # #1059 site 2 (#1244): an unconverged refresh never replaces an
+        # existing env.  It records the verdict #1095's re-measure reads.
+        _refresh_env_cache(_env_cache, envs, info, ctm_cfg, params_)
         # See ``_update_env_cache_2s`` (#472, #474): the 2x2 plaquette
         # projector tracks ε_T directly so reactive bumps fire on the
         # multisite forward stack with the default recipe.
         _env_cache["max_truncation_error"] = float(info.max_truncation_error)
+
+    _plog = _ProbeLog("multisite-tensor", config.gs_log_probes)
 
     def loss_fn_fwd(params_):
         """Forward-only loss for line search — warm-starts CTM from env cache."""
@@ -5805,18 +6466,23 @@ def _optimize_gs_ad_multisite(
         for i, c in enumerate(coords):
             p = params_[i]
             site_tensors[c] = p * (1.0 / (p.norm() + 1e-10))
-        envs, _ = python_loop_ctm_converge(
+        _seed_env = _env_cache.get("envs", None)
+        envs, info = python_loop_ctm_converge(
             site_tensors,
             neighbors,
             **ctm_converge_kwargs(
                 ctm_cfg,
-                env_init=_env_cache.get("envs", None),
+                env_init=_seed_env,
                 for_probe=True,
             ),
         )
+        # #1059 site 3, multisite since #1228.
+        if _site3_reject(info, ctm_cfg):
+            _plog.log_phi(float("inf"), _seed_env, info)
+            return float("inf")
         # Issue #502: see 1-site loss_fn_fwd above for rationale.
         _env_cache["envs"] = envs
-        return float(
+        E_probe = float(
             compute_energy_ctm_tensor_multisite(
                 site_tensors,
                 envs,
@@ -5824,6 +6490,8 @@ def _optimize_gs_ad_multisite(
                 gate,
             )
         )
+        _plog.log_phi(E_probe, _seed_env, info)
+        return E_probe
 
     # ── Optimizer setup ──────────────────────────────────────────────────
     is_metric_lbfgs = (
@@ -5839,12 +6507,23 @@ def _optimize_gs_ad_multisite(
 
     best_energy = float("inf")
     best_params = params
+    # best_params' env and its refresh verdict: the final evaluation's warm
+    # fallback (#1059 site 4, #1228).
+    best_env_cache: dict = {}
     prev_energy = float("inf")
     # Set by every rollback to best_params: the next step re-evaluates an
     # already-evaluated state, so its dE is ~0 by construction and must not
     # count toward convergence.  Only the convergence decisions consume it;
     # delta_energy itself (log, metric preconditioner) stays as measured.
     _rolled_back = False
+    # gs_reject_energy_rise: (φ0, χ) of the line search that accepted the
+    # current point, checked against the next converged energy.
+    _rise_pending = None
+    _rise_rejects = 0  # consecutive rejections
+    # #1220: a reject's rollback makes the next step the retry, and
+    # ``_rise_pending_retry`` marks a pending accept that the retry made.
+    _rise_retry = False
+    _rise_pending_retry = False
     prev_grad = None
     cg_direction = None
     prev_precond_grad = None
@@ -5854,7 +6533,40 @@ def _optimize_gs_ad_multisite(
     prev_grad_flat: jnp.ndarray | None = None
     stall_count = 0
     # HZ dφ evaluation carried into the next step (see _AcceptedProbeEval).
-    _ls_eval = _AcceptedProbeEval(enabled=config.gs_implicit_ad)
+    # #1004: the residual ceiling, where the fused implicit-AD engine runs
+    # (the split CTM's backward records no residual).
+    _adjoint_check = config.gs_implicit_ad and ctm_cfg.fuse_virtual_legs
+    # Site 1 of #1059 (#1228): the fused implicit-AD forward writes
+    # ``forward_converged``; the split and explicit-AD paths do not, so skip
+    # the check (and the pop) there, as on 2-site.
+    _site1_check = ctm_cfg.fuse_virtual_legs  # implicit or explicit AD (#1084)
+    # Per-step gradient-forward convergence verdicts (site 1).
+    _hist_ctm_converged: list[bool] = []
+    _hist_ctm_sv_diff: list[float] = []
+    _hist_ctm_mult: list = []
+    _hist_ctm_stationarity: list[float] = []
+
+    def _restore_best_env():
+        """Reset for CTMNotConvergedError: restore the best env when it is
+        certified converged at ``best_params`` and its chi matches; otherwise
+        clear the cache so the next forward cold-starts (#518)."""
+        best = best_env_cache.get("envs") if best_env_cache else None
+        _drop_env_cache_for_reset(_env_cache)
+        if _cache_env_known_converged(
+            best_env_cache, best_params
+        ) and _should_restore_best_env(
+            best, ctm_cfg.chi, **_restore_chi_kwargs(ctm_cfg)
+        ):
+            _env_cache.update(best_env_cache)
+
+    # Line searches in a row parked at a CTM fold (#1219).
+    _fold = _FoldWatch(config.gs_fold_patience)
+    _ls_eval = _AcceptedProbeEval(
+        enabled=config.gs_implicit_ad,
+        check_policy=True,  # #1228
+        check_adjoint=_adjoint_check,
+        explicit_verdict=ctm_cfg.fuse_virtual_legs,  # #1084
+    )
     current_stage_idx = 0
     stage_start_step = 0
 
@@ -5879,6 +6591,8 @@ def _optimize_gs_ad_multisite(
     _jit_compile_time: float = 0.0
     _first_step = True
     _converged = False
+    # Why the loop ended, for the history (#1220): each exit sets its own.
+    _stop_reason = "max_steps"
 
     def _get_scheduled_conv_tol(step_idx, num_steps):
         if _conv_tol_schedule is None:
@@ -5949,26 +6663,93 @@ def _optimize_gs_ad_multisite(
 
         if config.return_history:
             _step_t0 = _time.perf_counter()
+        _site1_ok = None
         try:
             _reused = _ls_eval.take(params, ctm_cfg)
+            _reused_diag = None
             if _reused is not None:
                 energy_val, grads, _probe_dt = _reused
+                # #1059 site 1 checks the probe's own forward (#1062 reuse).
+                _reused_diag = _ls_eval.reused_diagnostics
                 if config.return_history:
                     _step_t0 -= _probe_dt  # step_times = this point's grad eval
             else:
-                energy_val, grads = jax.value_and_grad(loss_fn)(params)
+                if _site1_check:
+                    _cea.reset_forward_diagnostics()
+                energy_val, grads = _site1_value_and_grad(
+                    loss_fn,
+                    params,
+                    enabled=_site1_check,
+                    step_index=step + 1,
+                    ctm_cfg=ctm_cfg,
+                )
                 grads = _euclidean_grads(grads)
-        except CTMRGGradientError as exc:
+            if _adjoint_check:
+                # #1004: refuse a gradient whose adjoint solve failed, before
+                # the step records anything; the forward verdict comes first.
+                _site1_adjoint_check(
+                    step + 1,
+                    ctm_cfg,
+                    policy=_site1_check,
+                    diagnostics=_reused_diag,
+                )
+            if _site1_check:
+                _site1_ok = _site1_forward_info(
+                    step + 1,
+                    ctm_cfg,
+                    (
+                        _hist_ctm_converged,
+                        _hist_ctm_sv_diff,
+                        _hist_ctm_mult,
+                        _hist_ctm_stationarity,
+                    ),
+                    diagnostics=_reused_diag,
+                )
+        except (CTMRGGradientError, CTMNotConvergedError) as exc:
+            if isinstance(exc, CTMNotConvergedError):
+                # #1059 section 3 (#1228): restore the converged best env
+                # rather than cold-start; re-raise when recovery is
+                # impossible (the reset target is the failing point, no best
+                # accepted yet, budget spent, or not "reset").  No checkpoint:
+                # this loop refuses gs_checkpoint_path.
+                if (
+                    params is best_params
+                    or best_energy == float("inf")
+                    or config.gs_stall_recovery != "reset"
+                    or stall_count + 1 > config.gs_stall_recovery_retries
+                ):
+                    raise
+                _log_ctm_not_converged_reset(
+                    exc,
+                    conv_tol=ctm_cfg.conv_tol,
+                    n_reset=stall_count + 1,
+                    retries=config.gs_stall_recovery_retries,
+                    verbose=config.gs_verbose,
+                )
+                stall_count += 1
+                params = best_params
+                _restore_best_env()
+                if is_metric_lbfgs:
+                    lbfgs_history.clear()
+                    prev_params_flat = None
+                    prev_grad_flat = None
+                if is_cg:
+                    cg_direction = None
+                    prev_grad = None
+                    prev_precond_grad = None
+                if optimizer is not None and config.gs_optimizer.lower() == "lbfgs":
+                    opt_state = optimizer.init(params)
+                _rolled_back = True  # next step's dE cannot converge
+                continue
             _logger.warning(
-                "[iPEPS-AD] Arnoldi precheck: rho(J^T) = %.4f >= 1 at step %d — "
-                "skipping, triggering stall recovery",
-                exc.spectral_radius,
+                "[iPEPS-AD] %s at step %d — skipping, triggering stall recovery",
+                _gradient_error_text(exc),
                 step,
             )
             if config.gs_verbose:
                 print(
                     f"[iPEPS-AD:multisite] step {step + 1}/{config.gs_num_steps} "
-                    f"rho(J^T)={exc.spectral_radius:.4f} — stall recovery",
+                    f"{_gradient_error_text(exc)} — stall recovery",
                     flush=True,
                 )
             stall_count += 1
@@ -5984,6 +6765,7 @@ def _optimize_gs_ad_multisite(
                             f"returning best E={best_energy:.10f}",
                             flush=True,
                         )
+                    _stop_reason = "ctm_error_budget"
                     break
                 params = best_params
                 _rolled_back = True  # next step's dE cannot converge
@@ -6038,6 +6820,64 @@ def _optimize_gs_ad_multisite(
                 _history_step_times.append(float(_step_dt))
             _history_energies.append(energy_float)
 
+        # gs_reject_energy_rise: the converged energy at a line-search-accepted
+        # point must not be above that search's φ0 (a φ probe can stop on a CTM
+        # plateau below the fixed point).  Roll back before the bad point can
+        # update the env cache, best-state tracking or the curvature history.
+        _pending, _rise_pending = _rise_pending, None
+        # #1220: the step after a reject's rollback is the retry.  The status
+        # ends here, so a step that skips its line search (convergence, a chi
+        # stage advance) does not hand it on.
+        _retry_step, _rise_retry = _rise_retry, False
+        _rise_threshold = _energy_rise_threshold(_pending, ctm_cfg.conv_tol)
+        if config.gs_reject_energy_rise and _accepted_step_rose(
+            energy_float,
+            _pending,
+            chi=_rise_chi(ctm_cfg, _env_cache.get("envs")),
+            rolled_back=_rolled_back,
+            threshold=_rise_threshold,
+        ):
+            _rise_rejects += 1
+            _log_energy_rise_reject(
+                "multisite-tensor",
+                step,
+                config.gs_num_steps,
+                _pending[0],
+                energy_float,
+                _rise_rejects,
+                config.gs_stall_recovery_retries,
+                config.gs_verbose,
+                threshold=_rise_threshold,
+            )
+            params = best_params
+            _stop = _energy_rise_stop(
+                _rise_rejects,
+                config.gs_stall_recovery_retries,
+                on_retry=_rise_pending_retry,
+            )
+            if _stop is not None:
+                _log_energy_rise_stop(
+                    _stop, _rise_rejects, best_energy, config.gs_verbose
+                )
+                _stop_reason = _stop
+                break
+            _rolled_back = True  # next step re-measures best_params
+            _rise_retry = True  # and the next step is the retry (#1220)
+            _drop_env_cache_for_reset(_env_cache)
+            if is_metric_lbfgs:
+                lbfgs_history.clear()
+                prev_params_flat = None
+                prev_grad_flat = None
+            if is_cg:
+                cg_direction = None
+                prev_grad = None
+                prev_precond_grad = None
+            if optimizer is not None and config.gs_optimizer.lower() == "lbfgs":
+                opt_state = optimizer.init(params)
+            continue
+        if _pending is not None and not _rolled_back:
+            _rise_rejects = 0  # an accepted step held its decrease
+
         # Update env cache for warm-starting next step
         _update_env_cache(params)
 
@@ -6046,12 +6886,14 @@ def _optimize_gs_ad_multisite(
             candidate=energy_float,
             floor=config.gs_energy_floor,
             # #1095: a certified re-measure of best_params (after a rollback)
-            # replaces best_energy even when higher.  No site-1 check here;
-            # the env refresh's verdict gates it.
-            remeasured=params is best_params and _remeasure_certified(None, _env_cache),
+            # replaces best_energy even when higher; the step's site-1
+            # verdict gates it, else the env refresh's (#1228).
+            remeasured=params is best_params
+            and _remeasure_certified(_site1_ok, _env_cache),
         ):
             best_energy = energy_float
             best_params = params
+            best_env_cache = dict(_env_cache)
 
         delta_energy = abs(energy_float - prev_energy)
         grad_norm_val = _grad_l2_norm(grads)
@@ -6188,6 +7030,7 @@ def _optimize_gs_ad_multisite(
                     criterion=config.gs_conv_criterion,
                 )
             _converged = True
+            _stop_reason = "converged"
             break
 
         # ── Search direction ─────────────────────────────────────────────
@@ -6228,6 +7071,7 @@ def _optimize_gs_ad_multisite(
             direction = cg_direction
         elif is_metric_lbfgs:
             from tenax.algorithms._metric_precond import (
+                keep_lbfgs_pair,
                 lbfgs_two_loop,
                 precondition_gradient_multisite,
             )
@@ -6240,7 +7084,7 @@ def _optimize_gs_ad_multisite(
                 s = p_flat - prev_params_flat
                 y = g_flat - prev_grad_flat
                 sy = float(jnp.real(jnp.vdot(s, y)))
-                if sy > 1e-10:
+                if keep_lbfgs_pair(s, y):
                     rho = 1.0 / sy
                     lbfgs_history.append((s, y, rho))
                     if len(lbfgs_history) > 10:
@@ -6301,6 +7145,9 @@ def _optimize_gs_ad_multisite(
             # Snapshot for env-cache restore after the line search; see
             # ``_restore_env_cache_after_line_search`` (#502 Codex P1).
             _ls_env_snap = ("envs" in _env_cache, _env_cache.get("envs"))
+            _plog.step = step + 1
+            _plog.alpha = float("nan")
+            _fold_hit = False
             if line_search_method == "hager_zhang":
                 from tenax.algorithms._line_search import (
                     LineSearchAborted,
@@ -6317,6 +7164,7 @@ def _optimize_gs_ad_multisite(
 
                 hz_counter = {"phi": 0, "dphi": 0}
                 _ls_eval.start()
+                _fold.start()
 
                 def _phi(alpha):
                     hz_counter["phi"] += 1
@@ -6330,7 +7178,11 @@ def _optimize_gs_ad_multisite(
                     # as +inf (#1059) right where the decrease is.  dphi
                     # at this alpha still reuses this probe's env.
                     _restore_env_cache_after_line_search(_env_cache, _ls_env_snap)
-                    return loss_fn_fwd(trial)
+                    _plog.alpha = alpha
+                    try:
+                        return _fold.phi(loss_fn_fwd(trial))
+                    finally:
+                        _plog.alpha = float("nan")
 
                 def _dphi(alpha):
                     hz_counter["dphi"] += 1
@@ -6339,8 +7191,19 @@ def _optimize_gs_ad_multisite(
                     )
                     # Keeps the energy too: on acceptance at this α the next step
                     # reuses this evaluation instead of repeating it.
-                    g = _ls_eval.probe(loss_fn, alpha, trial, ctm_cfg)
+                    _plog.alpha = alpha
+                    try:
+                        g = _ls_eval.probe(
+                            loss_fn,
+                            alpha,
+                            trial,
+                            ctm_cfg,
+                            **_probe_log_kw(_plog, _env_cache),
+                        )
+                    finally:
+                        _plog.alpha = float("nan")
                     if g is None:  # unconverged forward rejected (#1059)
+                        _fold.rejected()
                         raise LineSearchAborted
                     return _tree_dot(g, direction)
 
@@ -6367,9 +7230,17 @@ def _optimize_gs_ad_multisite(
                         f"converged={converged}",
                         flush=True,
                     )
+                _fold_hit = _fold.finish(
+                    converged, _rise_chi(ctm_cfg, _env_cache.get("envs")) or ctm_cfg.chi
+                )
                 if _is_real_decrease(f_alpha, energy_float):
                     params = _ls_eval.accept(alpha, params, direction)
                     stall_count = 0
+                    _rise_pending = (
+                        energy_float,
+                        _rise_chi(ctm_cfg, _ls_env_snap[1]),
+                        ctm_cfg.conv_tol,
+                    )
                 else:
                     stall_count += 1
             else:
@@ -6389,10 +7260,24 @@ def _optimize_gs_ad_multisite(
                 )
                 if _is_real_decrease(new_energy, energy_float):
                     stall_count = 0
+                    _rise_pending = (
+                        energy_float,
+                        _rise_chi(ctm_cfg, _ls_env_snap[1]),
+                        ctm_cfg.conv_tol,
+                    )
                 else:
                     stall_count += 1
 
             _restore_env_cache_after_line_search(_env_cache, _ls_env_snap)
+            _rise_pending_retry = _retry_step  # #1220
+            if _fold_hit:
+                _warn_ctm_fold(
+                    config.gs_fold_patience,
+                    _rise_chi(ctm_cfg, _env_cache.get("envs")) or ctm_cfg.chi,
+                    step + 1,
+                )
+                _stop_reason = "ctm_fold"
+                break
 
             # Stall recovery
             if config.gs_stall_recovery == "reset" and stall_count > 0:
@@ -6483,6 +7368,7 @@ def _optimize_gs_ad_multisite(
                             f"returning best E={best_energy:.10f}",
                             flush=True,
                         )
+                    _stop_reason = "stall_budget"
                     break
                 params = best_params
                 _rolled_back = True  # next step's dE cannot converge
@@ -6629,42 +7515,77 @@ def _optimize_gs_ad_multisite(
                 opt_state = optimizer.init(params)
 
     # ── Final evaluation ─────────────────────────────────────────────────
-    def _eval_fresh(p, env_init=None):
+    def _eval_fresh(
+        p, env_init=None, warm_cache=None, skippable=False, label="last iterate"
+    ):
+        """Evaluate energy with fully converged fresh CTM.
+
+        Returns ``(sites, envs, E, source)``; see the 1-site ``_eval_fresh``.
+        """
         site_tensors = {}
         p_normed = _normalize_params(p)
         for i, c in enumerate(coords):
             site_tensors[c] = p_normed[i]
-        envs, _ = python_loop_ctm_converge(
+        envs, info = python_loop_ctm_converge(
             site_tensors,
             neighbors,
             **ctm_converge_kwargs(ctm_cfg, env_init=env_init),
         )
-        E_ = float(
-            compute_energy_ctm_tensor_multisite(
-                site_tensors,
-                envs,
-                neighbors,
-                gate,
-            )
+        verdict = _final_eval_use_warm(
+            info, warm_cache, ctm_cfg, params=p, skippable=skippable, label=label
         )
-        return site_tensors, envs, E_
+        source = "fresh"
+        if verdict == "warm":
+            envs = warm_cache["envs"]
+            source = "warm_fallback"
+        if verdict == "skip":
+            E_ = float("inf")
+        else:
+            E_ = float(
+                compute_energy_ctm_tensor_multisite(
+                    site_tensors,
+                    envs,
+                    neighbors,
+                    gate,
+                )
+            )
+        return site_tensors, envs, E_, source
 
     # #899: NO env_init -- see the 1-site path for the full reasoning.
     # The seed was the line-search-reverted cache, i.e. a different
     # state's environment, and ``best_params`` is evaluated cold for the
     # same reason so the comparison below compares like with like.
-    sites_last, envs_last, E_last = _eval_fresh(params)
-
+    # #1059 site 4 (#1228): warm fallback only from a cache certified
+    # converged at exactly these params (see the 1-site path).  The best
+    # point goes first: an unconverged last iterate with no converged warm
+    # env of its own is dropped (E = +inf) in favour of it.
     if best_params is not params:
-        sites_best, envs_best, E_best_fresh = _eval_fresh(best_params)
-    else:
+        sites_best, envs_best, E_best_fresh, src_best = _eval_fresh(
+            best_params,
+            warm_cache=best_env_cache,
+            skippable=True,
+            label="best point",
+        )
+    sites_last, envs_last, E_last, src_last = _eval_fresh(
+        params,
+        warm_cache=(
+            _last_iterate_warm_cache(_env_cache, best_env_cache, params)
+            if params is best_params
+            else None
+        ),
+        # skippable only while a finite best point is available
+        skippable=params is not best_params and math.isfinite(E_best_fresh),
+    )
+    if best_params is params:
         E_best_fresh = E_last
 
     # Pick whichever fresh evaluation is lower
     if E_last <= E_best_fresh:
         out_sites, out_envs, E_gs = sites_last, envs_last, E_last
+        _final_env_source = src_last
     else:
         out_sites, out_envs, E_gs = sites_best, envs_best, E_best_fresh
+        _final_env_source = src_best
 
     if config.gs_verbose:
         print(f"[iPEPS-AD:multisite] final E={E_gs:.10f}", flush=True)
@@ -6680,7 +7601,15 @@ def _optimize_gs_ad_multisite(
             "jit_compile_time": _jit_compile_time,
             "num_steps": len(_history_energies),
             "converged": _converged,
+            "stop_reason": _stop_reason,
+            "ctm_converged": _hist_ctm_converged,
+            "ctm_sv_diff": _hist_ctm_sv_diff,
+            "ctm_step_multiplier": _hist_ctm_mult,
+            "ctm_stationarity": _hist_ctm_stationarity,
+            "final_env_source": _final_env_source,
         }
+        if _plog.enabled:
+            history["probes"] = _plog.records
         return out_tensors, out_envs_named, E_gs, history
     return out_tensors, out_envs_named, E_gs
 

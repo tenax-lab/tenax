@@ -84,6 +84,12 @@ def _grad(A, H, *, maxiter, restart, tol, method="gmres", ctm_max_iter=20):
             gmres_maxiter=maxiter,
             gmres_restart=restart,
             adjoint_method=method,
+            # Frozen projectors, the direct-call default these tests were
+            # measured on.  Since #841 the default is "flow" under bond_phase,
+            # and on this non-stationary fixture (stationarity 0.15 at 200
+            # sweeps) the flowing fixed-point loop diverges and the eager GMRES
+            # fallback takes over, so the fused happy path is never reached.
+            projector_backward="lorentzian",
         )
 
     return jax.grad(loss)(A)

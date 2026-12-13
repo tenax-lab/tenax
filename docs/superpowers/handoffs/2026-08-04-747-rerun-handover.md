@@ -238,7 +238,11 @@ scan saturated at **−0.6633981** at χ≥64.
 
 Delete or move `runs/d4_chi_scaling/A_opt.pkl` first if reusing that outdir —
 `optimize_once` returns immediately when it finds one, so a stale `A_opt` from
-the `1x1` run would be silently reused.
+the `1x1` run would be silently reused.  Delete or move `ckpt_opt/` too: a
+checkpoint from the `1x1` run used to resume under `2x2`, run zero steps and
+rewrite `A_opt.pkl` from the old parameters.  Since #794 that resume raises
+`ValueError` (`gs_recipe` is a load-bearing field), so a stale `ckpt_opt/` now
+stops the run instead.
 
 ### Choosing the GPU
 

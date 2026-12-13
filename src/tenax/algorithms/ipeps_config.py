@@ -56,6 +56,11 @@ class CTMConfig:
         max_iter:           Maximum CTM iterations before declaring convergence.
         conv_tol:           Convergence tolerance (based on singular value change
                             between CTM iterations).
+        min_iter:           Minimum CTM sweeps before the loop can stop on
+                            ``conv_tol`` (default 10; ``0`` sets no minimum).
+                            A ``min_iter`` that is not an integer, or is a
+                            bool, raises ``TypeError``, and a negative one
+                            ``ValueError``, when the config is built.
         renormalize:        Whether to renormalize environment tensors at each step
                             to prevent exponential growth (always recommended).
         ad_regularize_svd:  Use Lorentzian-regularized SVD backward pass in AD
@@ -200,6 +205,21 @@ class CTMConfig:
                             resolved (#772/#778).  Two-sided — raising it past
                             genuinely-weighted directions breaks the
                             equations.
+        adjoint_residual_ceiling: Largest relative residual
+                            ``||(I - J^T) lam - b|| / ||b||`` of the
+                            implicit-AD adjoint solve at which the 1x1,
+                            2-site and multisite optimizers still use the
+                            gradient (#1004).  The default ``1.0`` refuses
+                            a NaN residual and a ``lam`` worse than
+                            ``lam = 0``; ``lam = 0`` itself records exactly
+                            ``1.0`` and is used.  Above the ceiling a
+                            step gradient goes to the gradient-error
+                            recovery (``stop_reason="ctm_error_budget"``
+                            once ``gs_stall_recovery_retries`` is spent)
+                            and a Hager-Zhang dphi probe stops the line
+                            search.  ``None`` turns the check off; a value
+                            below ``gmres_tol`` raises ``ValueError``.
+                            Read by the fused implicit-AD engine only.
     """
 
     chi: int = 20
@@ -290,7 +310,7 @@ class CTMConfig:
     # "phase" (Frobenius-norm phase fix per CTM absorption; applied by the
     # implicit-AD forward and the legacy ad_utils paths, 1-site and 2-site --
     # the explicit/split energies under optimize_gs_ad apply no forward
-    # gauge, #1074).  "bond_phase" (implicit
+    # gauge, and explicit AD refuses any value but "auto", #1074).  "bond_phase" (implicit
     # AD only: phase + per-chi-index bond signs/phases aligned to the
     # previous env, #841 -- removes the per-index Z2 sign 2-cycle the SVD
     # projectors re-draw each sweep).  "sigma" (transfer-matrix eigenvector
@@ -478,8 +498,9 @@ class CTMConfig:
     # unstable fixed point (CTMConvergeInfo.step_multiplier near -1) contracts
     # under mixing, measured on spinless t-V D=3 at chi=20: plain iteration
     # cycles at residual 3.9e-2 forever, 0.3 converges to 6e-9.  Requires
-    # forward_gauge="bond_phase" and ctm_conv_method="elementwise".  Appended
-    # at the end to preserve positional CTMConfig ABI.
+    # forward_gauge="bond_phase" and ctm_conv_method="elementwise".  A sweep
+    # whose start has another layout (a cold start's first) is a plain step
+    # (#1239).  Appended at the end to preserve positional CTMConfig ABI.
     ctm_mixing: float = 0.0
     # What to do when a CTM forward feeding a gradient or a reported energy
     # returns converged=False (#1059/#1060): "raise" (default) fails loudly;
@@ -487,6 +508,23 @@ class CTMConfig:
     # See tenax.algorithms._ctm_convergence_policy.  Appended at the end to
     # preserve positional CTMConfig ABI.
     on_unconverged: Literal["raise", "warn"] = "raise"
+    # Refuse an implicit-AD gradient whose adjoint solve ended above this
+    # relative residual ||(I - J^T) lam - b|| / ||b|| (#1004).  Between
+    # gmres_tol and the ceiling the backward only warns, as before.  Above it
+    # the 1x1, 2-site and multisite optimizers do not use the gradient: a step
+    # gradient goes to the gradient-error recovery (rollback to the best point,
+    # or a noise kick; stop_reason "ctm_error_budget" once the retry budget is
+    # spent), and a Hager-Zhang dphi probe ends the line search with the best
+    # converged phi point.  The default 1.0 refuses a NaN residual and a lam
+    # worse than lam = 0.  The GMRES solve keeps the best of its iterates,
+    # with lam = 0 as the incumbent, so lam = 0 records exactly 1.0 and its
+    # gradient (the frozen-environment one) is used.  A lower ceiling also
+    # refuses solves that beat lam = 0 without converging: 1e-2 stalled the
+    # #1004 replay (docs/guide/tuning.md).
+    # None turns the check off.  Must not be below gmres_tol.  Read by the
+    # fused implicit-AD engine only.  Appended at the end to preserve
+    # positional CTMConfig ABI.
+    adjoint_residual_ceiling: float | None = 1.0
 
     def effective_forward_gauge(self, *, implicit_ad: bool) -> str:
         """This config's concrete gauge on an (implicit / other) AD path.
@@ -522,6 +560,11 @@ class CTMConfig:
         return self.projector_backward
 
     def __post_init__(self):
+        # Many CTM loops read ``min_iter`` from the config and only two check
+        # it, so check it here, for every entry point that takes a config.
+        from tenax.algorithms._ctm_tensor_convergence import _check_min_iter
+
+        _check_min_iter(self.min_iter)
         if self.on_unconverged not in ("raise", "warn"):
             raise ValueError(
                 f"CTMConfig.on_unconverged must be 'raise' or 'warn', "
@@ -710,6 +753,15 @@ class CTMConfig:
                 "rel_floor must be None or lie in (0, 1) -- it is a relative "
                 f"clamp on the retained spectrum; got {self.rel_floor}"
             )
+        ceiling = self.adjoint_residual_ceiling
+        if ceiling is not None and not (ceiling > 0 and ceiling >= self.gmres_tol):
+            # Written so that NaN fails too.
+            raise ValueError(
+                "adjoint_residual_ceiling must be None or a relative residual "
+                f">= gmres_tol ({self.gmres_tol:g}); got {ceiling!r}. Below "
+                "gmres_tol it would refuse adjoint solves that met their own "
+                "tolerance."
+            )
 
 
 @dataclass
@@ -728,10 +780,10 @@ class iPEPSConfig:
                                random initialization.  Ignored when ``A_init``
                                is provided explicitly.
         gs_conv_criterion:     Outer-loop exit test for ``optimize_gs_ad``.
-                               ``"grad_norm"`` (default since v0.8.4) exits
+                               ``"grad_norm"`` (default since v0.9.0) exits
                                when ``||grad E||_2 < gs_grad_norm_tol`` -- a
                                stationarity test, as in variPEPS.  ``"dE"``
-                               (the default before v0.8.4, deprecated) exits
+                               (the default before v0.9.0, deprecated) exits
                                when ``|E_k - E_{k-1}| < gs_conv_tol``, which
                                also fires when a line search barely moves or
                                right after a rollback / noise injection, with
@@ -806,7 +858,7 @@ class iPEPSConfig:
                                perturbation with no rollback.  ``None``
                                (default) resolves to ``"reset"`` on every
                                unit cell (1-site was ``"noise"`` before
-                               v0.8.4).  The ``ctm_ad_mode`` engines have no
+                               v0.9.0).  The ``ctm_ad_mode`` engines have no
                                stall recovery and ignore this field.
         gs_stall_recovery_retries:
                                Maximum consecutive resets allowed on the
@@ -817,6 +869,47 @@ class iPEPSConfig:
                                matches variPEPS's
                                ``optimizer_random_noise_max_retries``.
                                (issue #454)
+        gs_fold_patience:      End the run (``stop_reason="ctm_fold"``)
+                               after this many Hager-Zhang line searches in
+                               a row that ended unconverged with at least
+                               one probe whose CTM was rejected.  That is a
+                               CTM fold: the fixed point at this chi ends a
+                               short way along the descent direction, each
+                               search stops just before it, and the energy
+                               still falls (by 1e-9 per step at D=3, chi=16
+                               C4v, #1219), so stall recovery never fires.
+                               The run warns, names chi and returns as at
+                               any other exit.  Raise chi, or set
+                               ``chi_max`` with
+                               ``ctmrg_heuristic_increase_chi=True``.  The
+                               multisite probes never reject an
+                               unconverged CTM (#1228), so there only dphi
+                               probes refused by
+                               ``adjoint_residual_ceiling`` count.
+                               Default ``5``; ``0`` turns the stop off.
+        gs_reject_energy_rise:
+                               Roll back a line-search-accepted step whose
+                               converged energy (the next step's gradient
+                               forward) is above that line search's φ0 by
+                               more than ``ctm.conv_tol``.  The φ probe that
+                               accepted α is a forward-only CTM and can stop
+                               on a plateau below the fixed point.  Two
+                               converged CTMs at one point differ by up to
+                               0.071 × ``conv_tol`` (#1224, Heisenberg J=1),
+                               so a smaller rise is CTM noise.  If
+                               ``gs_ctm_conv_tol_schedule`` changes
+                               ``conv_tol`` between the accept and the
+                               check, the larger value applies; the
+                               threshold is never below 1e-12.  A rejection
+                               rolls back to ``best_params`` and clears the
+                               optimizer history, and the next step is the
+                               retry.  The run ends with ``best_params``
+                               when the energy rises on the retry too (a
+                               further rollback restores the same start, so
+                               the next retry repeats it, #1220), or after
+                               ``gs_stall_recovery_retries + 1``
+                               consecutive rejections.  Default ``True``;
+                               ``False`` restores the old behaviour.
         gs_energy_floor:       Optional variational sanity floor on in-loop
                                best-state tracking (issue #298).  Candidate
                                energies strictly below this value are
@@ -827,6 +920,19 @@ class iPEPSConfig:
                                restart the optimizer state when it changes.
         gs_layout_tie_rtol:    Hysteresis margin of that re-check (relative
                                to the cut's largest singular value).
+        gs_log_probes:         Diagnostics.  Print one line per line-search
+                               probe (``phi``: forward-only energy; ``dphi``:
+                               implicit-AD ``value_and_grad``) with alpha,
+                               energy, CTM sweeps, ``sv_diff``, the converged
+                               flag and an md5 prefix of the seed env
+                               (``cold`` if none).  With ``return_history``
+                               the same records go to ``history["probes"]``.
+                               A probe that ``on_unconverged="raise"`` rejects
+                               shows ``E=inf``; diagnostics that no forward
+                               wrote (explicit AD) show ``n/a`` (``None`` in
+                               the record); backtracking probes have alpha
+                               NaN.  Default ``False``; it costs one
+                               device-to-host copy of the seed env per probe.
     """
 
     max_bond_dim: int = 2
@@ -844,14 +950,14 @@ class iPEPSConfig:
     gs_num_steps: int = 200
     gs_conv_tol: float = 1e-8
     # Outer convergence criterion for ``optimize_gs_ad``. ``"grad_norm"``
-    # (the default since v0.8.4) matches variPEPS by exiting when
+    # (the default since v0.9.0) matches variPEPS by exiting when
     # ``||grad E||_2 < gs_grad_norm_tol`` (a true stationarity test).
-    # ``"dE"`` (the default before v0.8.4, **deprecated** — see
+    # ``"dE"`` (the default before v0.9.0, **deprecated** — see
     # ``__post_init__``) exits when ``|E_step - E_step-1| < gs_conv_tol`` —
     # variationally fragile near flat minima, after a barely-moving line
     # search, or right after a stall recovery, where ``|dE|`` underflows
     # ``gs_conv_tol`` while the gradient is still large (|g| = 1e-2 .. 0.69
-    # at "convergence" in the v0.8.4 validation runs).  ``"both"`` requires
+    # at "convergence" in the v0.9.0 validation runs).  ``"both"`` requires
     # both to hold simultaneously (most conservative). See issue #448.
     gs_conv_criterion: Literal["dE", "grad_norm", "both"] = "grad_norm"
     # Gradient-norm tolerance used by the ``"grad_norm"`` and ``"both"``
@@ -912,6 +1018,15 @@ class iPEPSConfig:
     # ``converged=False`` line searches.  Honoured on the iPEPS 1-site /
     # 2-site / multisite Tensor AD paths.
     gs_hz_max_iter: int = 40
+    # Diagnostics: print one line per line-search probe (phi = forward-only
+    # energy, dphi = implicit-AD value_and_grad) regardless of ``gs_verbose``,
+    # with alpha, energy, CTM sweeps / sv_diff / converged flag and an md5
+    # prefix of the seed env (``cold`` if none), so a false accept can be
+    # replayed.  With ``return_history`` the same data lands in
+    # ``history["probes"]``.  Costs a device-to-host copy of the seed env per
+    # probe, so keep it off outside debugging.  Honoured on the iPEPS 1-site /
+    # 2-site / multisite Tensor AD paths.
+    gs_log_probes: bool = False
     # Chi-ceiling bail-out (variPEPS §2.8.2 mechanism).  When > 0 and the
     # CTM is at ``ctm.chi_max`` AND the bump indicator (``eps_T`` or
     # ``norm_smallest_S`` per ``chi_auto_bump_metric``) exceeds
@@ -924,6 +1039,10 @@ class iPEPSConfig:
     gs_chi_ceiling_bailout: int = 0
     gs_noise_recovery_retries: int = 3  # max retries with noise injection on stall
     gs_stall_recovery_retries: int = 5  # max consecutive resets before giving up (#454)
+    # Line searches in a row parked at a CTM fold before the run ends (#1219).
+    gs_fold_patience: int = 5
+    # Roll back an accepted step whose converged energy rose above φ0.
+    gs_reject_energy_rise: bool = True
     gs_noise_amplitude: float = 0.1  # relative noise amplitude for recovery
     # Stall recovery mode for L-BFGS / CG line search failures.
     #   "noise"  -> inject gs_noise_amplitude Frobenius perturbation, no
@@ -932,7 +1051,7 @@ class iPEPSConfig:
     #   "reset"  -> clear L-BFGS (s, y) history, roll back params to best_params,
     #               force steepest descent on next step.  Matches variPEPS.
     #   None     -> "reset" on every unit cell (1-site was "noise" before
-    #               v0.8.4).  Set by optimize_gs_ad at entry.  The
+    #               v0.9.0).  Set by optimize_gs_ad at entry.  The
     #               ctm_ad_mode engines (c4v_reference, root_implicit*) have
     #               no stall recovery and ignore it.
     gs_stall_recovery: Literal["noise", "reset"] | None = None
@@ -959,17 +1078,19 @@ class iPEPSConfig:
     # This comment said "sigma gauge" until #808; sigma is an
     # *explicit*-AD option.
     gs_implicit_ad: bool = True
-    # When True, optimize_gs_ad appends a trajectory dict
-    # ``{energies, step_times, jit_compile_time, num_steps, converged}``
-    # to its return tuple.  Default is False so existing callers see the
-    # same return shape.  Currently supported only on the 1-site
-    # (non-C4v-reference) and 2-site Tensor-protocol AD paths.
+    # When True, optimize_gs_ad appends a trajectory dict (``energies``,
+    # ``step_times``, ``jit_compile_time``, ``num_steps``, ``converged``,
+    # ``stop_reason`` and per-path diagnostics) to its return tuple.
+    # Default is False so existing callers see the same return shape.
+    # Every AD path supports it; ``ctm_ad_mode="c4v_reference"`` raises.
     return_history: bool = False
     # Deprecated alias — use gs_implicit_ad instead.  Accepted for backwards
     # compatibility; mapped to gs_implicit_ad in __post_init__.
     gs_explicit_ad: bool | None = None
     gs_explicit_ad_steps: int = 20  # CTM steps for explicit AD backprop phase
-    gs_explicit_ad_warmup: int = 3  # warmup CTM steps (no gradient tracking)
+    # Minimum warmup CTM steps (no gradient tracking); the warmup goes on
+    # until the CTM converges at ctm.conv_tol, up to ctm.max_iter (#1084).
+    gs_explicit_ad_warmup: int = 3
     # TBPTT cutoff (#506): when set, only the last K of ``gs_explicit_ad_steps``
     # sweeps are differentiated; the leading ``gs_explicit_ad_steps - K`` sweeps
     # use ``jax.lax.stop_gradient`` so JAX skips their backward.  CTM converges
@@ -1037,8 +1158,10 @@ class iPEPSConfig:
     # ``ckpt.last.pkl`` every ``gs_checkpoint_every`` steps and at every
     # chi-schedule stage boundary, plus a ``ckpt.best.pkl`` snapshot
     # each time the best-seen energy improves.  ``gs_resume=True``
-    # loads ``ckpt.last.pkl`` at startup, validates config compat, and
-    # resumes from the saved step.  Currently wired for the 2-site
+    # loads ``ckpt.last.pkl`` at startup, validates config compat (a change
+    # of ``max_bond_dim``, ``unit_cell``, ``gs_c4v``, ``gs_implicit_ad`` or
+    # ``gs_recipe`` is refused, #794; others warn), and resumes from the
+    # saved step.  Currently wired for the 2-site
     # path only (``unit_cell="2site"``); other paths raise
     # ``NotImplementedError`` if a path is set.
     gs_checkpoint_path: str | None = None
@@ -1161,6 +1284,15 @@ class iPEPSConfig:
                 f"gs_stall_recovery_retries must be non-negative, "
                 f"got {self.gs_stall_recovery_retries}"
             )
+        if (
+            isinstance(self.gs_fold_patience, bool)
+            or not isinstance(self.gs_fold_patience, int)
+            or self.gs_fold_patience < 0
+        ):
+            raise ValueError(
+                "gs_fold_patience must be a non-negative int, "
+                f"got {self.gs_fold_patience!r}"
+            )
         if self.gs_grad_spike_ratio is not None and self.gs_grad_spike_ratio <= 1.0:
             raise ValueError(
                 "gs_grad_spike_ratio must be > 1.0 (ratio above recent median), "
@@ -1221,7 +1353,7 @@ class iPEPSConfig:
         if self.gs_conv_criterion == "dE":
             warnings.warn(
                 "gs_conv_criterion='dE' is deprecated; it was the default "
-                "before v0.8.4, and the default is now 'grad_norm' (issue "
+                "before v0.9.0, and the default is now 'grad_norm' (issue "
                 "#448). The dE criterion underflows near flat minima, after "
                 "a barely-moving line search and after stall recoveries, "
                 "declaring convergence while ||grad E|| is still large. "

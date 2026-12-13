@@ -311,6 +311,26 @@ def precondition_gradient_multisite(
 # 4. L-BFGS two-loop recursion (Nocedal Algorithm 7.4)
 # ---------------------------------------------------------------------------
 
+LBFGS_PAIR_RTOL = 1e-8  # a pair enters when s.y > LBFGS_PAIR_RTOL |s| |y|
+
+
+def keep_lbfgs_pair(s: jnp.ndarray, y: jnp.ndarray) -> bool:
+    """Whether the curvature pair (s, y) enters the L-BFGS history.
+
+    Yes when s.y > ``LBFGS_PAIR_RTOL`` |s| |y|: the angle of s and y
+    decides, not their size.  A negative, a zero or a nearly orthogonal pair
+    is dropped.  For complex parameters s.y is Re(s^H y), the inner product
+    of the real and imaginary parts.
+
+    Every hand-rolled L-BFGS loop uses this rule: the dense 1x1, 2-site and
+    multisite loops of ``ipeps_optimize`` and the charged C4v loop.  The
+    dense loops had an absolute floor, s.y > 1e-10, which depends on the
+    energy scale.  At D=2, chi=16 it dropped every pair once |g| fell below
+    about 8e-6, all with cos(s, y) = 0.26-0.99.
+    """
+    sy = float(jnp.real(jnp.vdot(s, y)))
+    return sy > LBFGS_PAIR_RTOL * float(jnp.linalg.norm(s)) * float(jnp.linalg.norm(y))
+
 
 def lbfgs_two_loop(
     grad: jnp.ndarray,

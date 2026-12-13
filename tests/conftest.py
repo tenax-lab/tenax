@@ -31,6 +31,16 @@ _FILE_MARKERS = {
     "test_ctm_eager_sweep_jit.py": "algorithm",
     "test_ctm_corner_leg_order.py": "algorithm",
     "test_ctm_eager_cut_charge_order.py": "algorithm",
+    # compute_spectrum: raw-array contractions and second derivatives at D=2,
+    # chi=10, on a few columns (about 5 min for both files on 12 cores).
+    "test_ipeps_spectrum_contractions.py": "core",
+    "test_ipeps_spectrum.py": "core",
+    # Full D=2 spectra; each test carries an explicit ``slow``.
+    "test_ipeps_spectrum_full.py": "algorithm",
+    # gate_nnn in compute_spectrum: the mixed diagonal RDM at D=2, chi=10.
+    "test_ipeps_spectrum_nnn.py": "core",
+    # The benchmark's state parser and U(1) scan: no CTM.
+    "test_ipeps_spectrum_benchmark.py": "core",
     "test_tensor.py": "core",
     "test_dense_svd_gpu_algorithm.py": "core",
     # CPU gesdd -> gesvd fallback: faked failures + one 54x54 matrix.
@@ -67,6 +77,8 @@ _FILE_MARKERS = {
     "test_gilt_hotrg.py": "algorithm",
     "test_hotrg.py": "algorithm",
     "test_ipeps.py": "algorithm",
+    # ~1 s: every case stops at the multisite hand-off, before any tensor work.
+    "test_multisite_lattice_refusal.py": "core",
     "test_ipeps_bp_gauge.py": "algorithm",
     "test_bp_gauge_rank_collapse.py": "core",
     # The ``symmetric D=3`` BP-solve cells and the fermionic planar witness
@@ -147,6 +159,9 @@ _FILE_MARKERS = {
     # coupled fixed point + a full AD gradient (~5 min); slow-only so they stay
     # out of the -m core CI gate and the -m "not slow" bucket.
     "test_split_ctm_2site_ad.py": "slow",
+    # ctm_tensor_c4v vs ctm_tensor on six D=3 seeds, chi=12 to conv_tol=1e-14
+    # (#833): about 20-30 s per seed on the general side.
+    "test_ctm_c4v_d3_seeds_833.py": "slow",
     # The rank-1 environment-collapse guards (#723 fused / #746 split).  These
     # gate a defect that silently produced chi-independent mean-field energies
     # on the default path for every result predating #747, so they belong in
@@ -179,6 +194,20 @@ _FILE_MARKERS = {
     # violation on public entry points, so they belong in the required gate.
     # Cheap (~8s): a 1x1 product state, no real convergence run.
     "test_ctm_min_iter_contract_925_976.py": "core",
+    # ``ctm()`` runs ``ctm_tensor(recipe="2x2")`` since 0.9.3.  Onsager's C(1,0)
+    # pins the environment of the helper behind it only on lattice-symmetric
+    # states, whose corners are symmetric matrices and so hide a transposed
+    # corner; ``test_corner_orientation_without_lattice_symmetry`` is the
+    # orientation pin.  Both sit next to the input checks and the warnings: a
+    # silent wrong environment on a public entry point, so they belong in the
+    # required gate.  The 8 Onsager cases set its run time.
+    "test_ctm_delegates_to_2x2.py": "core",
+    # ``ctm_2site()`` and ``ipeps()`` run the 2x2 recipe of ``ctm_tensor_2site``
+    # since 0.9.3.  The orientation pin compares the raw four-bond energy with
+    # the Tensor energy on a pair without lattice symmetry, where a transposed
+    # corner or swapped environments move it by 4.5e-4 or more.  A silent wrong
+    # environment on a public entry point, so it belongs in the required gate.
+    "test_ctm_2site_delegates_to_2x2.py": "core",
     # The #747 collapse detectors themselves. Cheap (D=2, chi=8) and they guard
     # the guard: if these rot, nothing else notices a collapsed environment.
     "test_ctm_collapse_detector.py": "core",
@@ -218,6 +247,18 @@ _FILE_MARKERS = {
     "test_ctm_explicit_tbptt.py": "core",
     "test_ctm_implicit_warm_start_adjoint.py": "core",
     "test_ctm_in_loop_bump_ad_paths.py": "core",
+    # Explicit AD refuses every forward_gauge but "auto" (#1074).  ``core``:
+    # config checks and one refused optimize_gs_ad call, no CTM.
+    "test_explicit_ad_refuses_forward_gauge_1074.py": "core",
+    # ctm_energy_implicit's projector_backward default resolves like the
+    # optimizer's (#841).  ``core``: D=2 chi=4, a few gradients.
+    "test_implicit_projector_backward_auto_841.py": "core",
+    # A resume across a gs_recipe change is refused (#794).  ``core``: config
+    # checks plus one 2-step D=2 chi=4 run.
+    "test_checkpoint_recipe_794.py": "core",
+    # Sigma gauge across an in-CTM chi bump (#975).  ``core``: D=2, chi<=4,
+    # a few sweeps.
+    "test_sigma_gauge_chi_bump_975.py": "core",
     "test_line_search_auto.py": "core",
     "test_split_ctm_doublelayer_projector.py": "core",
     "test_split_ctm_fuse_flag.py": "core",
@@ -286,6 +327,7 @@ _FILE_MARKERS = {
     # CTM convergence, so it is milliseconds.  The production-run case it
     # also carries is explicitly @slow (#772).
     "test_root_implicit_wiring.py": "core",
+    "test_root_implicit_forward_check_1084.py": "core",
     # #858: the adjoint solver was seeded above ``||b||``, so it could return a
     # ``lambda`` that solves ``(I - J^T)lambda = dE/denv`` *worse than
     # ``lambda = 0``* -- measured relative residuals 1.581 and 2.103.  A wrong
@@ -330,7 +372,7 @@ _FILE_MARKERS = {
     # (energy, grad) pairs, so the only real work is one final D=2/chi=4 env
     # per test (~1s).  Guards control flow a benchmark consumer cannot see.
     "test_root_implicit_masked_convergence.py": "core",
-    # The outer-loop default is "grad_norm" (#448, v0.8.4).  Scripted energy
+    # The outer-loop default is "grad_norm" (#448, v0.9.0).  Scripted energy
     # (value and gradient set independently), D=2/chi=4, ~10s for the file.
     "test_ipeps_grad_norm_default.py": "core",
     # Environment-phase (gauge) invariance of the RDM builders (#748, follow-up
@@ -373,6 +415,23 @@ _FILE_MARKERS = {
     # scan showed conv_tol having no effect on the answer.
     "test_ctm_complex_site_tensors.py": "core",
     "test_rdm_validity_guard.py": "core",
+    # The raw RDM builders hold no array past their network's bound: the old
+    # vertical order held chi^2 D^4 d^4 entries, 2.2e9 for the kagome spin-1
+    # state at chi = 16, and XLA on CPU returns zeros when it transposes an
+    # array above about 2**31 entries.  Jaxpr inspection on tiny shapes, about
+    # a second.
+    "test_raw_rdm_peak_array.py": "core",
+    # On CPU, einsum_promoted refuses a contraction that holds an array of
+    # 2**31 entries or more, and every einsum of the raw RDM builders goes
+    # through it (#1193).  jax.eval_shape and small operands only, seconds.
+    "test_einsum_cpu_size_check.py": "core",
+    # The 2-site energy of ipeps() is a function of the state: the same
+    # physical state in another bond gauge, or with A and B swapped, must give
+    # the same energy, and a dimer state its exact -0.375. D=2, chi<=6, ~25 s
+    # on 12 CPU cores.
+    # ``core`` because the old path failed silently -- a plausible energy
+    # 0.02 off, or one bond's RDM dead -- and passed every smoke test.
+    "test_ipeps_2site_energy.py": "core",
     # #799: the symmetry core disagreeing with itself about charges. ``core``
     # because both defects are silent and fail *open* -- one admits a
     # nonconserving block, the other drops a block's data on ``todense()``
@@ -440,6 +499,8 @@ _FILE_MARKERS = {
     # raises ValueError before the first CTM sweep, and recommended against the
     # path the code runs by default.  Nothing else in the suite reads the docs.
     "test_docs_ad_paths_808.py": "core",
+    # The macOS CI gate skips no-runner cancels; pure Python, no JAX work.
+    "test_ci_macos_gate.py": "core",
     # #800 item 2: the root-implicit quadrants against the production enlarged
     # corner.  Milliseconds, no CTM convergence.  ``core`` because every
     # endpoint here has dimension chi, so an endpoint swap is invisible to
@@ -506,6 +567,19 @@ _FILE_MARKERS = {
     "test_krylov.py": "core",
     "test_tdvp.py": "algorithm",
     "test_ctm_tensor_c4v.py": "algorithm",
+    # Charged C4v (#762, #763): mechanism tests of the 2-sublattice sweep --
+    # the charge helpers, the block projector, the invariants I1-I3, the env
+    # joins, the energy routing and the input validation.  No converged CTM;
+    # the CTM and energy tests are in test_ctm_tensor_c4v.py.
+    "test_c4v_staggered.py": "core",
+    # Charged C4v AD (spec 2): mechanism tests of the AD path at chi <= 6 --
+    # the alignment, the element-wise phase, the custom_vjp gates, the
+    # one-sweep VJP, the config refusals, the loop mocks and the dispatch.
+    "test_c4v_charged_ad.py": "core",
+    # Charged C4v AD (spec 2), physics: the converged FD with an h scan (each
+    # check re-converges the CTM element-wise at 18 sample points), the D=2
+    # optimum and the dense parity.
+    "test_c4v_charged_ad_physics.py": "algorithm",
     # Root implicit AD for C4v CTMRG (#715 Phase 0): each parity test runs a
     # full CTM convergence plus finite-difference reruns.
     "test_ctm_c4v_root_implicit.py": "algorithm",
@@ -614,6 +688,14 @@ _FILE_MARKERS = {
     "test_showcase_scaling.py": "algorithm",
     "test_heisenberg_d4_chi_scaling.py": "algorithm",
     "test_heisenberg_d8_chi_scaling.py": "algorithm",
+    # The CTM certificate of the kagome PESS examples (#1183 follow-up 3).
+    # Also examples/, not the library, so it stays out of the gate for the
+    # same reason.  Real CTM runs (D<=2, chi=4, at most 40 sweeps): ~40 s.
+    "test_kagome_examples_ctm_certificate.py": "algorithm",
+    # The Heisenberg excitations example reaches its spectrum (#1187).  Also
+    # examples/, not the library.  A real D=2 ground state (chi 8 then 16) and a
+    # recorder in place of compute_spectrum: ~30 s.
+    "test_heisenberg_excitations_example.py": "algorithm",
     # Multi-GPU dense CTM parity on fake CPU devices.  Dense multi-GPU CTM is
     # deferred post-1.0 (#632), so the file is ``diagnostic`` (module-level
     # ``pytestmark``): ``slow`` here, skipped unless TENAX_RUN_DIAGNOSTIC=1.
@@ -817,6 +899,7 @@ _FILE_MARKERS = {
     # PESS losses hand ctm_mixing to ctm_energy_implicit (#1060, Codex on
     # #1069).  Spy on the energy entry point; no CTM runs, ~3s for the file.
     "test_pess_loss_threads_mixing.py": "core",
+    "test_pess_forward_check_1084.py": "core",
     "test_ad_no_converge_after_rollback.py": "core",
     # #899: the returned-energy-is-fresh guard.  ``core``: it is the
     # regression test for a wrong number coming out of ``optimize_gs_ad``,
@@ -854,6 +937,19 @@ _FILE_MARKERS = {
     # L-BFGS + Hager-Zhang optimizer step evaluates.  Mechanism tests only
     # (spied evaluation counts, a scripted line search) at D=2, chi<=6.
     "test_ls_reuse_accepted_eval.py": "core",
+    # gs_reject_energy_rise: a line-search accept whose converged energy rose
+    # above φ0 is rolled back.  ``core``: it gates every AD optimizer step.
+    # Mechanism tests only (a mocked uphill accept), D=2 chi=4.
+    "test_ad_reject_energy_rise.py": "core",
+    # history["stop_reason"] names the exit that ended the AD loop (#1220).
+    # ``core``: it reads every exit of the three default AD loops.  Mechanism
+    # tests only (mocked line searches, a raised CTM error), D=2 chi=4.
+    "test_ad_stop_reason.py": "core",
+    # A step gradient or dφ probe whose adjoint solve ended above
+    # CTMConfig.adjoint_residual_ceiling is refused (#1004).  ``core``: it
+    # gates every implicit-AD optimizer step.  Mechanism tests only (a mocked
+    # residual), D=2 chi=4, one or two steps.
+    "test_adjoint_residual_ceiling_1004.py": "core",
     # The metric preconditioner normalises N by <A|N|A> so g' is invariant to
     # the CTM environment's arbitrary overall scale (phase vs bond_phase
     # differed by ~40%).  ``core``: it shapes every default (gs_metric_precond
@@ -864,6 +960,21 @@ _FILE_MARKERS = {
     # Mechanism tests only (spied env_init, a scripted line search), D=2 chi=4.
     "test_hz_probe_warm_start.py": "core",
     "test_metric_precond_1site_current_params.py": "core",
+    # gs_log_probes: one log line + history record per line-search probe.
+    # ``core``: diagnostics on the HZ probe path.  Mechanism tests only
+    # (scripted line search, D=2 chi=4), one optimizer step each.
+    "test_ipeps_probe_log.py": "core",
+    # Every L-BFGS loop keeps a curvature pair when s.y > 1e-8 |s| |y|.
+    # ``core``: the rule shapes every default (gs_optimizer="lbfgs") direction.
+    # Mechanism tests only (a scripted rule, a spied two-loop), D=2 chi=4,
+    # three steps per loop.
+    "test_lbfgs_pair_rule.py": "core",
+    # A run parked at a CTM fold ends with stop_reason="ctm_fold" (#1219).
+    # ``core``: mechanism tests only (a scripted line search), D=2 chi=4.
+    "test_ctm_fold_stop_1219.py": "core",
+    # The in-CTM chi bump on the 1x1 C4v path, which the docs recommend at
+    # D>=3 (#1219).  ``core``: two steps at D=2 chi=4.
+    "test_c4v_chi_bump_1219.py": "core",
 }
 
 

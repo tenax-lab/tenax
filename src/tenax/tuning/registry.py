@@ -306,8 +306,8 @@ _register(
             "Set 'phase' explicitly to opt out of the bond gauge on the "
             "implicit path. Explicit values are never promoted; implicit AD "
             "accepts only 'phase'/'bond_phase'. Under optimize_gs_ad the "
-            "explicit-AD and split energies apply no forward gauge, so "
-            "'phase'/'sigma'/'qr'/'none' have no effect there (#1074); "
+            "explicit-AD and split energies apply no forward gauge: explicit "
+            "AD refuses any value but 'auto', split CTM ignores it (#1074); "
             "'sigma' (1-site) is applied only by the legacy ad_utils paths. "
             "'none' is diagnostic only."
         ),
@@ -1071,7 +1071,7 @@ _register(
         description=(
             "Energy-change convergence tolerance for the outer L-BFGS/CG "
             "ground-state optimizer. Read only when gs_conv_criterion is "
-            "'dE' or 'both' (the default since v0.8.4 is 'grad_norm', which "
+            "'dE' or 'both' (the default since v0.9.0 is 'grad_norm', which "
             "uses gs_grad_norm_tol); 'dE' exits when "
             "|E_k - E_{k-1}| < gs_conv_tol."
         ),

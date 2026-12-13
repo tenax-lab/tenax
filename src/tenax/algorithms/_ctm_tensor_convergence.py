@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import numbers
 
 __all__ = [
     "CHECKERBOARD_NEIGHBORS",
@@ -34,6 +35,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from tenax.algorithms import _ctm_eager_jit as _ej
+from tenax.algorithms._ctm_c4v_charges import _dual, _is_charged_c4v, _pairs
 from tenax.algorithms._ctm_hold import (
     DEFAULT_HOLD_DIRECTIONS,
     DEFAULT_HOLD_EXTENSION,
@@ -664,10 +666,11 @@ def _ctm_sv_diff(
     compares against ``conv_tol``, so they all fail closed with no change, and
     a future tenth loop inherits the guard instead of re-acquiring the bug.
     """
-    # ``jnp.where``, not a Python ``if``: one of the nine loops runs inside
-    # ``jax.lax.while_loop`` (``ipeps_ctm_convergence``), where the predicate
-    # is a tracer and branching on it raises TracerBoolConversionError.  Both
-    # arms are cheap, so evaluating them unconditionally costs nothing.
+    # ``jnp.where``, not a Python ``if``, so the criterion stays traceable:
+    # until 0.9.3 ``ctm`` and ``ctm_2site`` ran it inside ``jax.lax.while_loop``
+    # (``ipeps_ctm_convergence``), where the predicate is a tracer and
+    # branching on it raises TracerBoolConversionError.  Both arms are cheap,
+    # so evaluating them unconditionally costs nothing.
     blind = _spectrum_is_uninformative(
         sv_new, max_rank=max_rank
     ) | _spectrum_is_uninformative(sv_old, max_rank=max_rank)
@@ -762,6 +765,39 @@ def _forced_corner_rank(bond_dim: int) -> int:
     return max(1, int(bond_dim))
 
 
+def _spectrum_is_healthy(sv: jax.Array) -> jax.Array:
+    """Whether ``sv`` is a spectrum at all: non-empty, finite, top value > 0.
+
+    ``sv`` is sorted in descending order, so ``sv[0] > 0`` excludes the zero
+    corner.  A corner that fails this is *broken*, which is a different fault
+    from a low rank: it has no normalised spectrum to compare.
+
+    EVERY element, not just the leading one (#903 review, P1).  A block-sparse
+    corner can go non-finite in one block while others stay healthy, giving
+    e.g. ``[1, 0.5, nan]``.  Checking ``sv[0]`` alone calls that informative,
+    ``_ctm_sv_diff`` then returns NaN, and the Python loops compare
+    ``diff >= conv_tol`` -- which is **False** for NaN -- so the corrupted
+    environment is silently certified.  Failing closed requires the whole
+    spectrum to be finite.
+
+    Written in ``jnp``, like :func:`_spectrum_is_uninformative`, which calls it.
+    """
+    if sv.shape[0] == 0:
+        return jnp.asarray(False)
+    return jnp.all(jnp.isfinite(sv)) & (sv[0] > 0.0)
+
+
+def _spectrum_is_broken(sv: jax.Array) -> bool:
+    """Eager ``bool``: ``sv`` is empty, zero or non-finite (#903).
+
+    The negation of :func:`_spectrum_is_healthy`, for the loop that names the
+    cause in its warning.  :func:`_spectrum_is_uninformative` refuses such a
+    spectrum too, but the rank texts of :func:`_blind_corner_message` do not
+    fit it: it has no rank to speak of.
+    """
+    return not bool(_spectrum_is_healthy(sv))
+
+
 def _spectrum_is_uninformative(
     sv: jax.Array, tol: float = _RANK_TOL, max_rank: int | None = None
 ) -> jax.Array:
@@ -769,41 +805,39 @@ def _spectrum_is_uninformative(
 
     True when the corner has numerical rank <= 1 -- one non-zero singular value
     normalises to ``1.0`` and the rest to ``0.0`` regardless of the environment
-    -- or when the spectrum is empty or non-finite.  This is deliberately
+    -- or when the spectrum is empty, zero or non-finite
+    (:func:`_spectrum_is_healthy`).  This is deliberately
     ``env_is_collapsed``'s predicate: a corner the collapse detector calls dead
     is exactly one the convergence detector cannot see.
 
     **Unless rank 1 was all the corner could carry** (#903 review, P1).  A
     ``D=1`` PEPS is an exact product state, and this project supports and tests
-    one (``TestProductStateEnergy``); a ``chi=1`` environment is legitimate
-    too.  Every corner there is rank 1 *at the exact fixed point*, so equating
-    rank 1 with collapse made those states unable to converge at all: measured,
-    ``ctm(D=1, chi=4, max_iter=20)`` returned ``converged=False`` with
-    ``diff=inf`` after burning the whole budget, ``ipeps()`` warned that a
-    state which had converged exactly had not, and ``_ctm_sv_diff(sv, sv)`` --
-    a spectrum against *itself* -- returned ``inf``.
+    one (``TestProductStateEnergy``).  Every corner there is rank 1 *at the
+    exact fixed point*, so equating rank 1 with collapse made those states
+    unable to converge at all: measured, ``ctm(D=1, chi=4, max_iter=20)``
+    returned ``converged=False`` with ``diff=inf`` after burning the whole
+    budget, ``ipeps()`` warned that a state which had converged exactly had
+    not, and ``_ctm_sv_diff(sv, sv)`` -- a spectrum against *itself* --
+    returned ``inf``.
 
     Rank is therefore not the discriminator; **reachable** rank is.  Pass
-    ``max_rank = min(chi, D_doublelayer)`` and a corner sitting at its ceiling
-    is read as informative, because there is nothing further for it to show.
-    Omitting ``max_rank`` keeps the conservative reading -- a caller that has
-    not said what was reachable gets the fail-closed answer.
+    ``max_rank = _forced_corner_rank(D_doublelayer)`` and a corner sitting at
+    its ceiling is read as informative, because there is nothing further for
+    it to show.  ``chi`` is not part of the ceiling (#903 review, P1 round 2):
+    at ``chi=1`` with ``D > 1`` every corner is 1x1, so it reads ``[1]``
+    however the environment moves, and the comparison stays blind.  Omitting
+    ``max_rank`` keeps the conservative reading -- a caller that has not said
+    what was reachable gets the fail-closed answer.
 
-    Written in ``jnp`` and returning an array so it survives tracing; one of
-    the nine convergence loops runs inside ``jax.lax.while_loop``.  ``max_rank``
-    comes from tensor shapes, so it is static and safe to branch on in Python.
+    Written in ``jnp`` and returning an array so it survives tracing; until
+    0.9.3 ``ctm`` and ``ctm_2site`` ran it inside ``jax.lax.while_loop``.
+    ``max_rank`` comes from tensor shapes, so it is static and safe to branch
+    on in Python.
     """
     if sv.shape[0] == 0:
         return jnp.asarray(True)
     top = sv[0]
-    # EVERY element, not just the leading one (#903 review, P1).  A block-sparse
-    # corner can go non-finite in one block while others stay healthy, giving
-    # e.g. ``[1, 0.5, nan]``.  Checking ``sv[0]`` alone calls that informative,
-    # ``_ctm_sv_diff`` then returns NaN, and the Python loops compare
-    # ``diff >= conv_tol`` -- which is **False** for NaN -- so the corrupted
-    # environment is silently certified.  Failing closed requires the whole
-    # spectrum to be finite.
-    healthy = jnp.all(jnp.isfinite(sv)) & (top > 0.0)
+    healthy = _spectrum_is_healthy(sv)
     rank = jnp.sum(sv > tol * top)
     informative = healthy & (rank > 1)
     if max_rank is not None:
@@ -814,50 +848,96 @@ def _spectrum_is_uninformative(
     return jnp.logical_not(informative)
 
 
-def _blind_corner_message(blind: set[Coord], collapsed: set[Coord]) -> str:
+def _blind_corner_message(
+    blind: set[Coord],
+    collapsed: set[Coord],
+    *,
+    chi: int,
+    broken: set[Coord] | frozenset[Coord] = frozenset(),
+) -> str:
     """Text for the uncertified-environment warning (#898).
 
     Pure, and separate from the loop, because the interesting cases are
-    combinations of two coordinate sets and driving a real CTM into each of
-    them is far harder than the message logic deserves.  Every combination is
-    unit-tested directly.
+    combinations of coordinate sets and driving a real CTM into each of them
+    is far harder than the message logic deserves.  The tests call it
+    directly with chosen sets.
 
-    Two claims of very different strength are on offer here, and which one is
-    licensed is **per coordinate**:
+    Which claim is licensed is decided **per coordinate**, and there are four:
 
-    * A corner that is *still* rank <= 1 licenses the strong statement -- that
-      environment is not a converged fixed point and its energy is a mean-field
-      number that will not respond to ``chi``.
+    * A corner that is zero or non-finite is broken.  It has no normalised
+      spectrum, so neither rank text below fits it.
+    * At ``chi=1`` every corner is a 1x1 matrix, so rank 1 is forced
+      (:func:`_forced_corner_rank`) and no number of sweeps can certify it:
+      only a larger ``chi`` can give a corner that shows change.  The edge
+      tensors still move with ``max_iter``, so the text asks for a second
+      budget as well.
+    * Above ``chi=1``, a corner *still* rank <= 1 is exact when no correlation
+      crosses it -- a product state, a dimer state, decoupled chains -- and it
+      is also what the rank-1 collapse of #726/#747 leaves.  One spectrum
+      cannot tell the two apart, so the text gives both.  Neither reading
+      says the environment converged: the criterion cannot see the edge
+      tensors, and for decoupled chains the energy still moves by 8e-3
+      between 2 and 10 sweeps
+      (``test_a_rank_1_corner_does_not_mean_a_converged_energy``).  So the
+      text asks for the energy at two budgets and two ``chi``.
     * A corner that was rank <= 1 on an earlier sweep and has since recovered
-      licenses only the weak one: the comparison could not be certified, but
+      licenses only the weak claim: the comparison could not be certified, but
       the environment returned has a full-rank corner and is **not** known to
       be bad.
 
-    Applying the strong text to a recovered coordinate invites the caller to
-    discard a healthy environment, which is the opposite of this warning's
+    A text stronger than the coordinate licenses invites the caller to
+    discard a healthy environment, or to raise ``max_iter`` where only ``chi``
+    can make the corner readable, which is the opposite of this warning's
     purpose -- so a mixed sweep must name each group separately rather than
     picking one diagnosis for all of them.
 
     Args:
-        blind:     Coordinates whose comparison had a rank <= 1 spectrum on
-                   either side.  Non-empty whenever this is called.
-        collapsed: The subset of ``blind`` still rank <= 1 on the final sweep.
+        blind:     Coordinates whose comparison had an uninformative spectrum
+                   on either side.  Non-empty whenever this is called.
+        collapsed: The subset of ``blind`` still uninformative on the final
+                   sweep.
+        chi:       The loop's ``chi``.
+        broken:    The subset of ``collapsed`` whose final spectrum is zero or
+                   non-finite (:func:`_spectrum_is_broken`).
 
     Returns:
         The warning text.
     """
     parts = [
         "CTM convergence could not be certified: the corner-spectrum "
-        "criterion compares spectra normalised by their sum, which a rank-1 "
-        "corner forces to [1, 0, ..., 0], so it is structurally blind there. "
-        "The full max_iter budget was run instead of exiting early."
+        "criterion compares spectra normalised by their sum, and a rank-1 "
+        "corner normalises to [1, 0, ..., 0] however the environment moves, "
+        "while a zero or non-finite corner does not normalise at all. The "
+        "full max_iter budget was run instead of exiting early."
     ]
-    if collapsed:
-        where = ", ".join(str(c) for c in sorted(collapsed))
+    if broken:
+        where = ", ".join(str(c) for c in sorted(broken))
         parts.append(
-            f" The corner at {where} is STILL rank <= 1: that environment is "
-            "NOT a converged fixed point, and its energy is a mean-field "
-            "number that will not respond to chi."
+            f" The corner at {where} is zero or non-finite: that environment "
+            "is broken, and nothing computed from it is meaningful."
+        )
+    low_rank = collapsed - broken
+    if low_rank and chi == 1:
+        where = ", ".join(str(c) for c in sorted(low_rank))
+        parts.append(
+            f" The corner at {where} is a 1x1 matrix, as every corner is at "
+            "chi=1, so its normalised spectrum is [1] however the environment "
+            "moves, and no number of sweeps can certify it. Raise chi: only a "
+            "corner of rank 2 or more can show change. More sweeps can still "
+            "change the energy, so compare it at two values of max_iter as "
+            "well."
+        )
+    elif low_rank:
+        where = ", ".join(str(c) for c in sorted(low_rank))
+        parts.append(
+            f" The corner at {where} is STILL rank <= 1, so the criterion "
+            "cannot see whether this environment converged. Rank 1 is exact "
+            "when no correlation crosses that corner, as in a product state, a "
+            "dimer state or decoupled chains. It is also what the rank-1 "
+            "collapse of #726/#747 leaves: a mean-field boundary whose energy "
+            "does not respond to chi. The edge tensors can still be changing "
+            "in either case, so compare the energy at two values of max_iter "
+            "and of chi."
         )
     recovered = blind - collapsed
     if recovered:
@@ -953,7 +1033,8 @@ _RECIPE_1X1_DEPRECATION = (
     "on the same states. If you specifically need projector_method='qr' or "
     "'eigh' -- which '2x2' ignores, since it hardcodes Fishman SVD -- and your "
     "state is C4v-symmetric, use ctm_tensor_c4v(), a different function that "
-    "runs all three methods correctly and agrees with '2x2' to 1e-12. "
+    "runs all three methods at full rank; on some D=3 states it converges to a "
+    "different fixed point than '2x2' (#833). "
     "Note C4v symmetrization of the *state* does not rescue this recipe; only "
     "changing the recipe or the engine does."
 )
@@ -1015,11 +1096,12 @@ class CTMConvergenceInfo(NamedTuple):
     or :func:`ctm_split`.  Opt-in because all three are public API and their
     return arity cannot change.
 
-    ``converged`` and ``n_iter`` come straight out of a ``lax.while_loop``
-    carry for :func:`ctm` / :func:`ctm_2site`, so they are **JAX arrays**, not
-    Python scalars.  That keeps the entry points jittable; call ``bool(...)``
-    / ``int(...)`` at the point of use.  :func:`ctm_split` runs a Python loop
-    and returns Python scalars.
+    Every producer runs a Python loop and fills the fields with Python
+    scalars: :func:`ctm_tensor`, :func:`ctm_split`, and, since 0.9.3,
+    :func:`ctm` and :func:`ctm_2site`, which run the 2x2 recipe.  Before 0.9.3
+    those two filled them with JAX arrays out of a ``lax.while_loop`` carry, so
+    code that calls ``bool(...)`` / ``int(...)`` at the point of use works with
+    both.
 
     Attributes:
         converged: True when the sweep met ``conv_tol`` and stopped early.
@@ -1030,15 +1112,15 @@ class CTMConvergenceInfo(NamedTuple):
                    is False.  Every producer -- :func:`ctm_tensor` (#920),
                    :func:`ctm`, :func:`ctm_2site` and :func:`ctm_split` (#925)
                    -- counts the warm-up, so the invariant holds regardless of
-                   which one built the info.  The three ``CTMConfig``-based
+                   which one built the info.  All four also gate convergence
+                   on ``min(min_iter, max_iter)`` -- the warm-up counts toward
+                   it and the cap keeps a small ``max_iter`` convergeable, so
+                   ``n_iter >= min(min_iter, max_iter)`` whenever
+                   ``converged`` is True (#976).  The three ``CTMConfig``-based
                    entry points (:func:`ctm`, :func:`ctm_2site`,
-                   :func:`ctm_split`) additionally gate convergence on
-                   ``min(min_iter, max_iter)`` -- the warm-up counts toward it
-                   and the cap keeps a small ``max_iter`` convergeable, so for
-                   those three ``n_iter >= min(min_iter, max_iter)`` whenever
-                   ``converged`` is True (#976).  :func:`ctm_tensor` takes no
-                   ``min_iter``: it early-exits on ``conv_tol`` alone, so this
-                   lower bound does not apply to an info it produced.
+                   :func:`ctm_split`) read ``CTMConfig.min_iter`` (default
+                   10); :func:`ctm_tensor` takes a keyword-only ``min_iter``
+                   whose default, 1, keeps its plain early exit.
         diff:      Final value of the convergence criterion -- the max
                    absolute difference between successive normalized corner
                    singular-value vectors.  ``inf`` if no comparison was ever
@@ -1049,6 +1131,81 @@ class CTMConvergenceInfo(NamedTuple):
     converged: jax.Array | bool
     n_iter: jax.Array | int
     diff: jax.Array | float
+
+
+def _check_min_iter(min_iter) -> None:
+    """Refuse a ``min_iter`` that is not a non-negative integer.
+
+    Called first by both loops: ``min(min_iter, max_iter)`` runs only after the
+    double layer and the environment are built, so a string or ``None`` raised a
+    late ``TypeError`` there, and a float or a negative count ran with no error.
+    ``0`` is valid and sets no minimum.  ``CTMConfig`` calls it too, when it is
+    built, because more loops read ``CTMConfig.min_iter`` than these two.
+    """
+    if not isinstance(min_iter, numbers.Integral) or isinstance(min_iter, bool):
+        raise TypeError(
+            f"min_iter must be an int; got {type(min_iter).__name__} "
+            f"({min_iter!r}).  It counts CTM sweeps."
+        )
+    if min_iter < 0:
+        raise ValueError(f"min_iter must be non-negative; got {min_iter}.")
+
+
+# The two bonds of a 1-site cell.  A bond joins a leg to the opposite face of
+# the neighbour, which on a 1-site cell is the same tensor.
+_CELL_BONDS = (("horizontal", "r", "l"), ("vertical", "d", "u"))
+
+
+def _check_cell_bonds(A: Tensor) -> None:
+    """Refuse a 1-site ``SymmetricTensor`` cell with a bond that does not contract.
+
+    The block-sparse contraction pairs blocks by charge value, so the two legs
+    of a bond need opposite flows and identical charges (#834).  On bonds whose
+    legs carry negated charges, the CTM returned an energy above the physical
+    bound, or an env that the energy could not contract (#1210).  A
+    ``DenseTensor`` pairs legs by position and is not checked.  Index metadata
+    only.
+
+    Raises:
+        ValueError: a bond does not contract.  When every bond pairs negated
+            charges, the message points to the 2-sublattice state
+            ``(A, negate(A))``.
+    """
+    if not isinstance(A, SymmetricTensor):
+        return
+    legs = {idx.label: idx for idx in A.indices}
+    if not {"u", "d", "l", "r"} <= set(legs):
+        return
+    sym = A.indices[0].symmetry
+    for name, x, y in _CELL_BONDS:
+        if _pairs(legs[x], legs[y]):
+            continue
+        msg = (
+            f"ctm_tensor: the {name} bond ({x} of one site, {y} of the next) "
+            f"does not contract: {x} is {legs[x].flow.name} with charges "
+            f"{legs[x].charges.tolist()}, and {y} is {legs[y].flow.name} with "
+            f"charges {legs[y].charges.tolist()}.  The two legs of a bond need "
+            "opposite flows and identical charges (#1210)."
+        )
+        negated = not sym.is_fermionic and all(
+            legs[p].flow != legs[q].flow
+            and np.array_equal(legs[p].charges, _dual(sym, legs[q].charges))
+            for _, p, q in _CELL_BONDS
+        )
+        if negated:
+            c4v = (
+                ", or, for a C4v-symmetric A, ctm_tensor_c4v(A)"
+                if _is_charged_c4v(A)
+                else ""
+            )
+            msg += (
+                "  Every bond pairs negated charges, so A describes the "
+                "2-sublattice state (A, negate(A)): negate(A) replaces every "
+                "charge q of A with sym.dual(q) and keeps the data "
+                "(_negate_charges in tenax.algorithms._ctm_c4v_charges).  Run "
+                f"it with ctm_tensor_2site(A, negate(A)){c4v}."
+            )
+        raise ValueError(msg)
 
 
 def ctm_tensor(
@@ -1062,6 +1219,7 @@ def ctm_tensor(
     projector_backward: str = "auto",
     recipe: str = "2x2",
     *,
+    min_iter: int = 1,
     return_meta: bool = False,
 ) -> tuple[CTMTensorEnv, float] | tuple[CTMTensorEnv, float, CTMConvergenceInfo]:
     """Run standard CTM to convergence using the Tensor protocol.
@@ -1072,7 +1230,12 @@ def ctm_tensor(
 
     Args:
         A:                 iPEPS site tensor (DenseTensor or SymmetricTensor)
-                           with 5 legs ``(u, d, l, r, phys)``.
+                           with 5 legs ``(u, d, l, r, phys)``.  The bonds of a
+                           ``SymmetricTensor`` cell must contract: ``r`` with
+                           ``l`` and ``d`` with ``u``, each with opposite flows
+                           and identical charges.  Otherwise ``ValueError``,
+                           which names the bond (#1210).  Charged C4v input
+                           fails this check; run it with :func:`ctm_tensor_c4v`.
         chi:               Environment bond dimension.
         max_iter:          Maximum CTM iterations.
         conv_tol:          Convergence tolerance on corner singular values.
@@ -1112,6 +1275,19 @@ def ctm_tensor(
                            chi.  Switching ``projector_method`` does not help:
                            ``eigh``/``qr`` escape the rank collapse but are
                            wildly non-convergent on the same recipe.
+        min_iter:          Minimum sweeps before ``converged`` can be set,
+                           capped at ``max_iter`` so that a small budget stays
+                           convergeable (#976).  QR warm-up sweeps count toward
+                           it.  The default, 1, keeps the plain early exit on
+                           ``conv_tol``, and 0 sets no minimum.  The
+                           ``CTMConfig``-based entry points apply the same rule
+                           with ``CTMConfig.min_iter``.  A value that is not an
+                           integer, or is a bool, raises ``TypeError``, and a
+                           negative one ``ValueError``, before any work;
+                           :func:`ctm` passes its value here and so gets the
+                           same check.  ``CTMConfig`` refuses a bad value when
+                           it is built; :func:`ctm_split` does not check a
+                           value set on the config after that.
         return_meta:       When ``True``, return a third element, a
                            :class:`CTMConvergenceInfo`,
                            saying whether the loop converged or exhausted
@@ -1218,6 +1394,10 @@ def ctm_tensor(
         blind on ``"1x1"`` and ``"eigh"`` is the method that works there.
         ``test_eps_t_blindness_727.py`` pins the table.
     """
+    _check_min_iter(min_iter)
+    # Before the densify fallback below, which would hide a bond that does
+    # not contract (#1210).
+    _check_cell_bonds(A)
     # Determine sweep function: use paired moves for SymmetricTensors
     # with non-trivial virtual charges (fixes charge-sector mismatch
     # from independent projectors in standard 4-move CTM).  When virtual
@@ -1302,6 +1482,12 @@ def ctm_tensor(
     # the same breath as ``converged=False``.  Matches :func:`ctm` (#839).
     diff = float("inf")
     n_iter = 0
+    # ``converged`` needs ``min(min_iter, max_iter)`` sweeps, warm-up included,
+    # as in the ``CTMConfig`` entry points (#976).  The cap uses the caller's
+    # ``max_iter``, before the warm-up below shortens the loop's budget.  The
+    # warm-up's own ``converged`` needs no gate: it survives only when the
+    # warm-up spends the whole budget, and then ``n_iter == max_iter``.
+    min_sweeps = min(min_iter, max_iter)
 
     # QR warm-up: run a few eigh iterations before switching to QR.
     #
@@ -1364,7 +1550,7 @@ def ctm_tensor(
             diff = float(_ctm_sv_diff(current_sv, prev_sv, max_rank=max_rank))
             # ``_ctm_sv_diff`` returns ``inf`` on a rank-collapsed spectrum
             # (#898), so this fails closed: a collapsed corner cannot certify.
-            if diff < conv_tol:
+            if diff < conv_tol and n_iter >= min_sweeps:
                 converged = True
                 break
         prev_sv = current_sv
@@ -1391,6 +1577,7 @@ def _ctm_tensor_multisite(
     hold_sweeps: int = 0,
     hold_perturbation: float = DEFAULT_HOLD_PERTURBATION,
     *,
+    min_iter: int = 1,
     _return_status: bool = False,
     _warn_unconverged: bool = True,
 ) -> dict[Coord, CTMTensorEnv]:
@@ -1414,10 +1601,16 @@ def _ctm_tensor_multisite(
                       both and there is no fixed point to converge to.
         hold_sweeps:  See :func:`ctm_tensor_2site`.  Default ``0`` (off).
         hold_perturbation: See :func:`ctm_tensor_2site`.
+        min_iter:     Minimum sweeps before ``converged`` can be set, capped at
+                      ``max_iter`` so that a small budget stays convergeable
+                      (#976).  QR warm-up sweeps count toward it.  The default,
+                      1, keeps the plain early exit; ``ctm_2site`` and
+                      ``ipeps`` pass ``CTMConfig.min_iter``.  Checked as in
+                      :func:`ctm_tensor`.
         _return_status: Private.  When true, return ``(envs, info, detail)``
                       with ``info`` a :class:`CTMConvergeInfo` (``iterations``
-                      is the sweeps actually run when not converged, ``-1``
-                      otherwise) and ``detail`` the not-converged diagnostic
+                      is the number of sweeps that ran, QR warm-up included,
+                      converged or not) and ``detail`` the not-converged diagnostic
                       text (``None`` when converged), so a wrapper can act on
                       the verdict (#1059 site 5).
         _warn_unconverged: Private.  ``False`` suppresses the not-converged
@@ -1426,6 +1619,7 @@ def _ctm_tensor_multisite(
     Returns:
         Dict mapping coordinates to converged CTMTensorEnv.
     """
+    _check_min_iter(min_iter)
     # Raised here rather than in ``ctm_tensor_2site`` / ``ctm_multisite``, which
     # both delegate to this function: one warning per call, from the one place
     # every multisite caller passes through.
@@ -1453,6 +1647,10 @@ def _ctm_tensor_multisite(
     # is unactionable against a value that is not the parameter.  The warm-up
     # sweeps do run, so the caller's total is also the honest sweep count.
     budget = max_iter
+    # ``converged`` needs ``min(min_iter, max_iter)`` sweeps, warm-up included,
+    # as in ``ctm_tensor`` (#976).  The cap uses the caller's budget, before the
+    # warm-up below shortens ``max_iter``.
+    min_sweeps = min(min_iter, budget)
 
     # QR warm-up: run a few eigh iterations before switching to QR
     if projector_method == "qr" and qr_warmup_steps > 0:
@@ -1566,6 +1764,7 @@ def _ctm_tensor_multisite(
         # which is a property of the pair.
         blind_coords = set()
         collapsed_coords = set()
+        broken_coords = set()
         for c in sorted(envs):
             sv = _corner_singular_values(envs[c].C1)
             prev = prev_svs.get(c)
@@ -1580,9 +1779,12 @@ def _ctm_tensor_multisite(
             _mr_c = max_rank
             sv_blind = not _spectrum_can_show_change(sv, max_rank=_mr_c)
             if sv_blind:
-                # Still blind *now*: the environment being returned is the
-                # collapsed one, so the strong diagnosis below applies.
+                # Still blind *now*: the environment being returned has this
+                # corner, so a diagnosis of the returned corner applies --
+                # broken if it is zero or non-finite, else a rank-1 one.
                 collapsed_coords.add(c)
+                if _spectrum_is_broken(sv):
+                    broken_coords.add(c)
             if sv_blind or (
                 prev is not None and not _spectrum_can_show_change(prev, max_rank=_mr_c)
             ):
@@ -1601,6 +1803,10 @@ def _ctm_tensor_multisite(
         # the zero-measured-sweep case already reports.
         if ever_measured:
             final_diff = sweep_diff
+        # ``budget - max_iter`` is the QR warm-up.  The last sweep of the budget
+        # always passes this gate, because ``min_sweeps <= budget``.
+        if converged and budget - max_iter + used < min_sweeps:
+            converged = False
         if converged and hold_sweeps:
             per = 1 + DEFAULT_HOLD_DIRECTIONS  # CTM steps per hold sweep
             if used + per * hold_sweeps > max_iter:
@@ -1668,7 +1874,9 @@ def _ctm_tensor_multisite(
         # returned here is the best this budget reached.  What the caller must
         # not do is read it as converged.
         unconv = (
-            _blind_corner_message(blind_coords, collapsed_coords),
+            _blind_corner_message(
+                blind_coords, collapsed_coords, chi=chi, broken=broken_coords
+            ),
             RuntimeWarning,
         )
     elif hold_log and hold_log[-1][0] == "nonfinite":
@@ -1755,10 +1963,11 @@ def _ctm_tensor_multisite(
 
         # Codex P2 on #1070: count the sweeps that ran, not the budget -- the
         # hold's budget and non-finite exits stop early.  ``budget - max_iter``
-        # is the QR warm-up.
+        # is the QR warm-up.  A converged run reports its count too:
+        # ``ctm_2site(return_meta=True)`` reads it as ``n_iter``.
         info = CTMConvergeInfo(
             converged=bool(converged),
-            iterations=(budget - max_iter + used) if not converged else -1,
+            iterations=budget - max_iter + used,
             sv_diff=float(final_diff),
         )
         return envs, info, (unconv[0] if unconv is not None else None)

@@ -25,8 +25,10 @@ This separates the two sources of error cleanly:
   tensor and evaluate ⟨H⟩.  E(χ) is clean and converges monotonically — this is
   the "is χ large enough" plot.
 
-Reference energy: E/site ≈ -0.6694 (QMC).  D=2 χ=8 gives ≈ -0.6625; D=3 should
-sit below that and the χ-scan should plateau as χ grows.
+Reference energy: E/site ≈ -0.6694 (QMC).  D=2 with C4v gives ≈ -0.6602 (the
+χ=16 C4v optimum is -0.660231; the unconstrained 1x1 optimum, -0.6625143,
+breaks C4v, #1072); D=3 should sit below that and the χ-scan should plateau as
+χ grows.
 
 Usage::
 

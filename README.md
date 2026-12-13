@@ -31,12 +31,14 @@ Each entry links to its guide page; the full documentation is at [tenax.readthed
 
 - **iPEPS simple update** — 1-site and 2-site unit cells, with a belief-propagation gauge for the bond weights ([iPEPS](docs/guide/algorithms/ipeps.md))
 - **AD ground-state optimization** — implicit, explicit, C4v and root-implicit AD through CTM; on the fused-CTM implicit-AD 1x1 and 2-site paths an unconverged CTM forward raises `CTMNotConvergedError` (or warns with `CTMNotConvergedWarning`) ([AD paths](docs/guide/algorithms/ipeps_ad_paths.md))
+- **Charged C4v AD** — `optimize_gs_ad` on a charged U(1)/Z_n C4v `SymmetricTensor`, block-sparse, through the 2-sublattice CTM sweep ([AD paths](docs/guide/algorithms/ipeps_ad_paths.md#path-4b-charged-c4v-symmetric-input))
 - **CTM environments** — SVD/eigh/QR projectors, in-CTM χ growth, convergence and saddle checks, optional mixing for two-state cycles, split-CTMRG ([CTM](docs/guide/algorithms/ctm.md))
 - **Chi-layout seed for symmetric AD** — converge and check the chi sector layout before a frozen-layout 2-site AD run ([CTM](docs/guide/algorithms/ctm.md#chi-sector-layout-and-the-layout-seed))
 - **Layout re-check during symmetric AD** — re-check the seeded chi layout at every optimizer step and restart the optimizer state when it changes ([AD paths](docs/guide/algorithms/ipeps_ad_paths.md#seeded-symmetric-2-site-runs-the-layout-re-check))
 - **Fermionic iPEPS (fPEPS)** — graded tensors for spinless fermions / the t-V model ([fPEPS](docs/guide/algorithms/fpeps.md))
 - **Honeycomb and kagome** — native honeycomb CTM and kagome iPESS with AD ([guide](docs/guide/algorithms/honeycomb_kagome.md))
 - **Quasiparticle excitations** — iPEPS excitation spectra at arbitrary momenta ([AD excitations](docs/guide/algorithms/ad_excitations.md))
+- **Spectral functions** — iPEPS spectra with weights and S(k,ω) at (π,0), (0,π), (π,π) ([guide](docs/guide/algorithms/ad_excitations.md#spectrum-and-spectral-function))
 - **Symmetric model gates** — U(1)-Sz and Z2 XXZ gates and a Z2 initial pair for 2-site iPEPS ([guide](docs/guide/algorithms/ipeps.md))
 
 **Classical statistical mechanics**
@@ -52,7 +54,12 @@ See [capabilities](docs/guide/capabilities.md) for a map of what each path is (a
 
 ## Installation
 
-> **Note:** The PyPI package (`tenax-tn`) is not yet available. Install from source using the instructions below.
+```bash
+pip install tenax-tn
+```
+
+The PyPI package is `tenax-tn`; the import name is `tenax`. To work on Tenax
+itself, install from source:
 
 ```bash
 git clone https://github.com/tenax-lab/tenax.git
@@ -147,11 +154,15 @@ version, the options, and the caveats.
 ### DMRG
 
 ```python
-from tenax import DMRGConfig, build_mpo_heisenberg, build_random_symmetric_mps, dmrg
+import jax
+from tenax import DMRGConfig, FiniteMPS, U1Symmetry, build_mpo_heisenberg, dmrg
 
 L = 10  # chain length
 mpo = build_mpo_heisenberg(L, Jz=1.0, Jxy=1.0)  # U(1) block-sparse MPO
-mps = build_random_symmetric_mps(L, bond_dim=8)  # matching block-sparse MPS
+mps = FiniteMPS.random(
+    L=L, d=2, chi=8, key=jax.random.PRNGKey(0),
+    symmetric=True, symmetry=U1Symmetry(), target_charge=0,  # matching block-sparse MPS, Sz=0
+)
 
 config = DMRGConfig(max_bond_dim=50, num_sweeps=10)
 result = dmrg(mpo, mps, config)
@@ -167,7 +178,7 @@ print(f"Ground state energy: {result.energy:.8f}")
 from tenax import idmrg, build_bulk_mpo_heisenberg, iDMRGConfig
 
 W = build_bulk_mpo_heisenberg(Jz=1.0, Jxy=1.0)
-config = iDMRGConfig(max_bond_dim=32, max_iterations=100, convergence_tol=1e-8)
+config = iDMRGConfig(max_bond_dim=64, max_iterations=200, convergence_tol=1e-8)
 result = idmrg(W, config)
 print(f"Energy per site: {result.energy_per_site:.6f}")  # ~ -0.4431
 print(f"Converged: {result.converged}")
@@ -226,11 +237,11 @@ config = iPEPSConfig(
     unit_cell="2site",
 )
 energy, peps, (env_A, env_B) = ipeps(heisenberg_gate(), None, config)
-print(f"Energy per site: {energy:.6f}")  # ~ -0.63
+print(f"Energy per site: {energy:.6f}")  # -0.656790
 ```
 
-The energy `ipeps()` reports is a quick estimate; for an accurate number, and
-for the bond-weight options, see the [iPEPS guide](docs/guide/algorithms/ipeps.md).
+`ipeps()` measures the state with the 2x2 CTM at the `chi` you pass; for chi
+convergence and the bond-weight options, see the [iPEPS guide](docs/guide/algorithms/ipeps.md).
 
 ### iPEPS AD optimization
 
@@ -287,7 +298,7 @@ Runnable example scripts are in the `examples/` directory:
 | `heisenberg_infinite_cylinder.py` | iDMRG | Heisenberg on infinite Ly=2, Ly=4 cylinders |
 | `heisenberg_ipeps_su.py` | iPEPS simple update | Heisenberg (1x1 and 2-site unit cells) |
 | `heisenberg_ipeps_ad.py` | iPEPS AD optimization | Heisenberg (random vs SU init) |
-| `heisenberg_ipeps_excitations.py` | iPEPS excitations | Heisenberg dispersion along Γ-X-M-Γ |
+| `heisenberg_ipeps_excitations.py` | iPEPS excitations | Heisenberg spectral weights at X, (0,π) and M |
 | `spinless_fermion_fpeps.py` | fPEPS simple update | Spinless fermions (free and interacting) |
 | `ising_trg.py` | TRG | 2D Ising vs Onsager exact |
 | `ising_hotrg.py` | HOTRG | 2D Ising vs Onsager exact |

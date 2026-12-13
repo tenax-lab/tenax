@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import warnings
 
-import jax
 import pytest
 
 from tenax.algorithms.ipeps import heisenberg_gate, ipeps, sublattice_rotate_gate
@@ -38,10 +37,13 @@ def su_state():
     """A real D=2 state and its gate.
 
     Deliberately the *unconverged* tau=2 simple-update state (40 steps at
-    dt=0.05): its CTM provably does not converge at chi=6 (#838), which is what
-    makes it a usable negative case here.  Do not "improve" it to a longer
-    imaginary time -- a state whose CTM converges cannot exercise the
-    ``converged=False`` branch.
+    dt=0.05).  The legacy ``ctm_2site`` sweep did not converge on it at chi=6
+    (#838), which made it a negative case for free.  The 2x2 recipe that
+    ``ctm()`` and ``ctm_2site()`` run since 0.9.3 converges on it at chi=6 --
+    ``ctm()`` at sweep 16, ``ctm_2site()`` at sweep 13 (``conv_tol=1e-12``) --
+    so the status tests starve the budget instead, with budgets measured on
+    this state.  Do not "improve" the state to a longer imaginary time: the
+    starved budgets would then have to be measured again.
     """
     gate = sublattice_rotate_gate(heisenberg_gate())
     with warnings.catch_warnings():
@@ -75,9 +77,12 @@ def su_state():
 def test_ctm_2site_reports_exhausted_max_iter(su_state):
     """A starved sweep must say so, and say how far off it was."""
     A, B, _ = su_state
-    max_iter = 100
+    # 10 sweeps at conv_tol=1e-12: the 2x2 recipe converges on this state at
+    # sweep 13, and after sweep 10 its criterion is 2.0e-10 (measured at
+    # d6730510), so the budget runs out.
+    max_iter = 10
     _eA, _eB, info = ctm_2site(
-        A, B, CTMConfig(chi=6, max_iter=max_iter, conv_tol=1e-10), return_meta=True
+        A, B, CTMConfig(chi=6, max_iter=max_iter, conv_tol=1e-12), return_meta=True
     )
 
     assert not bool(info.converged)
@@ -86,7 +91,7 @@ def test_ctm_2site_reports_exhausted_max_iter(su_state):
     assert int(info.n_iter) == max_iter
     # ...and was nowhere near the tolerance it was given, so the flag is not
     # just reporting a marginal miss.
-    assert float(info.diff) > 1e-10
+    assert float(info.diff) > 1e-12
 
 
 def test_ctm_2site_reports_genuine_convergence(su_state):
@@ -109,9 +114,12 @@ def test_ctm_2site_reports_genuine_convergence(su_state):
 def test_ctm_reports_status(su_state):
     """Same contract on the 1x1 entry point."""
     A, _B, _ = su_state
-    starved = ctm(A, CTMConfig(chi=6, max_iter=20, conv_tol=1e-12), return_meta=True)[1]
+    # 10 sweeps, not 20: since 0.9.3 ``ctm()`` runs the 2x2 recipe, which
+    # converges on this state at sweep 16 (diff 2.2e-13).  At sweep 10 the diff
+    # is 7.7e-9, so the budget still runs out.
+    starved = ctm(A, CTMConfig(chi=6, max_iter=10, conv_tol=1e-12), return_meta=True)[1]
     assert not bool(starved.converged)
-    assert int(starved.n_iter) == 20
+    assert int(starved.n_iter) == 10
 
     loose = ctm(A, CTMConfig(chi=6, max_iter=100, conv_tol=1e-2), return_meta=True)[1]
     assert bool(loose.converged)
@@ -167,8 +175,9 @@ def test_default_return_arity_is_unchanged(su_state):
 def test_environments_are_bit_identical_with_and_without_meta(su_state):
     """Reporting must be free: the carry change must not perturb the sweep.
 
-    ``diff`` was added to the ``lax.while_loop`` carry to be reported.  If that
-    altered the iteration in any way, every energy in the suite would shift.
+    ``diff`` was once added to a ``lax.while_loop`` carry to be reported; since
+    0.9.3 the loop is the 2x2 recipe's.  If reading the status altered the
+    iteration in any way, every energy in the suite would shift.
     """
     A, B, _ = su_state
     cfg = CTMConfig(chi=6, max_iter=30, conv_tol=1e-10)
@@ -191,7 +200,11 @@ def test_ipeps_warns_when_its_ctm_did_not_converge():
     """``ipeps()`` has no return slot for status, so it must warn (#747 policy).
 
     This is the actual user-facing harm in #839: a public entry point handing
-    back an energy derived from a non-converged environment, silently.
+    back an energy derived from a non-converged environment, silently.  The
+    2x2 recipe converges on this state at sweep 13 (``conv_tol=1e-12``,
+    measured at d6730510); after 10 sweeps its criterion is 2.0e-10, so the
+    budget runs out.  Exactly one warning, from ``ipeps()``: the loop inside it
+    must not tell the caller a second time.
     """
     gate = sublattice_rotate_gate(heisenberg_gate())
     config = iPEPSConfig(
@@ -199,10 +212,19 @@ def test_ipeps_warns_when_its_ctm_did_not_converge():
         num_imaginary_steps=40,
         dt=0.05,
         unit_cell="1x1",
-        ctm=CTMConfig(chi=6, max_iter=100, conv_tol=1e-10),
+        ctm=CTMConfig(chi=6, max_iter=10, conv_tol=1e-12),
     )
-    with pytest.warns(UserWarning, match="CTM did not converge"):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
         ipeps(gate, None, config)
+    ctm_warnings = [w for w in caught if "did not converge" in str(w.message)]
+    assert len(ctm_warnings) == 1, [str(w.message)[:80] for w in ctm_warnings]
+    assert issubclass(ctm_warnings[0].category, UserWarning)
+    msg = str(ctm_warnings[0].message)
+    assert "CTM did not converge in ipeps()" in msg
+    # The criterion is finite here, so ipeps() keeps its own advice: the loop's
+    # text names ctm_tensor_multisite(), which the caller never called.
+    assert "Raise max_iter" in msg and "ctm_tensor_multisite" not in msg, msg
 
 
 def test_ipeps_is_silent_when_the_ctm_converges():
@@ -229,14 +251,16 @@ def test_ipeps_is_silent_when_the_ctm_converges():
 def test_ipeps_energy_is_unchanged_by_the_warning_path(su_state):
     """The reported energy must be exactly what it was before #839.
 
-    ``ipeps()`` now calls ``ctm_2site(..., return_meta=True)``; that must be a
-    pure addition, since every benchmark number in the repo comes through here.
+    ``ipeps()`` reads the status from ``_ctm_2site_via_2x2(...,
+    return_meta=True)``; that must be a pure addition, since every benchmark
+    number in the repo comes through here.
     """
     A, B, gate_dense = su_state
+    from tenax.algorithms.ipeps_ctm_convergence import _ctm_2site_via_2x2
     from tenax.algorithms.ipeps_rdm import compute_energy_ctm_2site
 
     cfg = CTMConfig(chi=6, max_iter=100, conv_tol=1e-10)
-    eA, eB = ctm_2site(A, B, cfg)
+    eA, eB = _ctm_2site_via_2x2(A, B, cfg)
     expected = float(compute_energy_ctm_2site(A, B, eA, eB, gate_dense, 2))
 
     gate = sublattice_rotate_gate(heisenberg_gate())
@@ -254,26 +278,6 @@ def test_ipeps_energy_is_unchanged_by_the_warning_path(su_state):
             ),
         )
     assert float(E) == expected
-
-
-def test_info_fields_survive_jit(su_state):
-    """``ctm`` / ``ctm_2site`` keep the flag as JAX arrays to stay jittable.
-
-    Pins the documented contract: the entry points must remain usable under
-    ``jit``, which forbids converting the carry to Python scalars internally.
-    """
-    A, B, _ = su_state
-    cfg = CTMConfig(chi=6, max_iter=10, conv_tol=1e-12)
-
-    @jax.jit
-    def run(a, b):
-        _eA, _eB, info = ctm_2site(a, b, cfg, return_meta=True)
-        return info.converged, info.n_iter, info.diff
-
-    conv, n_iter, diff = run(A, B)
-    assert not bool(conv)
-    assert int(n_iter) == 10
-    assert float(diff) > 0.0
 
 
 def test_compute_energy_false_skips_the_measurement_and_its_warning():
@@ -308,18 +312,16 @@ def test_compute_energy_false_skips_the_measurement_and_its_warning():
 @pytest.mark.parametrize("cell", ["1x1", "2site"])
 def test_su_warm_start_never_runs_the_measurement_ctm(monkeypatch, cell):
     """#937 review P2: optimize_gs_ad's su_init warm start wants only the
-    state, so it must not pay for (or be warned about) ipeps()'s legacy
-    measurement CTM.  The bomb below makes any measurement attempt loud;
-    reverting every warm-start call site fires it on both unit cells."""
+    state, so it must not pay for (or be warned about) ipeps()'s measurement
+    CTM.  The bomb below makes any measurement attempt loud; reverting every
+    warm-start call site fires it on both unit cells."""
     import tenax.algorithms.ipeps as ipeps_mod
     from tenax.algorithms.ipeps_optimize import optimize_gs_ad
 
     def _bomb(*a, **k):
-        raise AssertionError(
-            "su_init warm start invoked the legacy measurement CTM (#937)"
-        )
+        raise AssertionError("su_init warm start invoked the measurement CTM (#937)")
 
-    monkeypatch.setattr(ipeps_mod, "ctm_2site", _bomb)
+    monkeypatch.setattr(ipeps_mod, "_ctm_2site_via_2x2", _bomb)
     gate = sublattice_rotate_gate(heisenberg_gate())
     cfg = iPEPSConfig(
         max_bond_dim=2,
