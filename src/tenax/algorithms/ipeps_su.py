@@ -47,7 +47,7 @@ from tenax.algorithms._tensor_utils import absorb_sqrt_singular_values
 from tenax.algorithms.ipeps_gauge import gauge_fix
 from tenax.contraction.contractor import contract, truncated_svd
 from tenax.core._tensor_utils import scale_bond_axis
-from tenax.core.tensor import DenseTensor, SymmetricTensor, Tensor
+from tenax.core.tensor import Tensor
 
 #: Canonical leg order of a checkerboard site tensor, shared with
 #: ``ipeps._wrap_as_dense_tensor`` and ``ipeps.heisenberg_u1sz_init_pair``.
@@ -306,92 +306,42 @@ def _reorder(t: Tensor, labels: tuple[str, ...]) -> Tensor:
     return t.permute_legs(tuple(current.index(lab) for lab in labels))
 
 
-def _align_gate_to_ket(gate: Tensor, site: Tensor) -> Tensor:
-    """The same gate, wired the way ``contract``'s block matching expects.
+def _check_gate_matches_ket(gate: Tensor, site: Tensor) -> None:
+    """Refuse a gate whose input legs would mis-pair with ``site``'s ``phys``.
 
     ``contract`` pairs block-sparse legs **by charge value** and dense legs by
     position, and the one convention on which the two provably coincide is
     *opposite flows with element-wise equal charges* -- what ``bar()`` and
-    ``flip_flow()`` produce, and what
-    ``contractor._leg_pairing_fault`` documents as "the convention the block
-    matching implements" (#834).  A ket site tensor has ``phys`` ``IN``, so a
-    gate that acts on it must have ``si``/``sj`` ``OUT``.
+    ``flip_flow()`` produce, and what ``contractor._leg_pairing_fault``
+    documents as "the convention the block matching implements" (#834).  So the
+    gate's ``si``/``sj`` must carry the opposite flow to ``phys`` and the same
+    charge array.  ``_make_trotter_gate_tensor(..., site_tensor=A)`` builds
+    exactly that.
 
-    ``ipeps_simple_update._make_trotter_gate_tensor`` used to build
-    ``si``/``sj`` ``IN`` and ``si_out``/``sj_out`` ``OUT`` -- the same flow as
-    the ket on the contracted legs, i.e. exactly the pairing #834 is about.
-    #889 fixed the builder, which now reads the flow off the site's ``phys``
-    leg, so a gate built with ``site_tensor=`` arrives aligned and this
-    function returns it untouched.  It stays as the check on a hand-built gate
-    (flows, and charges against ``phys``).  That was not a cosmetic
-    mismatch.  Measured on ``heisenberg_u1sz_init_pair(D=3)`` at
-    ``dt=0.05``, one horizontal update's singular values come out
+    Every failure here is **silent** if it reaches ``contract``, which is why
+    it is checked rather than trusted:
 
-    ==========================  ====================================
-    gate as built (``si`` IN)   6.378, 4.611, 4.183, 2.433, 1.959, …
-    this function (``si`` OUT)  10.832, 7.578, 4.546, 0.159, 0.122, …
-    the same state, densified   10.832, 7.578, 4.546, 0.159, 0.122, …
-    ==========================  ====================================
-
-    -- so the aligned gate reproduces the dense answer to machine precision
-    and the as-built one does not.  (The dense route is the reference here
-    because every leg in it carries the same charge array in the same order,
-    so positional pairing *is* the intended pairing.  The shipped
-    ``_simple_update_2site_horizontal_tensor`` inherits the discrepancy: on
-    that pair it returns ``lambda = [1, 0.723, 0.656]`` block-sparse against
-    ``[1, 0.700, 0.420]`` dense.  That was **#889**, now fixed in the
-    builder.  An aligned gate makes this function the identity -- the
-    early return below -- so it does not flip the flows back.)
-
-    **The mechanism, exactly**, because "it is #834's class" is not precise
-    enough to act on and the obvious detector does *not* fire.  With ``theta``'s
-    ``si``/``sj`` ``IN`` and the gate's ``si``/``sj`` also ``IN``, each product
-    block's output key comes out as ``Q_theta - 2 (q_si + q_sj)``, which equals
-    ``Q_theta`` only on the ``q_si + q_sj == 0`` sector; every other product
-    lands on a key the output indices do not carry and is dropped by the
-    per-block loop.  Measured, 278 blocks survive against 434 with the flows
-    aligned (``||theta||`` 9.555 against 13.982).  Flipping all four gate flows
-    makes the sum telescope back to ``Q_theta`` and nothing is dropped.
-    ``contractor._leg_pairing_fault`` would **not** flag the bad pairing --
-    same flows with element-wise equal charges is its early ``return None`` --
-    and it is ``TENAX_STRICT_CONTRACT``-gated in any case, so the loss is
-    silent by two independent routes.
-
-    **A second symptom, same cause.**  Because ``U``'s new leg is stamped
-    ``OUT`` and ``si_out`` is ``OUT``, the shipped path also hands back ``A.r``
-    ``OUT`` (was ``IN``) and ``A.phys`` ``OUT`` (was ``IN``) after every call:
-    it inverts the bond and physical flows on top of dropping blocks.  Here the
-    bond half is handled by :data:`_BOND_ENDS`' choice of which end takes the
-    ``U`` side, and the physical half by this function -- with the gate aligned,
-    ``si_out`` comes back ``IN``, which is the site's own convention.
-    ``test_su_step_returns_the_convention_it_accepts`` fires on ``phys`` if
-    this call is removed, on the dense path as well as the symmetric one.
-
-    Flipping **all four** flows, not two: the condition a block must satisfy is
-    that its net charge is the identity, and negating every leg's contribution
-    negates the net, so a charge-*conserving* gate keeps exactly the blocks it
-    had.  ``SymmetricTensor.__init__`` validates that, so a gate that does not
-    conserve charge raises here rather than silently losing blocks.
-
-    Idempotent: a gate already dual to the ket is returned untouched, so a
-    caller who builds one correctly is not punished for it -- and once
-    ``_make_trotter_gate_tensor`` is fixed to build ``si`` ``OUT``, this
-    becomes a no-op automatically -- which #889 has now done.
+    * ``si``/``sj`` with the **same** flow as ``phys`` -- what the builder made
+      before #889.  Each product block lands on ``Q_theta - 2 (q_si + q_sj)``,
+      so every ``q_si + q_sj != 0`` sector is dropped: on
+      ``heisenberg_u1sz_init_pair(D=3)`` at ``dt=0.05`` the step-0 singular
+      values came out ``6.378, 4.611, 4.183`` against the dense
+      ``10.832, 7.578, 4.546``.  ``_leg_pairing_fault`` does not flag it
+      (same flows with equal charges is its early ``return None``).  This
+      module used to flip such a gate (``_align_gate_to_ket``); with the
+      builder fixed, a gate that still needs the flip was built by hand, and
+      refusing it says where.
+    * ``si`` and ``sj`` on different flows: no single flip aligns both.
+    * ``si``/``sj`` charges a permutation of ``phys``'s: block matching goes
+      by charge value, so the wrong physical basis states contract together
+      and the result is a plausible number.
 
     Args:
         gate: Two-site gate, labels ``(si, sj, si_out, sj_out)``.
         site: A site tensor of the pair the gate will act on.
 
-    Returns:
-        ``gate``, or the same gate with every flow flipped.
-
     Raises:
-        ValueError: if the gate's two input legs disagree on flow, or if either
-            carries a different charge array from **the one site it is handed**.
-            Neither is repairable by flipping flows, and both mis-pair
-            *silently*: block matching is by charge **value**, so a gate whose
-            ``si`` charges are a permutation of the site's would contract the
-            wrong physical basis states together and return a plausible number.
+        ValueError: on any of the three mismatches above.
 
             ``site`` is one tensor and both gate legs are checked against
             *its* ``phys``.  :func:`_su_step` -- the only caller in ``src`` --
@@ -411,6 +361,13 @@ def _align_gate_to_ket(gate: Tensor, site: Tensor) -> Tensor:
             f"the same flow; both contract against a site's phys leg, so no "
             f"single flip can align both."
         )
+    if si.flow == phys.flow:
+        raise ValueError(
+            f"gate legs si/sj are {si.flow.name}, the same flow as the site's "
+            f"phys leg; they must be dual to it, or block-sparse contraction "
+            f"drops every charged sector without raising (#889).  Build the "
+            f"gate with ``_make_trotter_gate_tensor(..., site_tensor=A)``."
+        )
     for name, idx in (("si", si), ("sj", sj)):
         if not np.array_equal(np.asarray(idx.charges), np.asarray(phys.charges)):
             raise ValueError(
@@ -421,12 +378,6 @@ def _align_gate_to_ket(gate: Tensor, site: Tensor) -> Tensor:
                 f"basis states together without raising.  Build the gate with "
                 f"``_make_trotter_gate_tensor(..., site_tensor=A)``."
             )
-    if si.flow != phys.flow:
-        return gate
-    indices = tuple(idx.flip_flow() for idx in gate.indices)
-    if isinstance(gate, SymmetricTensor):
-        return SymmetricTensor(dict(gate.blocks), indices)
-    return DenseTensor(gate.todense(), indices)
 
 
 def _su_step(state: _SUState, gate: Tensor, max_D: int, bond: str) -> _SUState:
@@ -462,8 +413,8 @@ def _su_step(state: _SUState, gate: Tensor, max_D: int, bond: str) -> _SUState:
     2. Multiply each of the **six outer legs** by one more ``sqrt(lambda)``,
        from stage 1's weights.  Read the next block before changing this.
     3. Contract the two sites sharing ``bond`` across it, and apply ``gate`` to
-       the two open physical legs (see :func:`_align_gate_to_ket` for why the
-       gate's flows are checked first).
+       the two open physical legs (see :func:`_check_gate_matches_ket` for why
+       the gate's flows are checked first).
     4. Truncated SVD of the result across the same bond, keeping at most
        ``max_D`` singular values, with ``base_charges=None``.
     5. Split ``sqrt(sigma)`` into **both** factors and divide stage 2's six
@@ -605,7 +556,7 @@ def _su_step(state: _SUState, gate: Tensor, max_D: int, bond: str) -> _SUState:
     Raises:
         ValueError: if ``bond`` is not one of the four, or if ``gate``'s input
             legs do not match the site's ``phys`` leg (see
-            :func:`_align_gate_to_ket`).
+            :func:`_check_gate_matches_ket`).
 
     Warns:
         RuntimeWarning: if the internal ``gauge_fix`` did not converge.  The
@@ -742,7 +693,8 @@ def _su_step(state: _SUState, gate: Tensor, max_D: int, bond: str) -> _SUState:
     ren_j = _rename(leg_j, "__j", "sj")
 
     theta = contract(pair[site_j].relabels(ren_j), pair[site_i].relabels(ren_i))
-    theta = contract(theta, _align_gate_to_ket(gate, pair[site_i]))
+    _check_gate_matches_ket(gate, pair[site_i])
+    theta = contract(theta, gate)
 
     # ``U`` carries the OUT end of the bond and ``Vh`` the IN end, which is the
     # only grouping that reproduces the caller's flows; see ``_BOND_ENDS``.

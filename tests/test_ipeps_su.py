@@ -110,7 +110,7 @@ from tenax.algorithms.ipeps_simple_update import (
 from tenax.algorithms.ipeps_su import (
     _BOND_ENDS,
     _SITE_LABELS,
-    _align_gate_to_ket,
+    _check_gate_matches_ket,
     _reorder,
     _sqrt_and_inv_sqrt,
     _su_evolve,
@@ -754,7 +754,8 @@ def test_su_step_output_can_still_be_gauged(kind, bond, su):
     docstring used to name for it is refuted on the exact cell it named.**  It
     claimed the assertion had "been watched to use them: with the gate's flows
     left unaligned, this fires on symmetric ``v_BA`` at 100 sweeps, residual
-    1.399e-01".  Measured with ``_align_gate_to_ket`` neutered to the identity,
+    1.399e-01".  Measured with the gate's flows left unaligned (the pre-#889
+    builder, with the alignment this module then did neutered to the identity),
     on all six cells this test parametrises::
 
         dense     h_AB  converged=True  15 sweeps  residual 7.156e-07
@@ -1004,11 +1005,12 @@ def test_su_step_returns_the_convention_it_accepts(kind, bond, su):
 
     The flow half is the load-bearing one and it is not automatic.
     ``linalg.svd`` stamps ``OUT`` on ``U``'s new leg and ``IN`` on ``Vh``'s
-    whatever it was handed, and ``_make_trotter_gate_tensor`` builds
-    ``si_out``/``sj_out`` ``OUT`` against a site ``phys`` of ``IN``.  Taken
-    naively the bond legs and the physical leg all come back inverted;
-    ``_BOND_ENDS`` and ``_align_gate_to_ket`` are what put them back, and this
-    is the test that says so.
+    whatever it was handed, so taken naively the bond legs come back inverted;
+    ``_BOND_ENDS`` is what puts them back.  The physical leg comes back with
+    ``si_out``'s flow, which ``_make_trotter_gate_tensor`` has taken from the
+    site's ``phys`` since #889 (before that it built ``OUT`` against a ``phys``
+    of ``IN``, and this module flipped the gate).  This is the test that says
+    so.
 
     **Charges are checked as a multiset, not element-wise, and the asymmetry is
     deliberate.**  The internal ``gauge_fix`` derives every *untouched* virtual
@@ -1022,7 +1024,7 @@ def test_su_step_returns_the_convention_it_accepts(kind, bond, su):
 
     ``phys`` is checked **element-wise**, because it is the one leg a caller
     holds a matching object for: a gate is built once from the initial pair and
-    reused for every step, and ``_align_gate_to_ket`` refuses a gate whose
+    reused for every step, and ``_check_gate_matches_ket`` refuses a gate whose
     charges do not match the site's element-wise.  A permuted ``phys`` would
     therefore turn a working run into a hard failure -- or, without that check,
     into a silent mis-pairing.  Measured, it is stable at ``(1,-1)``.
@@ -1035,10 +1037,12 @@ def test_su_step_returns_the_convention_it_accepts(kind, bond, su):
       (``zeros(max_D)``): ``A.r`` comes back carrying ``[0, 0, 0]`` where the
       pair had ``[-1, 0, 1]``, at the same dimension and the same flow, so no
       other assertion here sees it;
-    * *element-wise* ``phys`` -- have ``_align_gate_to_ket`` **dualise** the
-      gate rather than flip its flows (negating the charges as well): ``phys``
+    * *element-wise* ``phys`` -- have the gate alignment **dualise** the gate
+      rather than flip its flows (negating the charges as well): ``phys``
       comes back ``[-1, 1]`` where it was ``[1, -1]`` -- a permutation, so the
-      multiset check above is blind to it by construction.
+      multiset check above is blind to it by construction.  (Measured when the
+      alignment lived in this module's ``_align_gate_to_ket``, removed by
+      #889.)
 
     Each fires on both symmetric cells and neither fires anything else.
     """
@@ -1593,17 +1597,20 @@ def test_su_step_warns_when_the_gauge_did_not_converge(su, monkeypatch):
     [
         ("flow", "must carry the same flow"),
         ("charges", "Block matching pairs by charge value"),
+        ("same_flow_as_phys", "the same flow as the site's phys leg"),
     ],
 )
 def test_su_step_rejects_a_gate_that_does_not_match_the_site(broken, match, su):
     """A gate whose input legs do not match ``phys`` is refused, not repaired.
 
-    ``_align_gate_to_ket`` flips flows, which fixes the one mismatch that *is*
-    repairable.  The other two are not, and both mis-pair silently rather than
-    raising: block matching goes by charge **value**, so a gate whose ``si``
-    charges are a permutation of the site's contracts the wrong physical basis
-    states together and returns a plausible number, and a gate whose ``si`` and
-    ``sj`` disagree on flow cannot be aligned by any single flip.
+    All three mis-pair silently if they reach ``contract``: block matching
+    goes by charge **value**, so a gate whose ``si`` charges are a permutation
+    of the site's contracts the wrong physical basis states together and
+    returns a plausible number; a gate whose ``si`` and ``sj`` disagree on flow
+    cannot be aligned by any single flip; and a gate whose ``si``/``sj`` share
+    ``phys``'s flow -- the pre-#889 builder's -- drops every charged sector.
+    This module used to flip that last one; since #889 a builder gate never
+    needs it, so it is refused like the others.
     """
     A, _B = su.pair("symmetric")
     gate = _gate(A)
@@ -1611,6 +1618,8 @@ def test_su_step_rejects_a_gate_that_does_not_match_the_site(broken, match, su):
     indices = list(gate.indices)
     if broken == "flow":
         indices[labels.index("sj")] = indices[labels.index("sj")].flip_flow()
+    elif broken == "same_flow_as_phys":
+        indices = [idx.flip_flow() for idx in indices]
     else:
         idx = indices[labels.index("si")]
         indices[labels.index("si")] = TensorIndex.from_charges(
@@ -1622,7 +1631,7 @@ def test_su_step_rejects_a_gate_that_does_not_match_the_site(broken, match, su):
     broken_gate = DenseTensor(gate.todense(), tuple(indices))
 
     with pytest.raises(ValueError, match=match):
-        _align_gate_to_ket(broken_gate, A)
+        _check_gate_matches_ket(broken_gate, A)
 
 
 # --- _su_evolve (#882 Task 11) -------------------------------------------
@@ -2555,7 +2564,8 @@ def _vidal_theta(pair, weights, bond, gate=None):
         weighted[site_i].relabels(rename(leg_i, "__i", "si" if gated else "__pi")),
     )
     if gated:
-        theta = contract(theta, _align_gate_to_ket(gate, weighted[site_i]))
+        _check_gate_matches_ket(gate, weighted[site_i])
+        theta = contract(theta, gate)
         theta = theta.relabels({"si_out": "__pi", "sj_out": "__pj"})
     order = sorted(theta.labels())
     arr = theta.transpose(tuple(theta.labels().index(lab) for lab in order))
@@ -3056,7 +3066,7 @@ def test_su_step_truncates_in_the_state_s_own_basis(bond):
     this task the scope of an independence claim is the thing that matters:
 
     * ``gauge_fix`` -- unavoidable, and Phase 1 code rather than code under test.
-    * ``_align_gate_to_ket`` and ``_BOND_ENDS``, both imported from
+    * ``_check_gate_matches_ket`` and ``_BOND_ENDS``, both imported from
       ``ipeps_su``.  A gate-alignment error would move ``full`` and ``stepped``
       together and this ratio would still read 1.000000.  Covered elsewhere:
       ``test_su_step_applies_the_gate_across_the_bond`` derives its gate axes
@@ -3264,7 +3274,7 @@ def test_the_energy_reference_reproduces_the_known_su_number():
 
     **This cell validates the apparatus, not the engine, and that is why it
     survives sabotage of the module under test.**  Measured: with ``_su_step``,
-    ``_su_evolve``, ``_align_gate_to_ket``, ``_sqrt_and_inv_sqrt``,
+    ``_su_evolve``, ``_check_gate_matches_ket``, ``_sqrt_and_inv_sqrt``,
     ``_require_uniform_bonds``, ``_bond_dims`` and ``_reorder`` all replaced by
     functions that raise, in both ``ipeps_su``'s namespace and this file's, this
     cell **passes** (19.4 s).  It should: the state comes from
@@ -3329,7 +3339,7 @@ def test_the_shipped_engines_stored_spectra_are_closer_than_the_plan_says():
     **This cell measures ``ipeps_simple_update._simple_update_checkerboard_sweep``
     -- the engine being *replaced* -- and nothing in ``ipeps_su``.**  Measured
     rather than reasoned: with ``_su_step``, ``_su_evolve``,
-    ``_align_gate_to_ket``, ``_sqrt_and_inv_sqrt``, ``_require_uniform_bonds``,
+    ``_check_gate_matches_ket``, ``_sqrt_and_inv_sqrt``, ``_require_uniform_bonds``,
     ``_bond_dims`` and ``_reorder`` all replaced by functions that raise, in
     both namespaces, this cell **passes** in 2.8 s.  The only ``ipeps_su`` code
     it reaches is ``_SUState.from_pair``'s label check.  So no mutation of the
