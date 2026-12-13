@@ -116,11 +116,11 @@ def test_enlarged_corners_build_after_left_absorption_multicharge():
             assert Q is not None, f"{pos} failed to build at {s_dst}"
 
 
-#: The dense 2x2 energy of ``_su_direction_dependent_pair()``.
+#: The dense 2x2 energy of ``_su_direction_dependent_pair(pre_889_gate=True)``.
 #:
 #: **Regenerate with**::
 #:
-#:     A, B = _su_direction_dependent_pair()
+#:     A, B = _su_direction_dependent_pair(pre_889_gate=True)
 #:     Ad, Bd = (DenseTensor(np.array(t.todense()), t.indices) for t in (A, B))
 #:     eA, eB = ctm_tensor_2site(Ad, Bd, chi=12, max_iter=60, conv_tol=1e-9,
 #:                               recipe="2x2")
@@ -163,7 +163,9 @@ def test_dense_2x2_energy_unchanged_by_fix():
     * the value is budget-independent, which is what makes freezing it legal
       (measured, not re-asserted per run; see below).
 
-    The fixture is deliberately left collapsed.  ``test_ctm_criterion_rank_
+    The fixture is deliberately left collapsed, and since #889 that takes
+    ``pre_889_gate=True``: the collapse came from the mis-wired SU gate, and
+    the fixed gate gives a rank-12 corner.  ``test_ctm_criterion_rank_
     blind_898.py`` imports this same pair as ``_collapsing_pair()`` and needs
     the collapse; "repairing" it here would silently gut those tests.  Seed 2
     was evaluated as a replacement and is worse -- its simple update is still
@@ -177,7 +179,7 @@ def test_dense_2x2_energy_unchanged_by_fix():
     from tenax.core.tensor import DenseTensor
     from tests.test_ctm_direction_dependent_bonds import _su_direction_dependent_pair
 
-    A, B = _su_direction_dependent_pair()
+    A, B = _su_direction_dependent_pair(pre_889_gate=True)
     Ad = DenseTensor(np.array(A.todense()), A.indices)
     Bd = DenseTensor(np.array(B.todense()), B.indices)
 

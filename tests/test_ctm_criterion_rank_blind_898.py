@@ -215,7 +215,9 @@ def _collapsing_pair():
 
     from tenax.core.tensor import DenseTensor
 
-    A, B = _su_direction_dependent_pair()
+    # The pre-#889 gate: its mis-wiring is what collapses this pair (see
+    # ``_su_direction_dependent_pair``); the fixed gate gives rank 12.
+    A, B = _su_direction_dependent_pair(pre_889_gate=True)
     return (
         DenseTensor(np.array(A.todense()), A.indices),
         DenseTensor(np.array(B.todense()), B.indices),

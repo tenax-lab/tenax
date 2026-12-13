@@ -24,14 +24,30 @@ from tenax.algorithms.ipeps import (
     heisenberg_gate_u1sz,
     heisenberg_u1sz_init_pair,
 )
-from tenax.core.tensor import DenseTensor
+from tenax.core.tensor import DenseTensor, SymmetricTensor
 
 
-def _su_direction_dependent_pair(D=3, steps=40, dt=0.1):
-    """Run base_charges-free U(1)-Sz SU -> a pair with A.l != A.r (unit-cell OK)."""
+def _su_direction_dependent_pair(D=3, steps=40, dt=0.1, *, pre_889_gate=False):
+    """Run base_charges-free U(1)-Sz SU -> a pair with A.l != A.r (unit-cell OK).
+
+    ``pre_889_gate=True`` rebuilds the gate the way ``_make_trotter_gate_tensor``
+    did before #889: every flow flipped, so ``si``/``sj`` share the site's
+    ``phys`` flow and block-sparse contraction drops every charged sector of
+    the first update.  That mis-wiring is what collapsed this pair's 2x2 CTM
+    corner to rank 1, and two files need exactly that collapsed state, not SU
+    physics: ``test_ctm_670_symmetric_2x2.py`` (a determinism guard whose
+    constant was measured on it) and ``test_ctm_criterion_rank_blind_898.py``
+    (the CTM criterion on a rank-1 corner).  Both assert the collapse, so if
+    this ever stops reproducing it they fail and say so.  With the fixed gate
+    the corner is rank 12 and nothing collapses.
+    """
     A, B = heisenberg_u1sz_init_pair(D=D, key=jax.random.PRNGKey(0))
     H = heisenberg_gate_u1sz()
     gate = SU._make_trotter_gate_tensor(H, dt, site_tensor=A)
+    if pre_889_gate:
+        gate = SymmetricTensor(
+            dict(gate.blocks), tuple(idx.flip_flow() for idx in gate.indices)
+        )
     lam_h = jnp.ones(D)
     lam_v = jnp.ones(D)
     orig = SU.truncated_svd
