@@ -24,14 +24,30 @@ from tenax.algorithms.ipeps import (
     heisenberg_gate_u1sz,
     heisenberg_u1sz_init_pair,
 )
-from tenax.core.tensor import DenseTensor
+from tenax.core.tensor import DenseTensor, SymmetricTensor
 
 
-def _su_direction_dependent_pair(D=3, steps=40, dt=0.1):
-    """Run base_charges-free U(1)-Sz SU -> a pair with A.l != A.r (unit-cell OK)."""
+def _su_direction_dependent_pair(D=3, steps=40, dt=0.1, *, pre_889_gate=False):
+    """Run base_charges-free U(1)-Sz SU -> a pair with A.l != A.r (unit-cell OK).
+
+    ``pre_889_gate=True`` rebuilds the gate the way ``_make_trotter_gate_tensor``
+    did before #889: every flow flipped, so ``si``/``sj`` share the site's
+    ``phys`` flow and block-sparse contraction drops every charged sector of
+    the first update.  That mis-wiring is what collapsed this pair's 2x2 CTM
+    corner to rank 1, and two files need exactly that collapsed state, not SU
+    physics: ``test_ctm_670_symmetric_2x2.py`` (a determinism guard whose
+    constant was measured on it) and ``test_ctm_criterion_rank_blind_898.py``
+    (the CTM criterion on a rank-1 corner).  Both assert the collapse, so if
+    this ever stops reproducing it they fail and say so.  With the fixed gate
+    the corner is rank 12 and nothing collapses.
+    """
     A, B = heisenberg_u1sz_init_pair(D=D, key=jax.random.PRNGKey(0))
     H = heisenberg_gate_u1sz()
     gate = SU._make_trotter_gate_tensor(H, dt, site_tensor=A)
+    if pre_889_gate:
+        gate = SymmetricTensor(
+            dict(gate.blocks), tuple(idx.flip_flow() for idx in gate.indices)
+        )
     lam_h = jnp.ones(D)
     lam_v = jnp.ones(D)
     orig = SU.truncated_svd
@@ -75,17 +91,21 @@ def test_symmetric_2site_ctm_matches_dense_on_direction_dependent_bonds():
     wall and is not targeted here.
 
     Both paths run the same fixed budget, ``_SWEEPS``, and must agree there:
-    the comparison is sweep for sweep, not fixed point to fixed point.  This
-    fixture's corner collapses to rank 1 (``test_ctm_670_symmetric_2x2.py``
-    pins that), so since #898 neither loop can certify it and both used to run
-    all 60 sweeps -- the symmetric one at ~2 min a sweep and growing (a fresh
-    XLA compile per new block shape), which timed the CI fast-other shard out
-    at the 240 min cap on every run.  Measured 2026-09-27: dense and symmetric
-    agree to 4.7e-14 after 1 sweep and 1.1e-16 after 2 (E=-0.418147440020).
-    Mutant: ``S**-1/2`` replaced by ``S**-1`` in
-    ``_ctm_tensor_projector_2x2._compute_2x2_projector_symmetric`` (the dense
-    path is ``_compute_2x2_projector``) -- this test fails (2026-10-21: E_sym
-    -2.6e6 at 2 sweeps, -1.7e9 at 1).  The same edit in
+    the comparison is sweep for sweep, not fixed point to fixed point.  A
+    60-sweep budget used to time the CI fast-other shard out at the 240 min
+    cap (the symmetric loop costs ~2 min a sweep, a fresh XLA compile per new
+    block shape).
+
+    Since #889 fixed the SU gate this pair is no longer collapsed (before,
+    its corner was rank 1; ``test_ctm_670_symmetric_2x2.py`` and the #898
+    file rebuild that state with ``pre_889_gate=True``).  Measured 2026-12-14
+    on the fixed-gate pair: corner rank 9, dense and symmetric agree to
+    1.7e-16 after 1 sweep (E=-0.349045863152).  After 2 sweeps they differ by
+    1.7e-08, so the budget stays at 1.  Mutant: ``S**-1/2`` replaced by
+    ``S**-1`` in ``_symmetric_projector_finish`` (what
+    ``_compute_2x2_projector_symmetric`` calls; the dense path is
+    ``_compute_2x2_projector``) -- this test fails (2026-12-14: E_sym -0.1302
+    against dense -0.3490).  The same edit in
     ``_ctm_projector._svd_projector_symmetric`` survives: this recipe never
     calls it.
     """
@@ -109,11 +129,10 @@ def test_symmetric_2site_ctm_matches_dense_on_direction_dependent_bonds():
 
     assert c1 > 1e-8, f"symmetric CTM corner collapsed (C1 norm={c1})"
     assert abs(E_sym - E_dense) < 1e-10, f"sym {E_sym} != dense {E_dense}"
-    # A sanity floor, not a physics check.  Without base_charges the SU does not
-    # approach the ground state (-0.6694): the 40-step pair converges, by a
-    # dense chi=12 CTM, to -0.4333, above the Neel product state (-0.5).  At 12
-    # and 20 SU steps the pair gives exactly -0.5000000 at 1 to 200 sweeps.
-    assert E_sym < -0.3, f"energy {E_sym} unphysical (40-step fixture: ~ -0.41)"
+    # A sanity floor, not a physics check: one sweep from the initial
+    # environment is far from any fixed point (measured -0.3490 on the
+    # fixed-gate pair; the ground state is -0.6694).
+    assert E_sym < -0.3, f"energy {E_sym} unphysical (1 sweep: ~ -0.349)"
 
 
 def test_2x2_enlarged_corners_build_on_direction_dependent_init():
