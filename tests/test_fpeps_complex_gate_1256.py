@@ -132,3 +132,52 @@ def test_a_real_gate_stored_complex_keeps_the_state_real(real_cluster):
     )
     for x in (A_new, B_new):
         assert not jnp.iscomplexobj(next(iter(x.blocks.values())))
+
+
+def test_a_complex_state_passes_ctm_and_energy_unchanged():
+    """With the fix a complex gate makes the fPEPS state complex, so the
+    graded CTM and energy now run on complex tensors. Check them with a gauge
+    that removes the phase: for pairing ``Delta e^{i chi} c_s^+ c_t^+ + h.c.``
+    the uniform on-site phase ``e^{i chi n / 2}`` maps ``H(0)`` to ``H(chi)``,
+    so the phased state must give the real state's energy on the same CTM
+    sweeps. Only a few sweeps: this CTM does not settle on this state, and
+    many sweeps amplify roundoff (1e-4 between a float and a complex copy of
+    the same state after 200 sweeps)."""
+    from tenax.algorithms._ctm_tensor_convergence import ctm_tensor_2site
+    from tenax.algorithms._ctm_tensor_energy import compute_energy_ctm_tensor_2site
+    from tenax.algorithms.fermionic_ipeps import (
+        _fpeps_simple_update,
+        _initialize_fpeps,
+        _to_physical_pair,
+    )
+
+    delta, chi = 0.5, np.pi / 3
+    cfg = FPEPSConfig(D=2)
+    base = np.array(spinless_fermion_gate(cfg).todense()).reshape(4, 4)
+    indices = spinless_fermion_gate(cfg).indices
+
+    def ham(phase):
+        h = base.astype(complex)
+        h[3, 0] = delta * np.exp(1j * phase)
+        h[0, 3] = delta * np.exp(-1j * phase)
+        return SymmetricTensor.from_dense(jnp.asarray(h.reshape(2, 2, 2, 2)), indices)
+
+    def gauge(t, theta):
+        d = np.asarray(t.todense()).astype(complex) * np.exp(1j * theta * np.arange(2))
+        return SymmetricTensor.from_dense(jnp.asarray(d), t.indices)
+
+    A0 = _initialize_fpeps(cfg, jax.random.PRNGKey(0))
+    B0 = _initialize_fpeps(cfg, jax.random.PRNGKey(1))
+    A, B, lam = _fpeps_simple_update(A0, ham(0.0), max_D=2, dt=0.05, steps=3, B=B0)
+    A, B = _to_physical_pair(A, B, lam)
+    Ap, Bp = gauge(A, chi / 2), gauge(B, chi / 2)
+    assert jnp.iscomplexobj(next(iter(Ap.blocks.values())))
+
+    def energy(a, b, h):
+        envs = ctm_tensor_2site(a, b, 4, max_iter=1, conv_tol=1e-30)
+        return float(compute_energy_ctm_tensor_2site(a, b, *envs, h, d=2))
+
+    E0 = energy(A, B, ham(0.0))
+    assert energy(Ap, Bp, ham(chi)) == pytest.approx(E0, abs=1e-12)
+    # Regime: the energy sees the phase -- the wrong sign is far off.
+    assert abs(energy(Ap, Bp, ham(-chi)) - E0) > 1e-2
