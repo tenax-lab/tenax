@@ -300,6 +300,8 @@ _FILE_MARKERS = {
     "test_su_sweep_consolidation.py": "core",
     # #889: Trotter gate flows vs the site phys leg; D=3 U(1), 8 SU phases.
     "test_su_gate_flow_889.py": "core",
+    # #969: iTEBD applies exp(-dt H), not its transpose; complex Hermitian H.
+    "test_itebd_gate_convention_969.py": "core",
     # #878's collapse guards (fpeps() returned exactly 0.0 by step 10).  These
     # assert on the bond SPECTRUM, never the norm -- `_normalize_tensor` runs
     # last in the update, so |A| reads a healthy 1.0 right up to the step where

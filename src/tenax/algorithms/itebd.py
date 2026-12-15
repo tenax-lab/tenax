@@ -53,8 +53,24 @@ def _safe_inv(lam: np.ndarray, rel_tol: float = 1e-12) -> np.ndarray:
     return np.where(keep, 1.0 / np.where(keep, lam, 1.0), 0.0)
 
 
+def _apply_2site(theta: np.ndarray, op: np.ndarray) -> np.ndarray:
+    """Apply a 2-site operator to the physical legs of ``theta`` (chiL, d, d, chiR).
+
+    ``op`` uses the layout of ``heisenberg_2site_h``: ``op[k, l, i, j]`` maps the
+    ket legs ``(i, j)`` to ``(k, l)``. The ket must contract with the LAST two
+    legs. Contracting it with the first two applies ``op^T``; for a complex
+    Hermitian ``H`` that is ``conj(H)``, which a real symmetric ``H`` hides
+    (#969, same class as #968).
+    """
+    return np.einsum("aijc,klij->aklc", theta, op)
+
+
 def _trotter_gate(H: np.ndarray, dt: float) -> np.ndarray:
-    """``exp(-dt H)`` as a ``(d, d, d, d)`` array via eigendecomposition."""
+    """``exp(-dt H)`` as a ``(d, d, d, d)`` array via eigendecomposition.
+
+    Keeps the layout of ``H``: ``G[k, l, i, j]`` maps the ket ``(i, j)`` to
+    ``(k, l)``. Apply it with ``_apply_2site``.
+    """
     d = H.shape[0]
     Hm = H.reshape(d * d, d * d)
     w, V = np.linalg.eigh(Hm)
@@ -103,7 +119,7 @@ def _update_bond(G1, l_in, G2, l_out, gate, chi_max):
     chiL, d, _ = G1.shape
     _, _, chiR = G2.shape
     theta = _bond_theta(G1, l_in, G2, l_out, l_out)  # (chiL, d, d, chiR)
-    theta = np.einsum("aijc,ijkl->aklc", theta, gate)  # apply gate (ij ket -> kl)
+    theta = _apply_2site(theta, gate)
     mat = theta.reshape(chiL * d, d * chiR)
     U, S, Vh = np.linalg.svd(mat, full_matrices=False)
     k = min(chi_max, int(np.sum(S > 1e-14)))
@@ -121,7 +137,7 @@ def _bond_energy(G1, l_in, G2, l_out, H):
     """<H> on the (G1, G2) bond in Vidal form (canonical => identity env)."""
     theta = _bond_theta(G1, l_in, G2, l_out, l_out)  # (chiL, d, d, chiR)
     norm = np.einsum("aijc,aijc->", theta, theta.conj()).real
-    Ht = np.einsum("aijc,ijkl->aklc", theta, H)
+    Ht = _apply_2site(theta, H)
     e = np.einsum("aklc,aklc->", Ht, theta.conj()).real
     return e / (norm + 1e-300)
 
@@ -152,7 +168,7 @@ def _update_bond_hastings(A, B, l_right, gate, chi_max):
     chiL, d, _ = A.shape
     _, _, chiR = B.shape
     C = np.einsum("aik,kjc->aijc", A, B)  # (chiL, d, d, chiR), both left-canonical
-    theta = np.einsum("aijc,ijkl->aklc", C, gate)  # apply gate: ket (ij) -> bra (kl)
+    theta = _apply_2site(C, gate)
     M = np.einsum("aijc,c->aijc", theta, l_right)  # weight the right bond (no inverse)
     mat = M.reshape(chiL * d, d * chiR)
     X, S, _Yh = np.linalg.svd(mat, full_matrices=False)
@@ -174,7 +190,7 @@ def _bond_energy_left(A, B, l_right, H):
     is the right env). ``Theta = A . B . diag(l_right)``."""
     theta = np.einsum("aik,kjc,c->aijc", A, B, l_right)  # (chiL, d, d, chiR)
     norm = np.einsum("aijc,aijc->", theta, theta.conj()).real
-    Ht = np.einsum("aijc,ijkl->aklc", theta, H)
+    Ht = _apply_2site(theta, H)
     e = np.einsum("aklc,aklc->", Ht, theta.conj()).real
     return e / (norm + 1e-300)
 

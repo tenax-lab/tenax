@@ -39,7 +39,7 @@ class TestHastingsUpdate:
         l_right = np.abs(np.random.RandomState(3).standard_normal(chi))
         l_right = l_right / np.linalg.norm(l_right)
 
-        # identity gate: einsum("aijc,ijkl->aklc") becomes identity
+        # identity gate: _apply_2site with it returns theta unchanged
         ident = np.einsum("ik,jl->ijkl", np.eye(d), np.eye(d))
 
         A_new, S, B_new = _update_bond_hastings(A, B, l_right, ident, chi_max=chi * d)
