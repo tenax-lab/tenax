@@ -427,8 +427,18 @@ def _graded_bond_update(
     d = phys_A.dim
     g = np.asarray(gate.todense() if isinstance(gate, Tensor) else gate)
     g = np.einsum("ABab->ABba", g.reshape(d, d, d, d))
+    # Promote, never demote (#1256): casting a complex gate to a real theta
+    # dropped Im(gate) with only a ComplexWarning, and the real result made
+    # every later update drop it again.  A gate whose imaginary part is
+    # exactly zero is taken as real, so it does not make a real state complex.
+    dtype = theta.dtype
+    if np.iscomplexobj(g):
+        if np.any(np.imag(g) != 0):
+            dtype = jnp.result_type(dtype, jnp.complex64)
+        else:
+            g = np.real(g)
     G = SymmetricTensor.from_dense(
-        jnp.asarray(g, dtype=theta.dtype),
+        jnp.asarray(g, dtype=dtype),
         (
             phys_A.relabel("_P_A"),  # new ket legs keep the site flow
             phys_B.relabel("_P_B"),
