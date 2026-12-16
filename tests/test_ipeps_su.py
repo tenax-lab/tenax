@@ -1704,9 +1704,9 @@ def _bond_dims(state):
 
     Deliberately **not** ``ipeps_su._bond_dims``, even though the implementation
     has one -- same discipline as ``_EXPECTED_CYCLE`` above and
-    ``_TORUS_GATE_AXES`` further up.  The only assertion that uses this
-    (``test_su_evolve_rejects_a_max_D_the_pair_does_not_have``) is a statement
-    about what ``_su_step`` leaves behind, i.e. about the premise the
+    ``_TORUS_GATE_AXES`` further up.  Its users
+    (``test_su_evolve_redimensions_a_pair_only_over_whole_cycles``) make statements
+    about what ``_su_step`` and ``_su_evolve`` leave behind, i.e. about the premise the
     implementation's guard rests on; reading it through that guard's own helper
     would make it agree by construction.  The two are also shaped differently on
     purpose -- this returns four entries keyed by bond, the implementation's
@@ -1959,62 +1959,40 @@ def test_su_evolve_visits_four_distinct_bonds_per_cycle(su, monkeypatch):
 
 
 @pytest.mark.parametrize("max_D", [D - 1, D + 1])
-def test_su_evolve_rejects_a_max_D_the_pair_does_not_have(max_D, su):
-    """``max_D`` is the pair's dimension, not a truncation knob -- and it is checked.
+def test_su_evolve_redimensions_a_pair_only_over_whole_cycles(max_D, su):
+    """A pair at another ``D`` is re-dimensioned, but only over whole cycles (#897).
 
-    Before #887, ``gauge_fix`` read one ``D_h`` off ``A.r`` and one ``D_v`` off
-    ``A.d`` and handed each to *both* bonds of that orientation, so a pair
-    whose two horizontal bonds differed could not be gauged at all, and a step
-    at any ``max_D != D`` made the *next* step die four frames down inside
-    ``absorb_weights`` with ``cannot reshape array of shape (4,) into shape
-    [1, 1, 3, 1, 1]``.  #887 changed ``ipeps_gauge._identity_weights`` to size
-    each of the four bonds from its own leg, and that mechanism is gone:
-    measured post-#887 (dense, ``D=3``, calling :func:`_su_step` directly so
-    this guard is bypassed), a full four-bond cycle now completes without
-    raising for both ``max_D=D-1`` (shrink) and ``max_D=D+1`` (grow).  The
-    guard below is therefore **policy**, kept because nothing has measured that
-    a state produced by truncating across a mixed-dimension pair agrees with a
-    fresh run built at the new ``D`` -- see
-    :func:`ipeps_su._require_uniform_bonds` for the measurements and #897 for
-    the open question.  "Completes without raising" is not "correct."
+    One step re-sizes only the bond it updates, so the pair is uniform again
+    only after a multiple of four steps.  Measured (see
+    :func:`ipeps_su._require_uniform_bonds`): a whole-cycle run from a
+    converged ``D=3`` pair lands on a fresh run's state at the new ``D``,
+    ``dE`` 1e-14 (grow) and 4e-16 (shrink).  Anything else hands back a pair
+    uniform at neither ``D``, so it is refused up front.
 
-    The last half measures what one step actually leaves behind, rather than
-    assuming it: an unguarded ``_su_step`` still resizes only the bond it
-    touches, so the pair it returns is genuinely non-uniform -- the premise
-    the guard below refuses -- whichever direction ``max_D`` moves.
-
-    **The message is matched on ``the input pair``, not on the shared prefix,
-    and that is the whole difference between this test having teeth and not.**
-    ``_su_evolve`` checks the same invariant after every step, and that check
-    fires on the pair step 0 leaves behind -- so a build with the *input* check
-    deleted still raises a ``ValueError`` whose text starts identically, one
-    wasted step later.  Watched: matching only ``needs all four bonds at
-    max_D`` passed with the input check removed.  The ``steps=0`` case below
-    closes the same hole from the other side, since no post-step check runs at
-    all there.
+    **The refusals are matched on ``the input pair``, not on the shared
+    prefix.**  ``_su_evolve`` checks bonds after every step as well, and that
+    check would fire on the pair step 0 leaves behind -- so a build with the
+    *input* check deleted would still raise a ``ValueError`` whose text starts
+    identically, one wasted step later.  ``steps=0`` closes the same hole from
+    the other side, since no post-step check runs at all there.
     """
     A, B = su.pair("dense")
     gate = _gate(A)
     state = _SUState.from_pair(A, B)
 
-    with pytest.raises(ValueError, match="the input pair carries"):
-        _su_evolve(state, gate, max_D=max_D, steps=4)
+    out = _su_evolve(state, gate, max_D=max_D, steps=4)
+    assert _bond_dims(out) == {b: max_D for b in ("h_AB", "h_BA", "v_AB", "v_BA")}
 
-    with pytest.raises(ValueError, match="the input pair carries"):
-        _su_evolve(state, gate, max_D=max_D, steps=0)
+    for steps in (0, 3, 5):
+        with pytest.raises(ValueError, match="the input pair carries"):
+            _su_evolve(state, gate, max_D=max_D, steps=steps)
 
     stepped = _su_step(state, gate, max_D=max_D, bond="h_AB")
     dims = _bond_dims(stepped)
     assert dims == {"h_AB": max_D, "h_BA": D, "v_AB": D, "v_BA": D}, (
-        f"one step at max_D={max_D} left the bonds at {dims}; the guard this "
-        f"feeds is policy pending a correctness measurement (#897), not a "
-        f"response to that pair being ungaugeable, so if the step no longer "
-        f"produces this the guard's premise needs re-deriving, not deleting"
+        f"one step at max_D={max_D} left the bonds at {dims}; the whole-cycle "
+        f"rule rests on one step re-sizing exactly the bond it updates"
     )
-    # Watched failing: an ``_su_step`` that drops ``max_singular_values``
-    # reports ``{'h_AB': 54, 'h_BA': 3, 'v_AB': 3, 'v_BA': 3}`` here -- still
-    # non-uniform, so the ValueError above still raises and only this line
-    # notices that the premise moved.
 
 
 @pytest.mark.parametrize(
@@ -2063,6 +2041,24 @@ def test_su_evolve_accepts_a_numpy_integer_step_count(steps, su):
     state = _SUState.from_pair(A, B)
     out = _su_evolve(state, _gate(A, dt=0.0), max_D=D, steps=steps)
     assert out.max_D == D
+
+
+def test_su_evolve_names_a_mid_cycle_step_that_missed_max_D(su, monkeypatch):
+    """Mid-cycle in a re-dimensioning run, the pair is legitimately mixed, so
+    only the bond the step updated is checked (#897) -- and a step that left
+    it at the old ``D`` is named there, not at the end of the cycle."""
+    A, B = su.pair("dense")
+    state = _SUState.from_pair(A, B)
+    real_step = ipeps_su_module._su_step
+    calls = {"n": 0}
+
+    def _skips_the_second(st, g, max_D, bond):
+        calls["n"] += 1
+        return st if calls["n"] == 2 else real_step(st, g, max_D, bond)
+
+    monkeypatch.setattr(ipeps_su_module, "_su_step", _skips_the_second)
+    with pytest.raises(ValueError, match=r"step 1 \(v_AB\) left bond v_AB"):
+        _su_evolve(state, _gate(A), max_D=D + 1, steps=4)
 
 
 def test_su_evolve_names_the_step_that_broke_bond_uniformity(su, monkeypatch):
@@ -3644,6 +3640,31 @@ def test_su_evolve_reaches_the_simple_update_reference_energy(D, seed, kind):
     )
     assert E == pytest.approx(_SU_REFERENCE[D], abs=0.01), (
         f"{kind} D={D} seed={seed}: E={E:.6f}, reference {_SU_REFERENCE[D]}"
+    )
+
+
+@pytest.mark.slow
+@pytest.mark.diagnostic
+@pytest.mark.parametrize("new_D", [4, 2], ids=["grow", "shrink"])
+def test_su_evolve_redimensioned_run_matches_a_fresh_run(new_D):
+    """#897's acceptance cells: re-dimensioning inside a run is correct.
+
+    A converged ``D=3`` pair, evolved 1600 more steps at ``new_D``, must land
+    on the state a fresh 1600-step run at ``new_D`` reaches.  Measured, dense
+    seed 0: ``D=3 -> 4`` E = -0.667012 both, ``dE`` -1.0e-14; ``D=3 -> 2``
+    E = -0.658880 both, ``dE`` +4.4e-16; all four spectra equal to five
+    decimals.  ~17 min for both cells on a quiet CPU, hence ``diagnostic``.
+    """
+    base = _low_entanglement_state(3, 0)
+    gate = _su_heisenberg_gate(base)
+    base = _su_evolve(base, gate, 3, 1600)
+    regrown = _su_evolve(base, gate, new_D, 1600)
+    fresh = _low_entanglement_state(new_D, 0)
+    fresh = _su_evolve(fresh, _su_heisenberg_gate(fresh), new_D, 1600)
+    E_regrown = _energy_of(regrown, _CHI[new_D])
+    E_fresh = _energy_of(fresh, _CHI[new_D])
+    assert E_regrown == pytest.approx(E_fresh, abs=1e-8), (
+        f"D=3 -> {new_D}: regrown E={E_regrown:.10f}, fresh E={E_fresh:.10f}"
     )
 
 
