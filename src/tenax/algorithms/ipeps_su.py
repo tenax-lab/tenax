@@ -586,28 +586,14 @@ def _su_step(state: _SUState, gate: Tensor, max_D: int, bond: str) -> _SUState:
             gone to zero.
 
     Note:
-        ``max_D`` must equal the pair's current bond dimension, full stop.  Not
-        "unless all four bonds are grown together" -- that was this docstring's
-        earlier claim and #882 Task 11 refuted it by measurement; see
-        :func:`_require_uniform_bonds`, which is the authority on this and
-        which :func:`_su_evolve` enforces.
-
-        The short form used to be mechanical: before #887, ``gauge_fix`` read
-        **one** ``D_h`` off ``A.r`` and one ``D_v`` off ``A.d`` and handed each
-        to both bonds of that orientation (``ipeps_gauge._identity_weights``),
-        so the very first step at any ``max_D != D`` left a pair that could not
-        be gauged, and the next call raised inside ``absorb_weights``.  #887
-        changed ``_identity_weights`` to size each of the four bonds from its
-        own leg, and that mechanism is gone: measured post-#887 (dense,
-        ``D=3``, calling this function directly so :func:`_require_uniform_bonds`
-        never runs), a full four-bond cycle now completes without raising for
-        both ``max_D=D-1`` (shrink) and ``max_D=D+1`` (grow), landing uniform
-        at the new ``D``.  :func:`_require_uniform_bonds` still refuses this on
-        every call it guards -- now as **policy**, because nothing has measured
-        that the resulting state agrees with a fresh run built at the new
-        ``D``, not because the gauge cannot be found.  #897 tracks that open
-        question.  Changing ``D`` means building a new pair at the new ``D``,
-        not passing a different ``max_D`` to this call.
+        ``max_D`` may differ from the pair's current bond dimension: this
+        function then re-sizes only the bond it updates, and leaves a
+        non-uniform pair.  :func:`_su_evolve` accepts that only over whole
+        cycles, which re-size every bond and land on the same state as a fresh
+        run at the new ``D`` (measured; see :func:`_require_uniform_bonds`,
+        #897).  This works since #887, which made ``gauge_fix`` size each of
+        the four bonds from its own leg; before it, the next step on a
+        non-uniform pair raised inside ``absorb_weights``.
 
     Performance:
         ``gauge_fix`` is called at its **default** ``tol=1e-6``.  That buys
@@ -769,13 +755,11 @@ def _bond_dims(state: _SUState) -> dict[str, int]:
 def _require_uniform_bonds(state: _SUState, max_D: int, where: str) -> None:
     """Refuse a pair whose four bonds are not all at ``max_D``.
 
-    **This is policy, not a ``gauge_fix`` limitation -- it used to be the
-    latter, and the difference is measured rather than reasoned.**  Before
-    #887, ``gauge_fix`` read one ``D_h`` off ``A.r`` and one ``D_v`` off
+    **Why a mixed pair can be stepped at all.**  Before #887, ``gauge_fix`` read one ``D_h`` off ``A.r`` and one ``D_v`` off
     ``A.d`` and handed each to *both* bonds of that orientation
     (``ipeps_gauge._identity_weights``), so a pair whose two horizontal bonds
-    differed genuinely could not be gauged, and the state this guard refuses
-    was unreachable except by crashing.  #887 changed ``_identity_weights`` to
+    differed genuinely could not be gauged, and a mixed pair was unreachable
+    except by crashing.  #887 changed ``_identity_weights`` to
     size each of the four bonds from its own leg, and that mechanism is gone.
     Measured post-#887 (dense, ``D=3``, bypassing this guard by calling
     :func:`_su_step` directly, cycling ``h_AB``, ``v_AB``, ``h_BA``,
@@ -791,23 +775,25 @@ def _require_uniform_bonds(state: _SUState, max_D: int, where: str) -> None:
         max_D=4 (grow)   from D=3                -> all four steps complete,
                                                        uniform at 4
 
-    **"Completes without raising" is not "correct."**  These are real
-    ``truncated_svd`` calls taken in whatever basis ``gauge_fix`` found for a
-    non-uniform pair, and nothing has measured that the resulting state is the
-    state a fresh run at the new ``D`` would produce.  Until something does,
-    ``D`` changes between runs, not within one -- which is how ``ipeps()``
-    already uses it, building the pair at ``config.max_bond_dim`` and passing
-    that same number as ``max_D`` (``ipeps.py:408``).  Growing a converged
-    state is a re-initialisation (pad the pair, then evolve at the new ``D``),
-    and it is out of scope for this module.
+    **And the result is correct (#897), measured.**  Dense ``D=3`` seed 0
+    (``_low_entanglement_state``), rotated Heisenberg, evolved 1600 steps at
+    ``D=3`` (E = -0.662839), then 1600 more at the new ``max_D`` with the guard
+    bypassed, against a fresh 1600-step run at that ``D`` (CTM at ``chi=24``
+    for ``D=4``, ``16`` for ``D=2``)::
 
-    So this guard is now a choice kept because the correctness question is
-    open, not because the alternative crashes -- a future task could relax it
-    once something answers that question.  #897 tracks it, including partial
-    cycles and the interaction with the post-step check in
-    :func:`_su_evolve`, which this docstring does not repeat.
+        D=3 -> 4   E = -0.667012 both   dE = -1.0e-14   all four spectra equal
+        D=3 -> 2   E = -0.658880 both   dE = +4.4e-16   to five decimals
 
-    Not a capability the shipped path loses either, and unaffected by #887
+    So :func:`_su_evolve` accepts a pair at another ``D`` and re-dimensions
+    it, on one condition: ``steps`` is a positive multiple of four, so the
+    run ends on a whole cycle and every bond has been re-sized.  This guard
+    now enforces only that: it refuses the input when the condition fails,
+    and checks the pair at the end of every cycle.  Mid-cycle, a
+    re-dimensioning run checks only the bond the step updated
+    (:func:`_require_bond_at`).  Measured on one seed and one model; it is a
+    whole-cycle rule, not a proof for every pair.
+
+    The shipped engine cannot do this, and #887 did not change that,
     since ``ipeps_simple_update.py`` never calls ``ipeps_gauge``: measured this
     session (dense, ``D=3``), ``_simple_update_checkerboard_sweep`` at its
     **default** ``independent_bonds=False`` still raises a reshape
@@ -815,9 +801,7 @@ def _require_uniform_bonds(state: _SUState, max_D: int, where: str) -> None:
     completes all four steps under the non-default
     ``su_independent_bond_lambdas=True`` -- where four independent stored
     spectra mean no gauge is ever re-derived from a non-uniform pair -- which
-    is exactly the capability #882 trades away by deleting the storage, by
-    design, not because this module's own gauge can no longer complete the
-    cycle.
+    is the storage #882 deletes.
 
     Args:
         state:  The pair to check.
@@ -832,15 +816,22 @@ def _require_uniform_bonds(state: _SUState, max_D: int, where: str) -> None:
     if off:
         raise ValueError(
             f"_su_evolve needs all four bonds at max_D={max_D}, but {where} "
-            f"carries {dims} -- off on {off}.  This is a policy choice, not a "
-            f"gauge_fix limitation (see #897): since #887, gauge_fix can size "
-            f"a non-uniform pair -- each bond from its own leg, not one D_h "
-            f"and one D_v handed to both bonds of an orientation -- but "
-            f"nothing has measured that the truncation this would drive "
-            f"agrees with a fresh run built at the new D.  max_D is "
-            f"the dimension this pair already has; changing D means building a "
-            f"new pair at the new D and evolving that, not passing a different "
-            f"max_D to this call."
+            f"carries {dims} -- off on {off}.  A pair at another D can be "
+            f"re-dimensioned to max_D, but only over whole cycles: steps must "
+            f"then be a positive multiple of {len(_SU_CYCLE)}, so that every "
+            f"bond is re-sized (#897)."
+        )
+
+
+def _require_bond_at(state: _SUState, bond: str, max_D: int, where: str) -> None:
+    """Refuse a step that left the bond it updated at a dimension other than
+    ``max_D``.  The mid-cycle form of :func:`_require_uniform_bonds` for a
+    re-dimensioning run, where the bonds not yet updated this cycle still
+    carry the old dimension (#897)."""
+    dims = {k: d for k, d in _bond_dims(state).items() if k.startswith(bond + "@")}
+    if any(d != max_D for d in dims.values()):
+        raise ValueError(
+            f"_su_evolve: {where} left bond {bond} at {dims}, not at max_D={max_D}."
         )
 
 
@@ -920,13 +911,14 @@ def _su_evolve(state: _SUState, gate: Tensor, max_D: int, steps: int) -> _SUStat
     lambda-free carry buys.)
 
     Args:
-        state: The pair, in absorbed form, with all four bonds at ``max_D``.
+        state: The pair, in absorbed form, with all four bonds at ``max_D``
+               -- or at another ``D``, to re-dimension it (then ``steps`` must
+               be a positive multiple of four; see :func:`_require_uniform_bonds`).
         gate:  Two-site gate, labels ``(si, sj, si_out, sj_out)``, built once
                from the initial pair -- ``phys`` is stable under a step, so it
                stays valid for the whole run (see :func:`_su_step`'s *Returns*).
-        max_D: Bond dimension.  Must be the dimension the pair already has; see
-               :func:`_require_uniform_bonds` for why this is not a truncation
-               knob.
+        max_D: Bond dimension of the result.  If the pair is at another
+               dimension, whole cycles re-size it (#897).
         steps: Number of **bonds** to update, a non-negative ``int``.  ``0``
                returns ``state`` itself.
 
@@ -950,8 +942,9 @@ def _su_evolve(state: _SUState, gate: Tensor, max_D: int, steps: int) -> _SUStat
             ``ipeps()`` to this function.  ``bool`` is excluded explicitly
             because it is ``Integral`` too -- that exclusion is the only reason
             ``steps=True`` raises.
-        ValueError: if ``steps`` is negative, or if any virtual leg of the pair
-            is not at ``max_D``.
+        ValueError: if ``steps`` is negative; if the pair is not at ``max_D``
+            and ``steps`` is not a positive multiple of four; or if a step
+            leaves its bond, or a cycle leaves any bond, off ``max_D``.
 
             The bond check runs on the input **and** again after every step, and
             the two halves are different kinds of statement.  The input half is
@@ -1034,11 +1027,20 @@ def _su_evolve(state: _SUState, gate: Tensor, max_D: int, steps: int) -> _SUStat
         )
     if steps < 0:
         raise ValueError(f"steps must be non-negative; got {steps}.")
-    _require_uniform_bonds(state, max_D, "the input pair")
+    cycle = len(_SU_CYCLE)
+    uniform_in = all(d == max_D for d in _bond_dims(state).values())
+    if not uniform_in and (steps == 0 or steps % cycle):
+        # Re-dimensioning is a whole-cycle operation (#897): only a multiple
+        # of four steps re-sizes every bond, so anything else would hand back
+        # a pair that is uniform at neither the old D nor the new one.
+        _require_uniform_bonds(state, max_D, "the input pair")
 
     for i in range(steps):
-        bond = _SU_CYCLE[i % len(_SU_CYCLE)]
+        bond = _SU_CYCLE[i % cycle]
         state = _su_step(state, gate, max_D=max_D, bond=bond)
-        _require_uniform_bonds(state, max_D, f"the pair after step {i} ({bond})")
+        if uniform_in or (i + 1) % cycle == 0:
+            _require_uniform_bonds(state, max_D, f"the pair after step {i} ({bond})")
+        else:
+            _require_bond_at(state, bond, max_D, f"step {i} ({bond})")
 
     return state
