@@ -306,6 +306,16 @@ def _reorder(t: Tensor, labels: tuple[str, ...]) -> Tensor:
     return t.permute_legs(tuple(current.index(lab) for lab in labels))
 
 
+def _unit_scale(t: Tensor) -> Tensor:
+    """``t / max|t|``, or ``t`` itself when it is all zero (#964).
+
+    Max-abs, not the Frobenius norm, for the reason ``ipeps_bp_gauge._rescale``
+    gives: it is representable wherever ``t`` is.
+    """
+    m = t.max_abs()
+    return t * (1.0 / jnp.where(m > 0, m, 1.0))
+
+
 def _check_gate_matches_ket(gate: Tensor, site: Tensor) -> None:
     """Refuse a gate whose input legs would mis-pair with ``site``'s ``phys``.
 
@@ -512,11 +522,15 @@ def _su_step(state: _SUState, gate: Tensor, max_D: int, bond: str) -> _SUState:
     rather than to ``0 * inf == nan``.  See that function for why the slice is
     already zero when it gets there.
 
-    The output is deliberately **not** renormalised.  An overall scale is not
-    observable, and it cannot compound across steps either: ``gauge_fix``
-    rescales its input by max-abs before the first BP message
-    (``ipeps_bp_gauge._prepare``), so every step's SVD sees a unit-scale pair
-    whatever scale the previous one left behind.
+    The pair is rescaled to max-abs 1 right after ``gauge_fix`` (#964).  An
+    overall scale is not observable, but it must not drift: ``gauge_fix``
+    rescales only its *internal* Gamma (``ipeps_bp_gauge._prepare`` and every
+    sweep), and the absorbed pair it returns has whatever scale the gauge
+    left -- measured 0.25 -> 3.3e-13 and 4e-7 -> 1e-33 on the D=3 seed-2
+    start.  Unrescaled, theta's singular values reached ~1e-67 by the third
+    step, under :func:`absorb_sqrt_singular_values`'s absolute floor
+    (``1e-14 * 1e-30``), and the pair became exactly zero.  The output itself
+    is not renormalised; the next step's rescale absorbs its scale.
 
     Args:
         state: The pair, in absorbed form.
@@ -642,6 +656,15 @@ def _su_step(state: _SUState, gate: Tensor, max_D: int, bond: str) -> _SUState:
     # basis was derived from a solve that never converged, so it is checked
     # rather than dropped (see *Warns*).
     A, B, weights, info = gauge_fix(state.A, state.B)
+    # Unit scale, here and not only inside the BP solve (#964).  ``gauge_fix``
+    # rescales *its internal* Gamma by max-abs every sweep, but the absorbed
+    # pair it returns has whatever scale the gauge left: measured 0.25 -> 3e-13
+    # and 4e-7 -> 1e-33 on one D=3 start.  Nothing renormalised it, so the
+    # scale random-walked until theta's singular values (~1e-67) fell under
+    # ``absorb_sqrt_singular_values``'s absolute floor (1e-14 * 1e-30) and the
+    # pair became exactly zero.  An overall scale is not observable, so this
+    # changes no physics.
+    A, B = _unit_scale(A), _unit_scale(B)
     if not info.converged:
         warnings.warn(
             f"gauge_fix did not converge before the {bond} update: "
@@ -1020,12 +1043,13 @@ def _su_evolve(state: _SUState, gate: Tensor, max_D: int, steps: int) -> _SUStat
         evolve on the dense arm and cover the block-sparse algebra through
         :func:`_su_step`'s own symmetric cells.
 
-        Nothing is renormalised, and nothing needs to be: ``gauge_fix`` rescales
-        its input by max-abs before the first BP message
-        (``ipeps_bp_gauge._prepare``), so each step's SVD sees a unit-scale pair
-        whatever the previous one left behind.  That is what stops the norm
-        runaway of #870, where ``||Gamma||`` grew 300x an iteration into an f64
-        ``inf``.
+        :func:`_su_step` rescales the pair to max-abs 1 after its
+        ``gauge_fix``, so each step's SVD sees a unit-scale pair whatever the
+        previous one left behind.  That stops both the norm runaway of #870,
+        where ``||Gamma||`` grew 300x an iteration into an f64 ``inf``, and
+        its mirror image #964, where the scale ``gauge_fix`` returns fell to
+        1e-33 and the pair to exactly zero.  (``gauge_fix``'s own max-abs
+        rescale is internal to the BP solve and does not reach its output.)
     """
     if not isinstance(steps, numbers.Integral) or isinstance(steps, bool):
         raise TypeError(
