@@ -100,6 +100,8 @@ _FILE_MARKERS = {
     # cell that carries ``slow`` -- also carries ``diagnostic`` and runs only
     # with TENAX_RUN_DIAGNOSTIC=1.
     "test_ipeps_su.py": "algorithm",
+    # #964: the SU rewrite keeps the pair at unit scale; seed 2 collapsed to 0.
+    "test_su_rewrite_scale_964.py": "core",
     # #882 Task 13: every guard in test_ipeps_su.py killed by a faithful
     # re-introduction of the defect it is named for.  Each cell runs its
     # guard twice -- unmutated (which must pass) and mutated (which must
