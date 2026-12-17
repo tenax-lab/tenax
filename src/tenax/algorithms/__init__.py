@@ -1,6 +1,11 @@
 """Tensor network algorithms: DMRG, iDMRG, TRG, HOTRG, iPEPS.
 
 Algorithm modules are loaded lazily on first access.
+
+``tenax.algorithms.dmrg``, ``hotrg``, ``idmrg``, ``ipeps`` and ``trg`` are
+the submodules, not their functions (#1202).  Get the functions from the top
+level, for example ``tenax.dmrg``, or from the submodule, for example
+``tenax.algorithms.dmrg.dmrg``.
 """
 
 # Mapping from public name to (module, attribute)
@@ -13,7 +18,6 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "spin_one_ops": ("tenax.algorithms.auto_mpo", "spin_one_ops"),
     "DMRGConfig": ("tenax.algorithms.dmrg", "DMRGConfig"),
     "DMRGResult": ("tenax.algorithms.dmrg", "DMRGResult"),
-    "dmrg": ("tenax.algorithms.dmrg", "dmrg"),
     "build_mpo_heisenberg": ("tenax.algorithms.dmrg", "build_mpo_heisenberg"),
     "build_random_mps": ("tenax.algorithms.dmrg", "build_random_mps"),
     "FPEPSConfig": ("tenax.algorithms.fermionic_ipeps", "FPEPSConfig"),
@@ -24,7 +28,6 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     ),
     "sublattice_gap": ("tenax.algorithms.fermionic_ipeps", "sublattice_gap"),
     "HOTRGConfig": ("tenax.algorithms.hotrg", "HOTRGConfig"),
-    "hotrg": ("tenax.algorithms.hotrg", "hotrg"),
     "build_bulk_mpo_heisenberg": (
         "tenax.algorithms.idmrg",
         "build_bulk_mpo_heisenberg",
@@ -33,7 +36,6 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
         "tenax.algorithms.idmrg",
         "build_bulk_mpo_heisenberg_cylinder",
     ),
-    "idmrg": ("tenax.algorithms.idmrg", "idmrg"),
     "iDMRGConfig": ("tenax.algorithms.idmrg", "iDMRGConfig"),
     "iDMRGResult": ("tenax.algorithms.idmrg", "iDMRGResult"),
     "itebd_groundstate": ("tenax.algorithms.itebd", "itebd_groundstate"),
@@ -44,7 +46,6 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     ),
     "ITEBDStateLeft": ("tenax.algorithms.itebd", "ITEBDStateLeft"),
     "heisenberg_gate": ("tenax.algorithms.ipeps", "heisenberg_gate"),
-    "ipeps": ("tenax.algorithms.ipeps", "ipeps"),
     "xxz_gate": ("tenax.algorithms.ipeps", "xxz_gate"),
     "BPGaugeInfo": ("tenax.algorithms.ipeps_bp_gauge", "BPGaugeInfo"),
     "BondWeights": ("tenax.algorithms.ipeps_bp_gauge", "BondWeights"),
@@ -121,7 +122,6 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "compute_potts_tensor": ("tenax.algorithms.trg", "compute_potts_tensor"),
     "ising_free_energy_exact": ("tenax.algorithms.trg", "ising_free_energy_exact"),
     "potts_critical_beta": ("tenax.algorithms.trg", "potts_critical_beta"),
-    "trg": ("tenax.algorithms.trg", "trg"),
     # pess (kagome iPESS)
     "IPESSState": ("tenax.algorithms.pess", "IPESSState"),
     "kagome_triangle_xxz_hamiltonian": (
@@ -166,7 +166,18 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
 }
 
 
+# Submodules whose name is also the name of their main function.  They are
+# not in ``_LAZY_IMPORTS`` or ``__all__``: ``tenax.algorithms.<name>`` is
+# always the submodule, whatever the import order (#1202).  Get the function
+# from ``tenax.<name>`` or ``tenax.algorithms.<name>.<name>``.
+_SAME_NAME_SUBMODULES = frozenset({"dmrg", "hotrg", "idmrg", "ipeps", "trg"})
+
+
 def __getattr__(name: str):
+    if name in _SAME_NAME_SUBMODULES:
+        import importlib
+
+        return importlib.import_module(f"tenax.algorithms.{name}")
     if name in _LAZY_IMPORTS:
         module_path, attr_name = _LAZY_IMPORTS[name]
         import importlib
@@ -192,13 +203,11 @@ __all__ = [
     # DMRG
     "DMRGConfig",
     "DMRGResult",
-    "dmrg",
     "build_mpo_heisenberg",
     "build_random_mps",
     # iDMRG
     "iDMRGConfig",
     "iDMRGResult",
-    "idmrg",
     "build_bulk_mpo_heisenberg",
     "build_bulk_mpo_heisenberg_cylinder",
     # iTEBD
@@ -208,20 +217,17 @@ __all__ = [
     "ITEBDStateLeft",
     # TRG
     "TRGConfig",
-    "trg",
     "compute_ising_tensor",
     "compute_potts_tensor",
     "ising_free_energy_exact",
     "potts_critical_beta",
     # HOTRG
     "HOTRGConfig",
-    "hotrg",
     # iPEPS
     "iPEPSConfig",
     "CTMConfig",
     "CTMEnvironment",
     "heisenberg_gate",
-    "ipeps",
     "xxz_gate",
     "bp_gauge_checkerboard",
     "BondWeights",
