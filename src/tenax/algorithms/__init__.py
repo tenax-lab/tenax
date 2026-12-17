@@ -1,6 +1,11 @@
 """Tensor network algorithms: DMRG, iDMRG, TRG, HOTRG, iPEPS.
 
 Algorithm modules are loaded lazily on first access.
+
+``tenax.algorithms.dmrg``, ``hotrg``, ``idmrg``, ``ipeps`` and ``trg`` are
+the submodules, not their functions (#1202).  Get the functions from the top
+level, for example ``tenax.dmrg``, or from the submodule, for example
+``tenax.algorithms.dmrg.dmrg``.
 """
 
 # Mapping from public name to (module, attribute)
