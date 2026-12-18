@@ -102,6 +102,49 @@ def _atomic_write_text(path, text):
     _atomic_write_bytes(path, text.encode("utf-8"))
 
 
+PROVENANCE_FILE = "provenance.json"
+
+
+def _outdir_artifacts(outdir):
+    """The artifacts that a resumed run reuses without a check: the optimized
+    tensor, the optimizer checkpoint and the cached χ-scan cells."""
+    root = Path(outdir)
+    found = [name for name in ("A_opt.pkl", "ckpt_opt") if (root / name).exists()]
+    found += sorted(p.name for p in root.glob("D*_chi*_n*.json"))
+    return found
+
+
+def check_provenance(outdir, gs_recipe):
+    """Stamp a fresh outdir with *gs_recipe*; refuse a stale or unstamped one.
+
+    A resumed run trusts ``A_opt.pkl``, ``ckpt_opt`` and the cell JSONs as
+    they are.  Nothing else records the recipe that made them, and this
+    script ran ``gs_recipe="1x1"`` before #747, so without this gate an old
+    outdir puts its numbers into the current scan (#977, the #972 pattern).
+    """
+    prov_path = Path(outdir) / PROVENANCE_FILE
+    if prov_path.exists():
+        prov = _read_json_or_none(prov_path)
+        found = prov.get("gs_recipe") if isinstance(prov, dict) else None
+        if found == gs_recipe:
+            return
+        raise SystemExit(
+            f"[provenance] {outdir} was produced with gs_recipe={found!r}, but "
+            f"this run uses gs_recipe={gs_recipe!r}. Reusing its optimized "
+            f"tensor, checkpoint or χ-scan cells would mix the two; use a new "
+            f"--outdir (or delete the old artifacts)."
+        )
+    artifacts = _outdir_artifacts(outdir)
+    if artifacts:
+        raise SystemExit(
+            f"[provenance] {outdir} contains {', '.join(artifacts)} but no "
+            f"{PROVENANCE_FILE}, so the recipe that made them is unknown (runs "
+            f"before #747 used gs_recipe='1x1'). Refusing to resume from them; "
+            f"use a new --outdir (or delete the old artifacts)."
+        )
+    _atomic_write_text(prov_path, json.dumps({"gs_recipe": gs_recipe}, indent=2))
+
+
 def _read_json_or_none(path):
     """Load a JSON file, or None if missing or truncated/corrupt — so a
     half-written resume artifact is treated as 'not done' (re-run) rather than
@@ -517,6 +560,8 @@ def scan_cell(tensor_path, chi, n_devices):
 def _run_worker(args):
     """Worker entry: run one phase, write its result JSON, echo it."""
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+    os.makedirs(args.outdir, exist_ok=True)
+    check_provenance(args.outdir, args.gs_recipe)
     if args.phase == "optimize":
         try:
             optimize_once(
@@ -738,6 +783,8 @@ def _apply_device_opt_out(args):
 def main(args):
     outdir = args.outdir
     os.makedirs(outdir, exist_ok=True)
+    # Before anything in outdir is reused (#977).
+    check_provenance(outdir, args.gs_recipe)
     chi_ladder = [int(x) for x in args.chi_ladder.split(",")]
     device_counts = [int(x) for x in args.device_counts.split(",")]
 
