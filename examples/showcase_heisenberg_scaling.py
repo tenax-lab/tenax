@@ -123,12 +123,55 @@ def _fmt(x, spec):
     return format(x, spec) if isinstance(x, (int, float)) else "-"
 
 
+def is_publishable(r):
+    """True only for a result whose ``E_site`` may be read as an energy (#793).
+
+    The one rule for every writer that shows an energy: the Markdown table,
+    the energy plot, the CSV and ``showcase_analyze.py``.  Three writers with
+    three copies of the rule is how two of them came to publish energies the
+    table hid.  All of these must hold:
+
+    - an anchor cell: metrics cells run a 6-step Adam profile whose energy is
+      not trusted (see ``run_cell``);
+    - no error and no OOM;
+    - the optimizer reported ``converged``;
+    - a recorded corner rank above 1.  A missing rank means ``check_ctm_env``
+      raised or the file predates the field: the environment was never
+      checked, so it is refused, not taken as healthy.  Rank 1 is the
+      collapsed mean-field boundary of #747.
+    """
+    rank = r.get("corner_rank")
+    return (
+        bool(r.get("is_anchor"))
+        and not r.get("oom")
+        and not r.get("error")
+        and bool(r.get("converged"))
+        and isinstance(rank, int)
+        and not isinstance(rank, bool)
+        and rank > 1
+        and isinstance(r.get("E_site"), (int, float))
+    )
+
+
+def publishable_energy(r):
+    """``E_site`` if ``is_publishable(r)``, else None."""
+    return r["E_site"] if is_publishable(r) else None
+
+
 def results_to_csv_rows(results):
-    """Flatten results to stable-keyed dicts for CSV export."""
+    """Flatten results to stable-keyed dicts for CSV export.
+
+    ``E_site`` is the publishable energy and is empty for every other row
+    (#793); the result JSONs keep the raw value."""
     keys = ["D", "chi", "n_devices", "is_anchor", "gs_num_steps",
             "ms_per_step", "peak_gb", "E_site", "converged", "corner_rank",
             "oom", "error"]
-    return [{k: r.get(k) for k in keys} for r in results]
+    rows = []
+    for r in results:
+        row = {k: r.get(k) for k in keys}
+        row["E_site"] = publishable_energy(r)
+        rows.append(row)
+    return rows
 
 
 def results_to_markdown(results):
@@ -142,17 +185,12 @@ def results_to_markdown(results):
                       key=lambda r: (r["D"], r["chi"], r.get("is_anchor", False)))
         for r in rows:
             kind = "anchor" if r.get("is_anchor") else "metrics"
-            e = r.get("E_site")
             # #747: never publish an energy that is not entitled to be read as
-            # one.  A cell qualifies only if the optimizer converged AND the CTM
-            # environment did not collapse to a rank-1 corner.  The original
-            # sweep printed six-decimal energies for cells that were neither --
-            # 6 optimizer steps, converged=false, and (on gs_recipe="1x1") a
-            # chi_eff=1 mean-field boundary -- and those numbers were then read
-            # as a physics result.  Render them as "n/c" instead.
-            collapsed = (r.get("corner_rank") or 2) <= 1
-            if not r.get("converged") or collapsed:
-                e = None
+            # one.  The original sweep printed six-decimal energies for cells
+            # that were neither converged nor on a healthy boundary, and those
+            # numbers were read as a physics result.  is_publishable is the one
+            # rule for every writer (#793); other rows show "-".
+            e = publishable_energy(r)
             d_ref = (e - REFERENCE_E) if isinstance(e, (int, float)) else None
             lines.append(
                 f"| {r['D']} | {r['chi']} | {kind} | {_status(r)} | "
@@ -372,7 +410,8 @@ def make_plots(results, outdir):
     plt.close(fig)
 
     # Plot 3: anchor E/site vs chi with the QMC reference line.
-    anchors = [r for r in ok if r.get("is_anchor") and r.get("E_site") is not None]
+    # Only publishable rows (#793): the table's rule, not a looser copy.
+    anchors = [r for r in ok if is_publishable(r)]
     if anchors:
         fig, ax = plt.subplots()
         for D in sorted({r["D"] for r in anchors}):
