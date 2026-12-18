@@ -144,15 +144,21 @@ def main():
 
     # Anchors (best-effort converged energy vs QMC).
     print("\n## Anchors (best-effort converged energy)")
-    print("| D | chi | E/site | dE vs QMC | converged |")
-    print("|---|-----|--------|-----------|-----------|")
+    print("| D | chi | E/site | dE vs QMC | converged | corner rank |")
+    print("|---|-----|--------|-----------|-----------|-------------|")
+    showcase = _load_showcase_module()
     for c in [c for c in cells if c.get("is_anchor")]:
-        e = c.get("E_site")
-        if e is None:
-            print(f"| {c['D']} | {c['chi']} | — | — | ERR {str(c.get('error'))[:18]} |")
+        # The showcase's one publish rule (#793): an energy whose run did not
+        # converge, or whose boundary is collapsed or unchecked, prints "—".
+        e = showcase.publishable_energy(c)
+        if c.get("error"):
+            print(f"| {c['D']} | {c['chi']} | — | — | ERR {str(c.get('error'))[:18]} | — |")
+        elif e is None:
+            print(f"| {c['D']} | {c['chi']} | — | — | {c.get('converged')} | "
+                  f"{c.get('corner_rank')} |")
         else:
             print(f"| {c['D']} | {c['chi']} | {e:.6f} | {e - REF_E:+.4f} | "
-                  f"{c.get('converged')} |")
+                  f"{c.get('converged')} | {c.get('corner_rank')} |")
 
     if "--write-outputs" in sys.argv:
         _write_outputs(cells)

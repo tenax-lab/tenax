@@ -115,6 +115,7 @@ def _sample_results():
             "peak_gb": 0.9,
             "E_site": -0.6690,
             "converged": True,
+            "corner_rank": 32,  # a checked, healthy boundary (#793)
         },
         {
             "D": 4,
@@ -209,6 +210,7 @@ def test_make_plots_writes_pngs(tmp_path):
             "peak_gb": 0.7,
             "E_site": -0.6690,
             "converged": True,
+            "corner_rank": 32,  # a checked, healthy boundary (#793)
         },
     ]
     paths = showcase.make_plots(results, str(tmp_path))
