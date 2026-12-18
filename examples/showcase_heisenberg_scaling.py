@@ -412,6 +412,11 @@ def make_plots(results, outdir):
     # Plot 3: anchor E/site vs chi with the QMC reference line.
     # Only publishable rows (#793): the table's rule, not a looser copy.
     anchors = [r for r in ok if is_publishable(r)]
+    energy_png = outdir / "energy_vs_chi.png"
+    if not anchors:
+        # A plot left by an earlier run would still show energies that this
+        # rule now hides; remove it so the outdir matches the table (#793).
+        energy_png.unlink(missing_ok=True)
     if anchors:
         fig, ax = plt.subplots()
         for D in sorted({r["D"] for r in anchors}):
@@ -422,7 +427,7 @@ def make_plots(results, outdir):
         ax.set_ylabel("E / site")
         ax.legend()
         ax.set_title("Anchor energies vs QMC reference")
-        p = outdir / "energy_vs_chi.png"
+        p = energy_png
         fig.savefig(p, dpi=120)
         written.append(str(p))
         plt.close(fig)

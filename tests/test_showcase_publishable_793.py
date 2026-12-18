@@ -151,6 +151,19 @@ def test_energy_plot_draws_only_publishable_rows(tmp_path, monkeypatch):
     assert energy_y == [GOOD["E_site"]]
 
 
+def test_rerun_removes_an_old_energy_plot(tmp_path):
+    """Regenerating an outdir (resume, or ``--write-outputs``) where no row is
+    publishable any more must not leave the old plot behind (Codex on #1263)."""
+    pytest.importorskip("matplotlib")
+    old = tmp_path / "energy_vs_chi.png"
+    old.write_bytes(b"an energy plot from an earlier run")
+    names = [pathlib.Path(p).name for p in showcase.make_plots(BAD, str(tmp_path))]
+    assert "energy_vs_chi.png" not in names
+    assert not old.exists()
+    # The timing plots are still written.
+    assert "ms_per_step_vs_chi.png" in names
+
+
 def test_analyzer_prints_only_the_publishable_energy(monkeypatch, capsys):
     monkeypatch.setattr(analyze, "load_cells", lambda: [GOOD, *BAD])
     monkeypatch.setattr(analyze.sys, "argv", ["showcase_analyze.py"])
