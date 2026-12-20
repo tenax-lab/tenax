@@ -86,6 +86,17 @@ def _parse_nvidia_smi(text):
     return rows
 
 
+class IneligibleHardwareError(RuntimeError):
+    """A GPU refusal that waiting cannot fix (#776).
+
+    Raised when fewer than n devices on the machine pass the device-class
+    filters at all, idle or busy: the vendor string (unless
+    ``--allow-non-a100``) and the display-GPU exclusion.  Contention clears
+    with time; a wrong device class does not.  ``_wait_for_free_a100s`` gives
+    up on this error at once instead of polling for ``--gpu-wait-s``.  It is a
+    ``RuntimeError``, so ``except RuntimeError`` handlers still catch it."""
+
+
 def select_free_a100s(rows, n, mem_threshold_mib=2048, util_threshold=50,
                       allow_non_a100=None):
     """The n most-idle 80 GB A100 indices from parsed nvidia-smi rows.
@@ -94,7 +105,9 @@ def select_free_a100s(rows, n, mem_threshold_mib=2048, util_threshold=50,
     utilization below the thresholds. Sorted by (memory.used, index) so the
     most-idle device comes first; deterministic tiebreak by index. Raises
     RuntimeError if fewer than n idle A100s are available (so a row stops
-    rather than landing on a busy or display GPU).
+    rather than landing on a busy or display GPU), and its subclass
+    IneligibleHardwareError if fewer than n devices would qualify even when
+    idle (#776).
 
     *allow_non_a100* drops the A100 vendor-string requirement so the driver
     runs on other >=40 GB hardware (H100 etc.) — the #747 re-runs move to
@@ -106,21 +119,30 @@ def select_free_a100s(rows, n, mem_threshold_mib=2048, util_threshold=50,
     failure on every machine, not just the origin box."""
     if allow_non_a100 is None:
         allow_non_a100 = os.environ.get("TENAX_ALLOW_NON_A100") == "1"
-    free = [
+    eligible = [
         r for r in rows
         if (allow_non_a100 or "A100" in r[1]) and "Display" not in r[1]
-        and r[2] <= mem_threshold_mib and r[3] <= util_threshold
+    ]
+    free = [
+        r for r in eligible
+        if r[2] <= mem_threshold_mib and r[3] <= util_threshold
     ]
     free.sort(key=lambda r: (r[2], r[0]))
     if len(free) < n:
         kind = "idle GPUs" if allow_non_a100 else "idle A100s"
-        raise RuntimeError(
-            f"need {n} {kind}, found {len(free)}: "
-            + ", ".join(f"gpu{r[0]}({r[2]}MiB,{r[3]}%)" for r in free)
-            + ("" if allow_non_a100 else
-               " [non-A100 devices are excluded; pass --allow-non-a100 to "
-               "run on other >=40 GB hardware]")
-        )
+        hint = ("" if allow_non_a100 else
+                " [non-A100 devices are excluded; pass --allow-non-a100 to "
+                "run on other >=40 GB hardware]")
+        msg = (f"need {n} {kind}, found {len(free)}: "
+               + ", ".join(f"gpu{r[0]}({r[2]}MiB,{r[3]}%)" for r in free))
+        if len(eligible) < n:
+            # Not contention: the machine has too few devices of this class.
+            device = "GPUs" if allow_non_a100 else "A100s"
+            raise IneligibleHardwareError(
+                msg + f"; this machine has only {len(eligible)} non-display "
+                f"{device}, so waiting cannot help" + hint
+            )
+        raise RuntimeError(msg + hint)
     return [r[0] for r in free[:n]]
 
 
@@ -184,12 +206,16 @@ def _wait_for_free_a100s(n_devices, gpu_wait_s, poll_s=30):
     """Block until n idle A100s are available, up to ``gpu_wait_s`` seconds, then
     return True. On a shared box GPU contention is usually transient, so we wait
     rather than crash. Returns False if the deadline passes (probing every
-    ``poll_s`` seconds). Never raises."""
+    ``poll_s`` seconds), and at once on IneligibleHardwareError, which waiting
+    cannot fix (#776). Never raises."""
     deadline = time.monotonic() + gpu_wait_s
     while True:
         try:
             free_a100_indices(n_devices)
             return True
+        except IneligibleHardwareError as e:
+            print(f"[gpu] {e}; not waiting", flush=True)
+            return False
         except RuntimeError as e:
             if time.monotonic() >= deadline:
                 print(f"[gpu] {e}; gave up after {gpu_wait_s}s", flush=True)

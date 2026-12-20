@@ -59,11 +59,10 @@ path, since landing on a display card is a failure on any machine).
 So, on different hardware:
 
 - A100 box → passes unchanged, do nothing.
-- H100 or any other ≥40 GB card → pass `--allow-non-a100`. **Without it Run 1
-  does not fail fast**: `_wait_for_free_a100s` polls every 30 s for
-  `--gpu-wait-s` (default 1800 s), gives up, and the run aborts with
-  `[abort] SU produced no A_opt.pkl` — half an hour to discover the hardware
-  was never eligible.
+- H100 or any other ≥40 GB card → pass `--allow-non-a100`. Without it the
+  D=8 run stops at once with `[gpu] ... waiting cannot help ... not waiting`
+  and then `[abort] SU produced no A_opt.pkl`. (Before #776 it polled every
+  30 s for `--gpu-wait-s`, default 1800 s, before it gave up.)
 - Anything smaller, or a deliberate small-scale smoke test → same flag.
 
 Pin devices explicitly rather than relying on index order:
