@@ -15,8 +15,15 @@ decorated from another property's name rebinds ``x`` and counts as a getter),
 so a second definition in any slot is flagged.  ``typing.overload``
 declarations are allowed before their implementation (one after it replaces
 the implementation and is flagged), and the throwaway name ``_`` is skipped.
-Definitions inside ``if`` / ``try`` blocks or nested in functions are not
-scanned (deliberate: conditional fallback definitions are legitimate).
+A name counts as ``typing.overload`` only if the module imports it as such
+(#1122): a home-made decorator called ``overload`` is an ordinary decorator.
+
+Each branch of an ``if`` / ``try`` / ``match``, each loop and ``with`` body,
+and each function body is scanned as a block of its own (#1122).  A
+duplicate inside one block is flagged.  The same name in two branches, or in
+a branch and the enclosing scope, is not: ``try: def f`` / ``except
+ImportError: def f`` and an ``if`` that overrides a default are legitimate
+conditional definitions.
 """
 
 from __future__ import annotations
@@ -34,16 +41,23 @@ def _overload_names(tree) -> tuple[set[str], set[str]]:
     ``from typing import overload [as ov]`` (also ``typing_extensions``), and
     ``modules`` the local names of ``import typing [as t]``, so ``@ov`` and
     ``@t.overload`` resolve like ``@overload`` and ``@typing.overload``.
+
+    Only the module's own imports seed these sets (#1122): a module that
+    defines its own ``overload`` decorator does not get typing's exemption.
+    ``from typing import *`` binds ``overload`` too.
     """
-    bare, modules = {"overload"}, {"typing", "typing_extensions"}
+    bare: set[str] = set()
+    modules: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module in (
             "typing",
             "typing_extensions",
         ):
             for alias in node.names:
-                if alias.name == "overload":
-                    bare.add(alias.asname or alias.name)
+                if alias.name in ("overload", "*"):
+                    bare.add(
+                        "overload" if alias.name == "*" else alias.asname or alias.name
+                    )
         elif isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name in ("typing", "typing_extensions"):
@@ -89,11 +103,35 @@ def _accessor_kind(node) -> str:
     return "get"
 
 
+_DEFS = (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+
+
+def _sub_blocks(node):
+    """The statement blocks nested in a compound statement, one per branch."""
+    if isinstance(node, (ast.If, ast.For, ast.AsyncFor, ast.While)):
+        return [node.body, node.orelse]
+    if isinstance(node, (ast.With, ast.AsyncWith)):
+        return [node.body]
+    if isinstance(node, (ast.Try, getattr(ast, "TryStar", ast.Try))):
+        return [
+            node.body,
+            *(h.body for h in node.handlers),
+            node.orelse,
+            node.finalbody,
+        ]
+    if isinstance(node, ast.Match):
+        return [case.body for case in node.cases]
+    return []
+
+
 def _scope_duplicates(body, scope, names):
     seen: dict[tuple[str, str], int] = {}
     out = []
     for node in body:
-        if not isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+        for block in _sub_blocks(node):
+            # Its own block: a branch may redefine a name of this scope.
+            out.extend(_scope_duplicates(block, scope, names))
+        if not isinstance(node, _DEFS):
             continue
         # ``_`` is the conventional throwaway name (e.g. repeated
         # ``@func.register def _(...)`` with functools.singledispatch).
@@ -116,6 +154,10 @@ def _scope_duplicates(body, scope, names):
                 seen[key] = node.lineno
         if isinstance(node, ast.ClassDef):
             out.extend(_scope_duplicates(node.body, f"{scope}{node.name}.", names))
+        else:
+            out.extend(
+                _scope_duplicates(node.body, f"{scope}{node.name}.<locals>.", names)
+            )
     return out
 
 
@@ -172,6 +214,7 @@ def test_scanner_catches_a_duplicated_class_and_function(tmp_path):
         "    @property\n    def x(self): return 1\n"
         "    @property\n    def y(self): return 2\n"
         "    @y.setter\n    def x(self, v): pass\n"
+        "from typing import overload\n"
         "@overload\ndef h(a: int) -> int: ...\n"
         "def h(a): return a\n"
         "@overload\ndef h(a: str) -> str: ...\n"
@@ -185,5 +228,85 @@ def test_scanner_catches_a_duplicated_class_and_function(tmp_path):
     assert any(d.endswith("R.z (lines 20 and 22)") for d in dups), dups
     assert any(d.endswith("S.x (lines 25 and 29)") for d in dups), dups
     assert any(
-        "h (lines 32 and 34, @overload after the implementation)" in d for d in dups
+        "h (lines 33 and 35, @overload after the implementation)" in d for d in dups
     ), dups
+
+
+def test_home_made_overload_decorator_is_not_typing_overload(tmp_path):
+    """#1122 item 1: only an import of ``typing.overload`` exempts a name."""
+    (tmp_path / "own.py").write_text(
+        "def overload(f): return f\n"
+        "@overload\ndef f(a): return 1\n"
+        "@overload\ndef f(a): return 2\n"
+    )
+    dups = find_duplicate_definitions(tmp_path)
+    assert any(d.endswith("f (lines 3 and 5)") for d in dups), dups
+
+
+def test_star_import_of_typing_still_exempts_overload(tmp_path):
+    (tmp_path / "star.py").write_text(
+        "from typing import *\n"
+        "@overload\ndef f(a: int) -> int: ...\n"
+        "def f(a): return a\n"
+    )
+    assert find_duplicate_definitions(tmp_path) == []
+
+
+def test_duplicates_inside_one_block_are_flagged(tmp_path):
+    """#1122 item 2: a branch, a handler and a function body are blocks too."""
+    (tmp_path / "blocks.py").write_text(
+        "import sys\n"  # 1
+        "if sys.version_info >= (3, 11):\n"  # 2
+        "    def a(): pass\n"  # 3
+        "    def a(): pass\n"  # 4
+        "try:\n"  # 5
+        "    import numpy\n"  # 6
+        "except ImportError:\n"  # 7
+        "    def b(): pass\n"  # 8
+        "    def b(): pass\n"  # 9
+        "def outer():\n"  # 10
+        "    def inner(): pass\n"  # 11
+        "    def inner(): pass\n"  # 12
+        "    return inner\n"  # 13
+        "class K:\n"  # 14
+        "    def m(self):\n"  # 15
+        "        def h(): pass\n"  # 16
+        "        def h(): pass\n"  # 17
+        "with open(__file__):\n"  # 18
+        "    def c(): pass\n"  # 19
+        "    def c(): pass\n"  # 20
+    )
+    dups = find_duplicate_definitions(tmp_path)
+    for expected in (
+        "a (lines 3 and 4)",
+        "b (lines 8 and 9)",
+        "outer.<locals>.inner (lines 11 and 12)",
+        "K.m.<locals>.h (lines 16 and 17)",
+        "c (lines 19 and 20)",
+    ):
+        assert any(d.endswith(expected) for d in dups), (expected, dups)
+    assert len(dups) == 5, dups
+
+
+def test_conditional_definitions_across_blocks_are_allowed(tmp_path):
+    """The legitimate patterns the old scope rule protected stay clean."""
+    (tmp_path / "cond.py").write_text(
+        "import sys\n"
+        "try:\n"
+        "    from fast import f\n"
+        "except ImportError:\n"
+        "    def f(): return 0\n"
+        "try:\n"
+        "    def g(): return 1\n"
+        "except ImportError:\n"
+        "    def g(): return 0\n"
+        "def h(): return 0\n"
+        "if sys.platform == 'darwin':\n"
+        "    def h(): return 1\n"
+        "else:\n"
+        "    def h(): return 2\n"
+        "def outer():\n"
+        "    def h(): return 3\n"
+        "    return h\n"
+    )
+    assert find_duplicate_definitions(tmp_path) == []
