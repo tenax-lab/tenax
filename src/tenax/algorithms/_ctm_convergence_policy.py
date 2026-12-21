@@ -71,6 +71,28 @@ class GradientForwardInfo(NamedTuple):
     # compare the largest element-wise change, not corner singular values
     # (#1084).
     metric: str = "sv_diff"
+    # Set when the loop reported converged but the residual failed
+    # ``CTMConfig.stationarity_tol`` (#1080); ``converged`` is then False.
+    stationarity_tol: float | None = None
+    stationarity_gated: bool = False
+
+
+def apply_stationarity_gate(info: GradientForwardInfo, tol: float | None, measured):
+    """Mark a converged forward unconverged when its residual fails ``tol``.
+
+    #1080: the CTM loop can report ``converged=True`` with a large #841
+    stationarity residual.  With ``tol`` set and the residual ``measured``, a
+    residual that is not ``<= tol`` (NaN included: fail closed) turns the
+    verdict to unconverged, so ``on_unconverged`` acts on it.  An info that
+    is already unconverged, an unmeasured residual, or ``tol=None`` passes
+    through unchanged.
+    """
+    if tol is None or not measured or not info.converged:
+        return info
+    residual = info.stationarity_residual
+    if residual is not None and float(residual) <= tol:
+        return info
+    return info._replace(converged=False, stationarity_tol=tol, stationarity_gated=True)
 
 
 def _plateau_bailed(info) -> bool:
@@ -131,6 +153,22 @@ def _fmt(x, spec: str) -> str:
 
 def _describe(info, site, step, conv_tol, chi) -> str:
     where = f"site={site}" + (f", step {step}" if step is not None else "")
+    if getattr(info, "stationarity_gated", False):
+        return (
+            f"CTM forward failed the stationarity gate ({where}): the loop "
+            f"reported converged after "
+            f"{_fmt(getattr(info, 'iterations', None), 'd')} sweeps "
+            f"({getattr(info, 'metric', 'sv_diff')} "
+            f"{_fmt(getattr(info, 'sv_diff', None), '.3g')} vs conv_tol "
+            f"{_fmt(conv_tol, 'g')}, chi={_fmt(chi, 'd')}), but one more gauged "
+            f"CTM step moved the environment by "
+            f"{_fmt(getattr(info, 'stationarity_residual', None), '.3g')} (#841 "
+            f"stationarity residual), above CTMConfig.stationarity_tol "
+            f"{_fmt(info.stationarity_tol, '.3g')} (#1080). The environment is "
+            f"not a fixed point, so the implicit-AD gradient is not valid there. "
+            f"Set CTMConfig(on_unconverged='warn') to continue anyway, or "
+            f"stationarity_tol=None to turn the gate off."
+        )
     msg = (
         f"CTM forward did not converge ({where}): sweeps "
         f"{_fmt(getattr(info, 'iterations', None), 'd')}, "

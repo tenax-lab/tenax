@@ -419,7 +419,7 @@ def _check_forward(diag: dict, config: CTMConfig, *, site: str, step=None) -> No
 
     A ``diag`` with no forward verdict (no CTM ran) passes, as on iPEPS.
     """
-    info = _gradient_forward_info(diag)
+    info = _gradient_forward_info(diag, config.stationarity_tol)
     if info is not None:
         check_ctm_converged(
             info,
