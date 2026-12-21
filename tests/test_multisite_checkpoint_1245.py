@@ -252,3 +252,53 @@ def test_resume_warm_starts_from_the_saved_env(tmp_path, monkeypatch):
     _run(_cfg(ck, steps=2, resume=True))
     assert seeds and seeds[0] is not None, "the resumed run started cold"
     assert set(seeds[0]) == set(saved)
+
+
+def _charged_dense_site(i):
+    """A dense site tensor whose legs carry non-trivial U(1) charges.
+
+    The dense contraction ignores the charges, but they are pytree
+    metadata, so this tensor's structure differs from the random start
+    tensor that ``optimize_gs_ad`` builds when ``A_init`` is ``None``.
+    """
+    import jax
+
+    from tenax import DenseTensor, FlowDirection, TensorIndex
+    from tenax.core.symmetry import U1Symmetry
+
+    data = jax.random.normal(jax.random.PRNGKey(7 + i), (2, 2, 2, 2, 2))
+    spec = (
+        ("u", FlowDirection.OUT),
+        ("d", FlowDirection.IN),
+        ("l", FlowDirection.OUT),
+        ("r", FlowDirection.IN),
+        ("phys", FlowDirection.IN),
+    )
+    sym = U1Symmetry()
+    idx = tuple(
+        TensorIndex.from_charges(sym, np.arange(n, dtype=np.int32), f, label=lab)
+        for n, (lab, f) in zip(data.shape, spec)
+    )
+    return DenseTensor(data, idx)
+
+
+@pytest.mark.core
+def test_optimizer_change_on_resume_reinitialises_from_restored_params(tmp_path):
+    """A resume that discards the optimizer history starts a new state.
+
+    That state must come from the restored params.  The state built
+    before the resume matches the ``A_init=None`` random tensors, whose
+    pytree structure differs from the saved ones here, and the first
+    ``optimizer.update`` then fails on the mismatch.
+    """
+    ckpt = str(tmp_path)
+    g = _heisenberg_gate()
+    A = {s: _charged_dense_site(i) for i, s in enumerate(checkerboard().sites)}
+    optimize_gs_ad(g, A, _cfg(ckpt, steps=1, gs_optimizer="lbfgs"))
+    with pytest.warns(UserWarning, match="discarding saved optimizer history"):
+        _, _, E = optimize_gs_ad(
+            g, None, _cfg(ckpt, steps=3, resume=True, gs_optimizer="adam")
+        )
+    assert np.isfinite(E)
+    last = load_checkpoint(ckpt)
+    assert last["step"] == 2

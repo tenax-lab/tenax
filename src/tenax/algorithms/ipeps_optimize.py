@@ -6716,6 +6716,11 @@ def _optimize_gs_ad_multisite(
                 "optimizer history (curvature/momentum will restart fresh).",
                 stacklevel=2,
             )
+            # The state built before the resume matches the start
+            # tensors, not the restored params: their pytree structure
+            # (index charges, symmetric blocks) can differ.
+            if optimizer is not None:
+                opt_state = optimizer.init(params)
 
         current_stage_idx = int(bundle.get("current_stage_idx", 0))
         stage_start_step = int(bundle.get("stage_start_step", 0))
