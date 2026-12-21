@@ -6724,8 +6724,9 @@ def _optimize_gs_ad_multisite(
         stall_count = int(bundle.get("stall_count", 0))
         _rise_pending = bundle.get("rise_pending")
         _rise_rejects = int(bundle.get("rise_rejects", 0))
-        _rise_retry = bool(bundle.get("rise_retry", False))
-        _rise_pending_retry = bool(bundle.get("rise_pending_retry", False))
+        # The retry cap (#1223); an older checkpoint has none: no cap.
+        _rise_alpha = bundle.get("rise_alpha")
+        _rise_alpha_cap = bundle.get("rise_alpha_cap")
 
         if _opt_compat:
             if optimizer is not None and bundle.get("opt_state") is not None:
@@ -6819,8 +6820,8 @@ def _optimize_gs_ad_multisite(
             "stall_count": stall_count,
             "rise_pending": _rise_pending,
             "rise_rejects": _rise_rejects,
-            "rise_retry": _rise_retry,
-            "rise_pending_retry": _rise_pending_retry,
+            "rise_alpha": _rise_alpha,
+            "rise_alpha_cap": _rise_alpha_cap,
             "current_stage_idx": current_stage_idx,
             "stage_start_step": stage_start_step,
             "ctm_cfg_chi": ctm_cfg.chi,

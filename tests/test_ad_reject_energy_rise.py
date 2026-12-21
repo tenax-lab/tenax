@@ -337,7 +337,7 @@ def test_a_held_decrease_resets_the_reject_count(monkeypatch, unit_cell, retries
     ("retries", "steps_a", "calls_a", "calls_b"),
     [pytest.param(1, 3, 2, 0, id="count")],
 )
-@pytest.mark.parametrize("unit_cell", ["1x1", "2site"])
+@pytest.mark.parametrize("unit_cell", UNIT_CELLS)
 def test_guard_state_survives_checkpoint_resume(
     monkeypatch, tmp_path, unit_cell, retries, steps_a, calls_a, calls_b
 ):
@@ -348,9 +348,8 @@ def test_guard_state_survives_checkpoint_resume(
     reject's rollback.  Phase B resumes and must end on its first reject:
     with one retry allowed, the reject of the pending accept (needs the
     saved φ0) exhausts the budget (needs the saved count), so phase B runs
-    no line search.  The retry cap has its own test below.
-
-    (Multisite has no checkpointing.)
+    no line search.  The retry cap has its own test below.  (Multisite
+    checkpoints since #1245.)
     """
     calls = {"n": 0}
     _patch_uphill_accept(monkeypatch, "hager_zhang", calls)
@@ -383,7 +382,7 @@ def test_guard_state_survives_checkpoint_resume(
         pytest.param(1, id="saved-alpha"),  # phase A ends on the pending accept
     ],
 )
-@pytest.mark.parametrize("unit_cell", ["1x1", "2site"])
+@pytest.mark.parametrize("unit_cell", UNIT_CELLS)
 def test_the_retry_cap_survives_checkpoint_resume(
     monkeypatch, tmp_path, unit_cell, steps_a
 ):
