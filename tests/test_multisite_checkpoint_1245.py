@@ -64,6 +64,7 @@ def _square_2x2():
 
 
 def _cfg(ckpt, *, steps, resume=False, lattice=None, **kw):
+    kw.setdefault("gs_grad_norm_tol", 1e-12)
     return iPEPSConfig(
         unit_cell=checkerboard() if lattice is None else lattice,
         max_bond_dim=2,
@@ -74,7 +75,6 @@ def _cfg(ckpt, *, steps, resume=False, lattice=None, **kw):
         gs_resume=resume,
         su_init=False,
         gs_conv_criterion="grad_norm",
-        gs_grad_norm_tol=1e-12,
         **kw,
     )
 
@@ -187,3 +187,68 @@ def test_resume_refuses_a_different_lattice(tmp_path):
 def test_resume_refuses_a_missing_checkpoint(tmp_path):
     with pytest.raises(FileNotFoundError, match="no checkpoint found"):
         _run(_cfg(str(tmp_path / "none"), steps=1, resume=True))
+
+
+# ---------------------------------------------------------------------------
+# When the multisite loop writes, and what a resume warm-starts from
+# ---------------------------------------------------------------------------
+
+
+def _record_saves(monkeypatch):
+    """Record (step, is_best) for every ``save_checkpoint`` call."""
+    import tenax.algorithms._checkpoint as _ckpt_mod
+
+    calls: list[tuple[int, bool]] = []
+    real = _ckpt_mod.save_checkpoint
+
+    def recording(state, path, *args, **kwargs):
+        calls.append((state["step"], bool(kwargs.get("is_best", False))))
+        return real(state, path, *args, **kwargs)
+
+    monkeypatch.setattr(_ckpt_mod, "save_checkpoint", recording)
+    return calls
+
+
+@pytest.mark.core
+def test_every_step_writes_last_once(tmp_path, monkeypatch):
+    """gs_checkpoint_every=1 writes ckpt.last at each step, and only once."""
+    calls = _record_saves(monkeypatch)
+    _run(_cfg(str(tmp_path / "ck"), steps=3))
+    lasts = [s for s, best in calls if not best]
+    assert lasts == [0, 1, 2], calls
+    assert len(calls) == len(set(calls)), calls
+
+
+@pytest.mark.core
+def test_first_evaluation_convergence_writes_a_checkpoint(tmp_path):
+    """The convergence break skips the end-of-step save; the post-loop flush
+    must still leave a resumable run (#958)."""
+    ck = str(tmp_path / "ck")
+    out = _run(_cfg(ck, steps=3, gs_grad_norm_tol=1e9, return_history=True))
+    assert out[3]["converged"] and out[3]["num_steps"] == 1, "regime drifted"
+    assert load_checkpoint(ck)["step"] == 0
+    assert load_checkpoint(ck, prefer_best=True) is not None
+
+
+@pytest.mark.core
+def test_resume_warm_starts_from_the_saved_env(tmp_path, monkeypatch):
+    """The resumed run's first CTM starts from the checkpoint's env, not cold."""
+    import tenax.algorithms.ipeps_ad_policy as _policy
+
+    ck = str(tmp_path / "ck")
+    seeds: list = []
+    real = _policy.ctm_converge_kwargs
+
+    def recording(cfg, *args, env_init=None, **kwargs):
+        seeds.append(env_init)
+        return real(cfg, *args, env_init=env_init, **kwargs)
+
+    monkeypatch.setattr(_policy, "ctm_converge_kwargs", recording)
+    _run(_cfg(ck, steps=1))
+    assert seeds and seeds[0] is None, "premise: a fresh run starts cold"
+    saved = load_checkpoint(ck)["env_cache"]["envs"]
+
+    seeds.clear()
+    _run(_cfg(ck, steps=2, resume=True))
+    assert seeds and seeds[0] is not None, "the resumed run started cold"
+    assert set(seeds[0]) == set(saved)
