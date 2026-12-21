@@ -302,3 +302,44 @@ def test_optimizer_change_on_resume_reinitialises_from_restored_params(tmp_path)
     assert np.isfinite(E)
     last = load_checkpoint(ckpt)
     assert last["step"] == 2
+
+
+@pytest.mark.slow  # ~4 min: a symmetric multisite CTM at chi 6
+def test_symmetric_resume_pads_chi_with_the_saved_charges(tmp_path, monkeypatch):
+    """A chi bump after a resume pads with the restored tensors' charges.
+
+    The padding charges came from the start tensors only.  With
+    ``A_init=None`` those are dense, so a resume of a ``SymmetricTensor``
+    run padded with ``base_charges=None`` (the legacy layout), unlike the
+    run it continues (Codex P2 on #1267).
+    """
+    from test_root_implicit_symmetric_wiring import _sym_site
+
+    import tenax.algorithms.ipeps_optimize as _opt
+
+    pads = []
+    real_pad = _opt.pad_dense_env_chi
+
+    def spy(env, chi, base_charges=None):
+        pads.append(None if base_charges is None else tuple(base_charges))
+        return real_pad(env, chi, base_charges=base_charges)
+
+    monkeypatch.setattr(_opt, "pad_dense_env_chi", spy)
+    g = _heisenberg_gate()
+    A = {s: _sym_site(2 + i) for i, s in enumerate(checkerboard().sites)}
+    sched = [(4, 2), (6, 5)]  # chi 4 for 2 steps, then chi 6
+
+    from tenax.algorithms._ctm_tensor_convergence import _get_base_charges
+    from tenax.algorithms._ctm_tensor_init import _build_double_layer_tensor
+
+    # What an uninterrupted run pads with: the charges of the first site.
+    expected = tuple(_get_base_charges(_build_double_layer_tensor(A["a"])))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        ck = str(tmp_path)
+        optimize_gs_ad(g, A, _cfg(ck, steps=1, gs_chi_schedule_steps=sched))
+        assert pads == []  # premise: the bump comes after the resume
+        optimize_gs_ad(
+            g, None, _cfg(ck, steps=3, resume=True, gs_chi_schedule_steps=sched)
+        )
+    assert pads and all(c == expected for c in pads), (pads, expected)

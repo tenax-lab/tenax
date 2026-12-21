@@ -6634,16 +6634,18 @@ def _optimize_gs_ad_multisite(
     # Base charges for SymmetricTensor env-padding (#453).  Same shape
     # infrastructure used by the 1-site auto-bump.  All sites in a uniform
     # iPEPS share the same bond charges; ``params[0]`` is representative.
-    _bump_base_charges_multi: np.ndarray | None = None
-    if ctm_cfg.chi_auto_bump or config.gs_chi_schedule_steps is not None:
-        _A_init = params[0]
-        if isinstance(_A_init, SymmetricTensor):
-            from tenax.algorithms._ctm_tensor_convergence import _get_base_charges
-            from tenax.algorithms._ctm_tensor_init import _build_double_layer_tensor
+    def _multi_bump_base_charges(site_params) -> np.ndarray | None:
+        if not (ctm_cfg.chi_auto_bump or config.gs_chi_schedule_steps is not None):
+            return None
+        _A_init = site_params[0]
+        if not isinstance(_A_init, SymmetricTensor):
+            return None
+        from tenax.algorithms._ctm_tensor_convergence import _get_base_charges
+        from tenax.algorithms._ctm_tensor_init import _build_double_layer_tensor
 
-            _bump_base_charges_multi = _get_base_charges(
-                _build_double_layer_tensor(_A_init)
-            )
+        return _get_base_charges(_build_double_layer_tensor(_A_init))
+
+    _bump_base_charges_multi = _multi_bump_base_charges(params)
 
     # ── Checkpoint resume (#1245) ────────────────────────────────────────
     # The 2-site lifecycle, per site: params and envs are keyed by the
@@ -6681,6 +6683,9 @@ def _optimize_gs_ad_multisite(
 
         params = bundle["params"]
         best_params = bundle["best_params"]
+        # The charges above came from the start tensors; with A_init=None
+        # those are dense, so a symmetric checkpoint needs them again.
+        _bump_base_charges_multi = _multi_bump_base_charges(params)
         best_energy = float(bundle["best_energy"])
         prev_energy = float(bundle["prev_energy"])
         # Missing key: assume a rollback, as on 2-site (#1073).
