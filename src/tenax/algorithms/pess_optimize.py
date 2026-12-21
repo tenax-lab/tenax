@@ -402,14 +402,15 @@ def _hager_zhang_line_search_step(
     return new_params, f_alpha, alpha
 
 
-def _forward_checked(fn, *args):
+def _forward_checked(fn, *args, stationarity_tol: float | None = None):
     """``fn(*args)`` and a snapshot of the CTM forward diagnostics it wrote.
 
     Runs inside the #1059 policy scope, so an unconverged forward leaves its
-    verdict to the caller (#1084).
+    verdict to the caller (#1084), as does one that fails the caller's
+    ``stationarity_tol`` gate (#1080).
     """
     _cea.reset_forward_diagnostics()
-    with _policy_scope(True):
+    with _policy_scope(True, stationarity_tol):
         out = fn(*args)
     return out, dict(_cea.get_last_implicit_ad_diagnostics())
 
@@ -419,7 +420,7 @@ def _check_forward(diag: dict, config: CTMConfig, *, site: str, step=None) -> No
 
     A ``diag`` with no forward verdict (no CTM ran) passes, as on iPEPS.
     """
-    info = _gradient_forward_info(diag)
+    info = _gradient_forward_info(diag, config.stationarity_tol)
     if info is not None:
         check_ctm_converged(
             info,
@@ -443,11 +444,15 @@ def _line_search_probes(loss_fn, grad_fn, config: CTMConfig):
     """
 
     def phi_loss(p):
-        energy, diag = _forward_checked(loss_fn, p)
+        energy, diag = _forward_checked(
+            loss_fn, p, stationarity_tol=config.stationarity_tol
+        )
         return float("inf") if _probe_forward_rejected(diag, config) else energy
 
     def dphi_grad(p):
-        out, diag = _forward_checked(grad_fn, p)
+        out, diag = _forward_checked(
+            grad_fn, p, stationarity_tol=config.stationarity_tol
+        )
         if _probe_forward_rejected(diag, config):
             raise LineSearchAborted("dφ probe: CTM forward did not converge (#1084)")
         return out
@@ -655,12 +660,16 @@ def optimize_pess_ad(
     grad_fn = jax.value_and_grad(loss)
 
     phi_loss, dphi_grad = _line_search_probes(loss, grad_fn, config)
-    energy0, diag = _forward_checked(loss, params)
+    energy0, diag = _forward_checked(
+        loss, params, stationarity_tol=config.stationarity_tol
+    )
     _check_forward(diag, config, site="initial_energy")
     last_energy = float(energy0)
     for step in range(max_iter):
         set_ctm_warning_step(step + 1)
-        (e_val, grads), diag = _forward_checked(grad_fn, params)
+        (e_val, grads), diag = _forward_checked(
+            grad_fn, params, stationarity_tol=config.stationarity_tol
+        )
         _check_forward(diag, config, site="gradient", step=step + 1)
         last_energy = float(e_val)
         # #957: JAX pairs complex cotangents unconjugated, so the descent
@@ -997,7 +1006,9 @@ def optimize_pess_3site_multisite_ad(
     grad_fn = jax.value_and_grad(loss)
 
     phi_loss, dphi_grad = _line_search_probes(loss, grad_fn, config)
-    energy0, diag = _forward_checked(loss, params)
+    energy0, diag = _forward_checked(
+        loss, params, stationarity_tol=config.stationarity_tol
+    )
     _check_forward(diag, config, site="initial_energy")
     last_energy = float(energy0)
     _update_env_cache(params)
@@ -1005,7 +1016,9 @@ def optimize_pess_3site_multisite_ad(
     best_params = params
     for step in range(max_iter):
         set_ctm_warning_step(step + 1)
-        (e_val, grads), diag = _forward_checked(grad_fn, params)
+        (e_val, grads), diag = _forward_checked(
+            grad_fn, params, stationarity_tol=config.stationarity_tol
+        )
         _check_forward(diag, config, site="gradient", step=step + 1)
         last_energy = float(e_val)
         # #957: JAX pairs complex cotangents unconjugated, so the descent

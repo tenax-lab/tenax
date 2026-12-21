@@ -788,8 +788,8 @@ A, env, E = optimize_gs_ad(sublattice_rotate_gate(heisenberg_gate()),
   `gs_log_probes`. Not read: `adjoint_solver`, `adjoint_method`,
   `adjoint_chain_rule`, `adjoint_degen_tol`, `adjoint_diag_shift`,
   `adjoint_arnoldi_precheck`, `adjoint_arnoldi_threshold`,
-  `adjoint_residual_ceiling`, `ad_backward_method`, `gmres_tol`,
-  `gmres_restart`, `gmres_maxiter`,
+  `adjoint_residual_ceiling`, `stationarity_tol`, `ad_backward_method`,
+  `gmres_tol`, `gmres_restart`, `gmres_maxiter`,
   `gmres_precondition`, `ad_regularize_svd`, `min_iter`, `renormalize`,
   `plateau_patience`, `probe_max_iter`, `probe_conv_tol`. The GMRES
   restart length is fixed at 30, the SVD and eigh backwards are always
@@ -1462,6 +1462,23 @@ warnings still pending logs the count at INFO level, and
 run's total.  The final best-point and last-iterate evaluations are counted
 separately.  Calls outside `optimize_gs_ad`, and `on_unconverged="raise"`, are
 unchanged.
+
+**Stationarity gate (`stationarity_tol`, opt-in, #1080).** The loop's
+`converged` verdict does not certify an element-wise fixed point: `"sv"`
+certifies the corner spectra only, and `"elementwise"` can stop on a dip of a
+bond-sign limit cycle (#841). A forward can then report `converged=True`
+with a stationarity residual of about 0.7, and its implicit gradient is not
+valid. The residual is the sup-norm change of the environment under one more
+gauged CTM step; it is recorded each step in `history["ctm_stationarity"]`.
+`CTMConfig(stationarity_tol=t)` treats a converged forward whose residual is
+above `t`, or NaN, as unconverged: it goes to `on_unconverged` as above, and
+the message names the residual and `t`. The default `None` keeps the gate
+off, because the residual depends on the gauge (#841, #983) and no threshold
+is calibrated yet. For scale, the #841 warning uses `max(100 * conv_tol,
+1e-8)`. The gate acts where the residual is measured: the fused implicit-AD
+gradient forward and Hager–Zhang dφ probes of `optimize_gs_ad` (1x1, 2-site,
+multisite) and the PESS optimizers. Explicit AD and the root-implicit engines
+do not measure it, so the gate does not act there.
 
 **Coverage.** All of this applies to the fused-CTM implicit-AD optimizers for
 `unit_cell="1x1"` and `"2site"`, and for multisite `Lattice` unit cells
