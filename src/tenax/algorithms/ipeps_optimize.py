@@ -1651,21 +1651,19 @@ def optimize_gs_ad(
     ):
         config = _resolve_projector_backward(config)
 
-    # Checkpointing is wired for the 2-site and 1-site (incl. coarse-grained
-    # cg_gates) paths via _optimize_gs_ad_tensor / _optimize_gs_ad_2site.
-    # Generic Lattice multisite and the dense C4v-reference path
-    # (_optimize_gs_ad_tensor_reference_c4v) are NOT wired — block them
-    # explicitly so gs_checkpoint_path is never silently ignored (#497).
+    # Checkpointing is wired for the 2-site, 1-site (incl. coarse-grained
+    # cg_gates) and generic Lattice multisite (#1245) paths.  The dense
+    # C4v-reference path (_optimize_gs_ad_tensor_reference_c4v) and the
+    # charged C4v path are NOT wired — block them explicitly so
+    # gs_checkpoint_path is never silently ignored (#497).
     if config.gs_checkpoint_path is not None and (
-        isinstance(config.unit_cell, Lattice)
-        or _use_reference_c4v_path(config)
-        or use_charged_c4v_path(config, A_init)
+        _use_reference_c4v_path(config) or use_charged_c4v_path(config, A_init)
     ):
         raise NotImplementedError(
-            "iPEPSConfig.gs_checkpoint_path is not yet supported for generic "
-            "Lattice multisite unit cells or the dense C4v-reference path; use "
-            "unit_cell='2site' or '1x1' (non-C4v-reference, incl. cg_gates). "
-            "Multisite / C4v-reference checkpoint wiring is a follow-up (#497). "
+            "iPEPSConfig.gs_checkpoint_path is not yet supported for the dense "
+            "C4v-reference path; use unit_cell='2site', '1x1' "
+            "(non-C4v-reference, incl. cg_gates) or a Lattice unit cell. "
+            "C4v-reference checkpoint wiring is a follow-up (#497). "
             "The charged C4v path (spec 2) is not wired either."
         )
 
@@ -6359,6 +6357,14 @@ def _optimize_gs_ad_multisite(
     _warn_implicit_ad_variational_caveat(config, path="Multisite Lattice")
 
     import tenax.algorithms._ctm_energy_ad as _cea
+    from tenax.algorithms._checkpoint import (
+        _config_to_dict,
+        checkpoint_exists,
+        gate_fingerprint,
+        load_checkpoint,
+        save_checkpoint,
+        validate_config,
+    )
     from tenax.algorithms._ctm_convergence_policy import CTMNotConvergedError
     from tenax.algorithms._ctm_python_loop import python_loop_ctm_converge
     from tenax.algorithms._ctm_tensor_energy import (
@@ -6640,20 +6646,186 @@ def _optimize_gs_ad_multisite(
     # Base charges for SymmetricTensor env-padding (#453).  Same shape
     # infrastructure used by the 1-site auto-bump.  All sites in a uniform
     # iPEPS share the same bond charges; ``params[0]`` is representative.
-    _bump_base_charges_multi: np.ndarray | None = None
-    if ctm_cfg.chi_auto_bump or config.gs_chi_schedule_steps is not None:
-        _A_init = params[0]
-        if isinstance(_A_init, SymmetricTensor):
-            from tenax.algorithms._ctm_tensor_convergence import _get_base_charges
-            from tenax.algorithms._ctm_tensor_init import _build_double_layer_tensor
+    def _multi_bump_base_charges(site_params) -> np.ndarray | None:
+        if not (ctm_cfg.chi_auto_bump or config.gs_chi_schedule_steps is not None):
+            return None
+        _A_init = site_params[0]
+        if not isinstance(_A_init, SymmetricTensor):
+            return None
+        from tenax.algorithms._ctm_tensor_convergence import _get_base_charges
+        from tenax.algorithms._ctm_tensor_init import _build_double_layer_tensor
 
-            _bump_base_charges_multi = _get_base_charges(
-                _build_double_layer_tensor(_A_init)
+        return _get_base_charges(_build_double_layer_tensor(_A_init))
+
+    _bump_base_charges_multi = _multi_bump_base_charges(params)
+
+    # ── Checkpoint resume (#1245) ────────────────────────────────────────
+    # The 2-site lifecycle, per site: params and envs are keyed by the
+    # lattice's site order, which ``validate_config`` pins through the
+    # ``unit_cell`` snapshot (sites, bonds, neighbour map), together with
+    # ``gs_recipe`` (#794) and the other fatal fields.
+    _gate_fp = gate_fingerprint(gate) if config.gs_checkpoint_path is not None else None
+    start_step = 0
+    if config.gs_resume:
+        if not checkpoint_exists(config.gs_checkpoint_path):
+            raise FileNotFoundError(
+                f"gs_resume=True but no checkpoint found at "
+                f"{config.gs_checkpoint_path!r} (looked for "
+                f"'ckpt.last.pkl').  Either point gs_checkpoint_path "
+                f"at the directory of a prior run, or set "
+                f"gs_resume=False to start fresh."
+            )
+        bundle = load_checkpoint(config.gs_checkpoint_path)
+        validate_config(bundle.get("config", {}), config)
+        saved_fp = bundle.get("hamiltonian_fingerprint")
+        if saved_fp is not None and tuple(saved_fp) != _gate_fp:
+            raise ValueError(
+                "Cannot resume: the hamiltonian gate has changed since the "
+                "checkpoint was written.\n"
+                f"  saved fingerprint:   {tuple(saved_fp)!r}\n"
+                f"  current fingerprint: {_gate_fp!r}\n"
+                "If this is intentional, start a fresh run (delete the "
+                "checkpoint or point gs_checkpoint_path elsewhere)."
+            )
+        saved_cfg = bundle.get("config", {})
+        _opt_compat = (
+            saved_cfg.get("gs_optimizer") == config.gs_optimizer
+            and saved_cfg.get("gs_metric_precond") == config.gs_metric_precond
+        )
+
+        params = bundle["params"]
+        best_params = bundle["best_params"]
+        # The charges above came from the start tensors; with A_init=None
+        # those are dense, so a symmetric checkpoint needs them again.
+        _bump_base_charges_multi = _multi_bump_base_charges(params)
+        best_energy = float(bundle["best_energy"])
+        prev_energy = float(bundle["prev_energy"])
+        # Missing key: assume a rollback, as on 2-site (#1073).
+        _rolled_back = bool(bundle.get("rolled_back", True))
+        _drop_env_cache_for_reset(_env_cache)
+        _env_cache.update(bundle.get("env_cache", {}))
+        best_env_cache = dict(bundle.get("best_env_cache", {}))
+        stall_count = int(bundle.get("stall_count", 0))
+        _rise_pending = bundle.get("rise_pending")
+        _rise_rejects = int(bundle.get("rise_rejects", 0))
+        _rise_retry = bool(bundle.get("rise_retry", False))
+        _rise_pending_retry = bool(bundle.get("rise_pending_retry", False))
+
+        if _opt_compat:
+            if optimizer is not None and bundle.get("opt_state") is not None:
+                opt_state = bundle["opt_state"]
+            lbfgs_history = list(bundle.get("lbfgs_history") or [])
+            prev_params_flat = bundle.get("prev_params_flat")
+            prev_grad_flat = bundle.get("prev_grad_flat")
+            cg_direction = bundle.get("cg_direction")
+            prev_grad = bundle.get("prev_grad")
+            prev_precond_grad = bundle.get("prev_precond_grad")
+        else:
+            import warnings as _warnings
+
+            _warnings.warn(
+                "Optimizer-defining config differs from checkpoint "
+                f"(saved: gs_optimizer={saved_cfg.get('gs_optimizer')!r}, "
+                f"gs_metric_precond={saved_cfg.get('gs_metric_precond')!r}; "
+                f"current: gs_optimizer={config.gs_optimizer!r}, "
+                f"gs_metric_precond={config.gs_metric_precond!r}). "
+                "Restoring params/envs/energies but discarding saved "
+                "optimizer history (curvature/momentum will restart fresh).",
+                stacklevel=2,
+            )
+            # The state built before the resume matches the start
+            # tensors, not the restored params: their pytree structure
+            # (index charges, symmetric blocks) can differ.
+            if optimizer is not None:
+                opt_state = optimizer.init(params)
+
+        current_stage_idx = int(bundle.get("current_stage_idx", 0))
+        stage_start_step = int(bundle.get("stage_start_step", 0))
+        saved_chi = bundle.get("ctm_cfg_chi")
+        if saved_chi is not None and int(saved_chi) != ctm_cfg.chi:
+            ctm_cfg = _replace(ctm_cfg, chi=int(saved_chi))
+        saved_conv_tol = bundle.get("current_conv_tol")
+        if saved_conv_tol is not None:
+            _current_conv_tol = float(saved_conv_tol)
+            ctm_cfg = _replace(ctm_cfg, conv_tol=_current_conv_tol)
+        saved_patience = bundle.get("current_patience")
+        if saved_patience is not None:
+            _current_patience = int(saved_patience)
+            ctm_cfg = _replace(ctm_cfg, plateau_patience=_current_patience)
+
+        start_step = int(bundle["step"]) + 1
+        if config.gs_verbose:
+            print(
+                f"[iPEPS-AD:multisite] resumed from step {start_step} "
+                f"(best E={best_energy:.10f}, chi={ctm_cfg.chi})",
+                flush=True,
             )
 
+    # Same-step rewrite guard and save helper, as ``_maybe_save_2s_checkpoint``.
+    _ckpt_written_ms = {"last": None, "best": None}
+
+    def _maybe_save_ms_checkpoint(
+        step: int,
+        chi_before: int,
+        e_prev: float,
+        *,
+        force_last: bool = False,
+    ) -> None:
+        if config.gs_checkpoint_path is None:
+            return
+        chi_changed = ctm_cfg.chi != chi_before
+        # ``!=`` not ``<``: a re-measure of best_params can raise best_energy
+        # (#1095), and the on-disk best must follow it.
+        is_new_best = best_energy != e_prev and _ckpt_written_ms["best"] != step
+        should_save_last = (
+            force_last or chi_changed or (step + 1) % config.gs_checkpoint_every == 0
+        ) and _ckpt_written_ms["last"] != step
+        if not (should_save_last or is_new_best):
+            return
+        _ckpt_state = {
+            "step": step,
+            "config": _config_to_dict(config),
+            "hamiltonian_fingerprint": _gate_fp,
+            "params": params,
+            "best_params": best_params,
+            "best_energy": float(best_energy),
+            "prev_energy": float(prev_energy),
+            "rolled_back": bool(_rolled_back),
+            "env_cache": dict(_env_cache),
+            "best_env_cache": dict(best_env_cache),
+            "opt_state": opt_state,
+            "lbfgs_history": list(lbfgs_history),
+            "prev_params_flat": prev_params_flat,
+            "prev_grad_flat": prev_grad_flat,
+            "cg_direction": cg_direction,
+            "prev_grad": prev_grad,
+            "prev_precond_grad": prev_precond_grad,
+            "stall_count": stall_count,
+            "rise_pending": _rise_pending,
+            "rise_rejects": _rise_rejects,
+            "rise_retry": _rise_retry,
+            "rise_pending_retry": _rise_pending_retry,
+            "current_stage_idx": current_stage_idx,
+            "stage_start_step": stage_start_step,
+            "ctm_cfg_chi": ctm_cfg.chi,
+            "current_conv_tol": _current_conv_tol,
+            "current_patience": _current_patience,
+        }
+        if should_save_last:
+            save_checkpoint(_ckpt_state, config.gs_checkpoint_path)
+            _ckpt_written_ms["last"] = step
+        if is_new_best:
+            save_checkpoint(_ckpt_state, config.gs_checkpoint_path, is_best=True)
+            _ckpt_written_ms["best"] = step
+
     # ── Optimization loop ────────────────────────────────────────────────
-    for step in range(config.gs_num_steps):
+    # Sentinel for the post-loop flush: stays None when no step ran.
+    _chi_at_step_start = None
+    for step in range(start_step, config.gs_num_steps):
         set_ctm_warning_step(step)
+        # Snapshots for the checkpoint's "did chi change / new best" tests.
+        _best_energy_at_step_start = best_energy
+        _chi_at_step_start = ctm_cfg.chi
         # Update conv_tol if schedule is active
         if _conv_tol_schedule is not None:
             new_tol = _get_scheduled_conv_tol(step, config.gs_num_steps)
@@ -6722,14 +6894,17 @@ def _optimize_gs_ad_multisite(
                 # #1059 section 3 (#1228): restore the converged best env
                 # rather than cold-start; re-raise when recovery is
                 # impossible (the reset target is the failing point, no best
-                # accepted yet, budget spent, or not "reset").  No checkpoint:
-                # this loop refuses gs_checkpoint_path.
+                # accepted yet, budget spent, or not "reset").  Flush a
+                # checkpoint before the re-raise, as on 2-site (#1245).
                 if (
                     params is best_params
                     or best_energy == float("inf")
                     or config.gs_stall_recovery != "reset"
                     or stall_count + 1 > config.gs_stall_recovery_retries
                 ):
+                    _maybe_save_ms_checkpoint(
+                        step, ctm_cfg.chi, best_energy, force_last=True
+                    )
                     raise
                 _log_ctm_not_converged_reset(
                     exc,
@@ -7020,6 +7195,13 @@ def _optimize_gs_ad_multisite(
                         flush=True,
                     )
             if bump_fired or stage_advanced:
+                # Force a checkpoint on stage advance, as on 2-site (#497).
+                _maybe_save_ms_checkpoint(
+                    step,
+                    _chi_at_step_start,
+                    _best_energy_at_step_start,
+                    force_last=True,
+                )
                 continue
             if config.gs_verbose:
                 if not logged:
@@ -7371,6 +7553,13 @@ def _optimize_gs_ad_multisite(
                                     flush=True,
                                 )
                         if bump_fired or stage_advanced:
+                            # Force a checkpoint on stall-cap stage advance.
+                            _maybe_save_ms_checkpoint(
+                                step,
+                                _chi_at_step_start,
+                                _best_energy_at_step_start,
+                                force_last=True,
+                            )
                             continue
                     n_resets_done = stall_count - 1
                     if config.gs_verbose:
@@ -7525,6 +7714,16 @@ def _optimize_gs_ad_multisite(
                 prev_precond_grad = None
             if optimizer is not None and config.gs_optimizer.lower() == "lbfgs":
                 opt_state = optimizer.init(params)
+
+        # End-of-step save: cadence-based + new-best detection.
+        _maybe_save_ms_checkpoint(step, chi_before, _best_energy_at_step_start)
+
+    # Post-loop flush (#958), as on 2-site: a break skips the end-of-step
+    # save, so the last state is written here.
+    if _chi_at_step_start is not None:
+        _maybe_save_ms_checkpoint(
+            step, _chi_at_step_start, _best_energy_at_step_start, force_last=True
+        )
 
     # ── Final evaluation ─────────────────────────────────────────────────
     def _eval_fresh(
