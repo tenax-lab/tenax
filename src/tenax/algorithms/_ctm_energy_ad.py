@@ -1503,10 +1503,29 @@ def get_last_implicit_ad_diagnostics() -> dict:
 # site 1 and the HZ dphi probe) is running it; see
 # ``policy_owns_unconverged_forward``.
 _F3_POLICY_OWNS_UNCONVERGED = False
+# The caller's ``CTMConfig.stationarity_tol`` while it owns the verdict
+# (#1080): a converged forward that fails this gate is the policy's too.
+_F3_POLICY_STATIONARITY_TOL: float | None = None
+
+
+def _policy_rejects_forward(converged: bool, residual) -> bool:
+    """True when the owning caller's #1059 policy will reject this forward.
+
+    That is an unconverged loop, or (#1080) a converged one whose measured
+    stationarity residual is above the caller's ``stationarity_tol``.  The
+    gate fails closed, as ``apply_stationarity_gate`` does: a NaN residual
+    is not ``<= tol``.  A residual of None (not measured) is never gated.
+    """
+    if not _F3_POLICY_OWNS_UNCONVERGED:
+        return False
+    if not converged:
+        return True
+    tol = _F3_POLICY_STATIONARITY_TOL
+    return tol is not None and residual is not None and not (residual <= tol)
 
 
 @contextlib.contextmanager
-def policy_owns_unconverged_forward():
+def policy_owns_unconverged_forward(stationarity_tol: float | None = None):
     """Defer the forward-caused warnings for an unconverged forward.
 
     These are the #841 stationarity warning, and in the backward the #1028
@@ -1519,16 +1538,23 @@ def policy_owns_unconverged_forward():
     unconverged loop is reported once, by the policy (``CTMNotConvergedError``
     or ``CTMNotConvergedWarning``, both carrying the stationarity residual),
     instead of first as a ``RuntimeWarning`` that a warnings-as-errors filter
-    would raise ahead of the typed exception (Codex P2 on #1070).  Converged
-    but non-stationary forwards still warn: the policy does not see those.
+    would raise ahead of the typed exception (Codex P2 on #1070).
+
+    ``stationarity_tol`` is the caller's ``CTMConfig.stationarity_tol``
+    (#1080).  With it set, a converged forward whose residual is above it
+    is deferred too: the policy rejects it.  Other converged but
+    non-stationary forwards still warn: the policy does not see those.
     """
-    global _F3_POLICY_OWNS_UNCONVERGED
+    global _F3_POLICY_OWNS_UNCONVERGED, _F3_POLICY_STATIONARITY_TOL
     prev = _F3_POLICY_OWNS_UNCONVERGED
+    prev_tol = _F3_POLICY_STATIONARITY_TOL
     _F3_POLICY_OWNS_UNCONVERGED = True
+    _F3_POLICY_STATIONARITY_TOL = stationarity_tol
     try:
         yield
     finally:
         _F3_POLICY_OWNS_UNCONVERGED = prev
+        _F3_POLICY_STATIONARITY_TOL = prev_tol
 
 
 def _policy_defers_backward_warnings() -> bool:
@@ -1539,10 +1565,12 @@ def _policy_defers_backward_warnings() -> bool:
     unconverged forward once, as a typed error or warning, and a
     warnings-as-errors filter must not raise a ``RuntimeWarning`` ahead of it
     (Codex P2s on #1070).  The diagnostics still record both.  A missing
-    forward verdict fails closed: warn.
+    forward verdict fails closed: warn.  A forward that fails the caller's
+    stationarity gate (#1080) is deferred as an unconverged one is.
     """
-    return _F3_POLICY_OWNS_UNCONVERGED and not _F3_LAST_DIAGNOSTICS.get(
-        "forward_converged", True
+    return _policy_rejects_forward(
+        bool(_F3_LAST_DIAGNOSTICS.get("forward_converged", True)),
+        _F3_LAST_DIAGNOSTICS.get("forward_stationarity_residual"),
     )
 
 
@@ -1950,7 +1978,9 @@ def _make_implicit_vjp_fn(
         # Fails closed: a NaN residual is not <= threshold, so it warns.  An
         # unconverged loop is left to the caller's #1059 policy when one owns
         # it (``policy_owns_unconverged_forward``); the latch stays unspent.
-        deferred = _F3_POLICY_OWNS_UNCONVERGED and not forward_converged
+        # So is a converged one that fails the caller's stationarity gate
+        # (#1080): the policy reports it as a typed error or warning.
+        deferred = _policy_rejects_forward(forward_converged, residual)
         run = _run_state(mutables, mutables["run_token"])
         if (
             not (residual <= threshold)

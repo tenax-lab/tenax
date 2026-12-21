@@ -220,6 +220,24 @@ class CTMConfig:
                             search.  ``None`` turns the check off; a value
                             below ``gmres_tol`` raises ``ValueError``.
                             Read by the fused implicit-AD engine only.
+        stationarity_tol:   Opt-in gate on the #841 stationarity residual,
+                            the sup-norm change of the environment under one
+                            more gauged CTM step (#1080).  The loop can report
+                            converged while this residual is large, and the
+                            implicit-AD gradient is then not valid.  When
+                            set, a forward whose residual is above it (or
+                            NaN) counts as unconverged and goes to
+                            ``on_unconverged``.  ``None`` (default) turns the
+                            gate off: the residual is gauge-sensitive
+                            (#841, #983) and no threshold is calibrated yet.
+                            Must be ``None`` or a finite number ``> 0``
+                            (``ValueError`` otherwise).  Read where the
+                            residual is measured: the fused implicit-AD
+                            gradient forward and Hager-Zhang dphi probes of
+                            ``optimize_gs_ad`` (1x1, 2-site, multisite) and
+                            the PESS optimizers.  Explicit AD, the
+                            root-implicit engines and the charged C4v path
+                            do not act on it.
     """
 
     chi: int = 20

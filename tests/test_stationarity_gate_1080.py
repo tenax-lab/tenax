@@ -220,3 +220,53 @@ def test_warn_records_the_gated_steps_as_unconverged():
         out = _run("2site", "warn", tol)
     gated = out[-1]
     assert gated["ctm_converged"] and not any(gated["ctm_converged"])
+
+
+def _run_strict(monkeypatch, unit_cell, tol, residual=0.7):
+    """``_run`` with RuntimeWarning as an error and an injected residual.
+
+    The residual is above the #841 warning threshold
+    ``max(100 * conv_tol, 1e-8)``.  Only the residual's measurement is
+    patched; the CTM loop uses its own binding of the helper.
+    """
+    import tenax.algorithms._ctm_energy_ad as _cea
+
+    monkeypatch.setattr(_cea, "_max_env_leaf_diff", lambda a, b: residual)
+    init = {"2site": (_rand(0), _rand(1)), "1x1": _rand(0), "multisite": None}[
+        unit_cell
+    ]
+    if unit_cell == "multisite":
+        from tenax.core.lattice import checkerboard
+
+        unit_cell = checkerboard()
+    cfg = iPEPSConfig(
+        unit_cell=unit_cell,
+        max_bond_dim=2,
+        ctm=CTMConfig(chi=4, max_iter=200, conv_tol=1e-9, stationarity_tol=tol),
+        gs_num_steps=2,
+        su_init=False,
+        gs_conv_criterion="grad_norm",
+        gs_grad_norm_tol=1e-12,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        return _opt.optimize_gs_ad(_heisenberg_gate(), init, cfg)
+
+
+def test_without_the_gate_the_841_warning_fires_first(monkeypatch):
+    """Premise: the injected residual trips the legacy #841 warning."""
+    with pytest.raises(RuntimeWarning, match="element-wise fixed point"):
+        _run_strict(monkeypatch, "1x1", None)
+
+
+@pytest.mark.parametrize("unit_cell", ["2site", "1x1", "multisite"])
+def test_the_gate_owns_the_verdict_under_warnings_as_errors(monkeypatch, unit_cell):
+    """With the gate on, the policy reports the forward, not the warning.
+
+    Before the fix the #841 RuntimeWarning, raised as an error, ended the
+    run ahead of the policy: deferral looked at the loop's ``converged``
+    flag only (Codex P2 on #1268).
+    """
+    with pytest.raises(CTMNotConvergedError, match="stationarity gate") as ei:
+        _run_strict(monkeypatch, unit_cell, 1e-3)
+    assert ei.value.site == "gradient"

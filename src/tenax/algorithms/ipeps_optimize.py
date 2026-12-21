@@ -339,12 +339,14 @@ def _gradient_forward_info(d: dict, stationarity_tol: float | None = None):
     )
 
 
-def _policy_scope(enabled: bool):
+def _policy_scope(enabled: bool, stationarity_tol: float | None = None):
     """Scope a forward whose convergence verdict the caller acts on (#1059).
 
     Inside it the implicit-AD forward defers its #841 stationarity warning
     for an unconverged loop, so a caller promoting warnings to errors gets
     the policy's ``CTMNotConvergedError`` rather than the legacy warning.
+    With ``stationarity_tol`` (#1080) it does the same for a converged
+    forward that fails the stationarity gate.
     """
     import contextlib
 
@@ -352,7 +354,7 @@ def _policy_scope(enabled: bool):
 
     if not enabled:
         return contextlib.nullcontext()
-    return _cea.policy_owns_unconverged_forward()
+    return _cea.policy_owns_unconverged_forward(stationarity_tol)
 
 
 def _site1_forward_info(
@@ -436,7 +438,7 @@ def _site1_value_and_grad(loss_fn, params, *, enabled: bool, step_index: int, ct
     """
     from tenax.algorithms.ad_utils import CTMRGGradientError
 
-    with _policy_scope(enabled):
+    with _policy_scope(enabled, ctm_cfg.stationarity_tol):
         try:
             return jax.value_and_grad(loss_fn)(params)
         except CTMRGGradientError:
@@ -754,7 +756,7 @@ class _AcceptedProbeEval:
         # stationarity warning for an unconverged loop to us.
         from tenax.algorithms.ad_utils import CTMRGGradientError
 
-        with _policy_scope(self._check_policy):
+        with _policy_scope(self._check_policy, cfg.stationarity_tol):
             try:
                 energy, grads = jax.value_and_grad(loss_fn)(trial)
             except CTMRGGradientError:
