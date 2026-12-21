@@ -148,13 +148,61 @@ def test_the_energy_rise_budget(monkeypatch, unit_cell):
 
 @pytest.mark.core
 @pytest.mark.parametrize("unit_cell", UNIT_CELLS)
-def test_the_energy_rise_retry(monkeypatch, unit_cell):
-    """The retry's accept rises too, inside a budget of 3 rejects."""
+def test_the_energy_rise_retries_run_to_the_budget(monkeypatch, unit_cell):
+    """Each retry's accept rises too: the run retries, with a smaller cap
+    each time, until a budget of 3 rejects is spent (#1223)."""
     calls = {"n": 0}
-    _patch_uphill_accept(monkeypatch, calls)
+    seen = []
+
+    def _hz(_phi, _dphi, phi0, _slope, **kwargs):
+        calls["n"] += 1
+        alpha = -0.5 * kwargs["alpha_init"]  # uphill: every accept rises
+        seen.append((kwargs["max_step"], alpha))
+        return alpha, phi0 - 1.0, True
+
+    monkeypatch.setattr(_ls_mod, "hager_zhang_line_search", _hz)
     history = _run(_config(unit_cell, gs_stall_recovery_retries=3))
-    assert calls["n"] == 2, f"{unit_cell}: {calls['n']} line searches, not 2"
-    assert history["stop_reason"] == "energy_rise_retry"
+    assert calls["n"] == 4, f"{unit_cell}: {calls['n']} line searches, not 4"
+    assert history["stop_reason"] == "energy_rise_budget"
+    for (_, rejected), (max_step, _) in zip(seen, seen[1:]):
+        assert max_step <= 0.5 * abs(rejected) * (1 + 1e-12), seen
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("unit_cell", UNIT_CELLS)
+def test_a_capped_retry_that_holds_goes_on(monkeypatch, unit_cell):
+    """The rejected α rises; the capped retry takes a smaller downhill α,
+    which holds.  The run goes on, and the next search is uncapped (#1223).
+    """
+    seen, caps = [], []
+    real_cap = _opt._capped_max_step
+
+    def _spy_cap(alpha0, cap):
+        caps.append(cap)
+        return real_cap(alpha0, cap)
+
+    def _hz(_phi, _dphi, phi0, _slope, **kwargs):
+        n = len(seen)
+        if n == 0:
+            alpha = -0.5 * kwargs["alpha_init"]  # uphill: the next step rejects
+        elif n == 1:
+            alpha = 0.1 * kwargs["alpha_init"]  # a short downhill step: holds
+        else:
+            seen.append(0.0)
+            return 0.0, phi0, False  # then stall out
+        seen.append(alpha)
+        return alpha, phi0 - 1.0, True
+
+    monkeypatch.setattr(_opt, "_capped_max_step", _spy_cap)
+    monkeypatch.setattr(_ls_mod, "hager_zhang_line_search", _hz)
+    history = _run(_config(unit_cell, gs_stall_recovery_retries=3))
+    assert len(seen) >= 3, seen
+    assert history["stop_reason"] == "stall_budget", history["stop_reason"]
+    # Two _capped_max_step calls per search (alpha_init and max_step).
+    per_search = caps[::2]
+    assert per_search[0] is None, caps  # the first search is uncapped
+    assert per_search[1] == 0.5 * abs(seen[0]), caps  # the retry is capped
+    assert all(c is None for c in per_search[2:]), caps  # the hold cleared it
 
 
 @pytest.mark.core

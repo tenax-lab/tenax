@@ -480,6 +480,7 @@ def _backtracking_line_search(
     c1=1e-4,
     rho=0.5,
     max_steps=8,
+    alpha_max=None,
 ):
     """Armijo backtracking line search (Python-level, not JIT-traced).
 
@@ -492,6 +493,8 @@ def _backtracking_line_search(
         c1: sufficient decrease parameter
         rho: backtracking factor
         max_steps: maximum number of backtracks
+        alpha_max: largest first step, or None for no cap (the retry after
+            an energy-rise reject, #1223)
 
     Returns:
         (new_params, new_energy, step_size)
@@ -506,6 +509,8 @@ def _backtracking_line_search(
     dir_norm = math.sqrt(max(_tree_dot(direction, direction), 1e-30))
     param_norm = math.sqrt(max(_tree_dot(params, params), 1e-30))
     alpha = min(1.0, 0.1 * param_norm / dir_norm)
+    if alpha_max is not None:
+        alpha = min(alpha, alpha_max)
 
     best_trial, best_f, best_alpha = params, energy, 0.0
     for _ in range(max_steps):
