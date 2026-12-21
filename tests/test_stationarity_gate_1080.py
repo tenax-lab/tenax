@@ -270,3 +270,89 @@ def test_the_gate_owns_the_verdict_under_warnings_as_errors(monkeypatch, unit_ce
     with pytest.raises(CTMNotConvergedError, match="stationarity gate") as ei:
         _run_strict(monkeypatch, unit_cell, 1e-3)
     assert ei.value.site == "gradient"
+
+
+@pytest.mark.parametrize(
+    ("converged", "residual", "expected"),
+    [
+        (False, 0.0, True),  # unconverged: the policy owns it, as before
+        (True, 0.7, True),  # above the gate
+        (True, 1e-6, False),  # below the gate
+        (True, float("nan"), True),  # fails closed
+        (True, None, False),  # not measured: not gated
+    ],
+)
+def test_policy_rejects_forward_inside_the_scope(converged, residual, expected):
+    import tenax.algorithms._ctm_energy_ad as _cea
+
+    with _cea.policy_owns_unconverged_forward(1e-3):
+        assert _cea._policy_rejects_forward(converged, residual) is expected
+    # Outside the scope no caller owns the verdict.
+    assert _cea._policy_rejects_forward(converged, residual) is False
+
+
+def test_the_scope_restores_the_outer_tolerance():
+    import tenax.algorithms._ctm_energy_ad as _cea
+
+    with _cea.policy_owns_unconverged_forward(1e-3):
+        with _cea.policy_owns_unconverged_forward(None):
+            assert not _cea._policy_rejects_forward(True, 0.7)
+        assert _cea._policy_rejects_forward(True, 0.7)
+    assert _cea._F3_POLICY_STATIONARITY_TOL is None
+
+
+def test_backward_warnings_are_deferred_for_a_gated_forward(monkeypatch):
+    import tenax.algorithms._ctm_energy_ad as _cea
+
+    monkeypatch.setitem(_cea._F3_LAST_DIAGNOSTICS, "forward_converged", True)
+    monkeypatch.setitem(_cea._F3_LAST_DIAGNOSTICS, "forward_stationarity_residual", 0.7)
+    with _cea.policy_owns_unconverged_forward(None):
+        assert not _cea._policy_defers_backward_warnings()
+    with _cea.policy_owns_unconverged_forward(1e-3):
+        assert _cea._policy_defers_backward_warnings()
+
+
+def _spy_scope(monkeypatch, module):
+    """Record (caller, enabled, stationarity_tol) for each policy scope."""
+    import sys
+
+    real = _opt._policy_scope
+    calls = []
+
+    def spy(enabled, stationarity_tol=None):
+        calls.append((sys._getframe(1).f_code.co_name, enabled, stationarity_tol))
+        return real(enabled, stationarity_tol)
+
+    monkeypatch.setattr(module, "_policy_scope", spy)
+    return calls
+
+
+def test_optimizer_scopes_carry_the_tolerance(monkeypatch):
+    """The site-1 gradient and the dphi probe pass ``stationarity_tol``.
+
+    The probe is called directly: with phi-only bracketing (#504) a short
+    run can accept every step without a dphi call.
+    """
+    calls = _spy_scope(monkeypatch, _opt)
+    tol = 1e3  # above any residual: the run is not gated
+    _run("2site", "raise", tol)
+    ev = _opt._AcceptedProbeEval(True, check_policy=True)
+    grads = ev.probe(
+        lambda p: jnp.sum(p**2),
+        0.1,
+        jnp.ones(3),
+        CTMConfig(chi=4, stationarity_tol=tol),
+    )
+    assert grads is not None
+    callers = {c for c, enabled, _ in calls if enabled}
+    assert {"_site1_value_and_grad", "probe"} <= callers, calls
+    assert all(t == tol for _, enabled, t in calls if enabled), calls
+
+
+def test_pess_forward_scope_carries_the_tolerance(monkeypatch):
+    import tenax.algorithms.pess_optimize as _pess
+
+    calls = _spy_scope(monkeypatch, _pess)
+    out, _ = _pess._forward_checked(lambda: 1.0, stationarity_tol=1e-3)
+    assert out == 1.0
+    assert calls == [("_forward_checked", True, 1e-3)]
