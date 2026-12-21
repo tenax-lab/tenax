@@ -108,3 +108,60 @@ def test_same_optimizer_resume_keeps_the_saved_state(tmp_path, unit_cell):
     )
     assert np.isfinite(out[-1])
     assert load_checkpoint(ckpt)["step"] == 2
+
+
+@pytest.mark.slow  # minutes: a symmetric CTM resumed across a chi bump
+@pytest.mark.parametrize("unit_cell", ["2site", "1x1"])
+def test_symmetric_resume_pads_chi_with_the_saved_charges(
+    tmp_path, monkeypatch, unit_cell
+):
+    """A chi bump after a resume pads with the restored tensors' charges.
+
+    The padding charges came from the start tensors only.  With
+    ``A_init=None`` those are dense, so a resume of a ``SymmetricTensor``
+    run padded with ``base_charges=None`` (the legacy layout), unlike the
+    run it continues.  #1267 fixes the multisite loop.
+    """
+    import warnings
+
+    from test_root_implicit_symmetric_wiring import _sym_site
+
+    import tenax.algorithms.ipeps_optimize as _opt
+    from tenax.algorithms._ctm_tensor_convergence import _get_base_charges
+    from tenax.algorithms._ctm_tensor_init import _build_double_layer_tensor
+
+    pads = []
+    real_pad = _opt.pad_dense_env_chi
+
+    def spy(env, chi, base_charges=None):
+        pads.append(None if base_charges is None else tuple(base_charges))
+        return real_pad(env, chi, base_charges=base_charges)
+
+    monkeypatch.setattr(_opt, "pad_dense_env_chi", spy)
+    A = _sym_site(2) if unit_cell == "1x1" else (_sym_site(2), _sym_site(3))
+    first = A if unit_cell == "1x1" else A[0]
+    # What an uninterrupted run pads with: the charges of the first site.
+    expected = tuple(_get_base_charges(_build_double_layer_tensor(first)))
+
+    def cfg(steps, resume):
+        return iPEPSConfig(
+            unit_cell=unit_cell,
+            max_bond_dim=2,
+            ctm=CTMConfig(chi=4),
+            gs_num_steps=steps,
+            gs_checkpoint_path=str(tmp_path),
+            gs_checkpoint_every=1,
+            gs_resume=resume,
+            su_init=False,
+            gs_conv_criterion="grad_norm",
+            gs_grad_norm_tol=1e-12,
+            gs_chi_schedule_steps=[(4, 2), (6, 5)],  # chi 4 for 2 steps, then 6
+        )
+
+    g = _heisenberg_gate()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        optimize_gs_ad(g, A, cfg(1, False))
+        assert pads == []  # premise: the bump comes after the resume
+        optimize_gs_ad(g, None, cfg(3, True))
+    assert pads and all(c == expected for c in pads), (pads, expected)

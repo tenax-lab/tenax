@@ -2653,14 +2653,18 @@ def _optimize_gs_ad_tensor(
     # charges are fixed across optimization iterations, so we compute
     # this once outside the loop. (PR #430 codex review on
     # ``_ctm_env_pad.py``.)
-    _bump_base_charges: np.ndarray | None = None
-    if ctm_cfg.chi_auto_bump or config.gs_chi_schedule_steps is not None:
-        _A_init = _params_to_A_norm(params)
-        if isinstance(_A_init, SymmetricTensor):
-            from tenax.algorithms._ctm_tensor_convergence import _get_base_charges
-            from tenax.algorithms._ctm_tensor_init import _build_double_layer_tensor
+    def _bump_charges_1s(site_params) -> np.ndarray | None:
+        if not (ctm_cfg.chi_auto_bump or config.gs_chi_schedule_steps is not None):
+            return None
+        _A_init = _params_to_A_norm(site_params)
+        if not isinstance(_A_init, SymmetricTensor):
+            return None
+        from tenax.algorithms._ctm_tensor_convergence import _get_base_charges
+        from tenax.algorithms._ctm_tensor_init import _build_double_layer_tensor
 
-            _bump_base_charges = _get_base_charges(_build_double_layer_tensor(_A_init))
+        return _get_base_charges(_build_double_layer_tensor(_A_init))
+
+    _bump_base_charges = _bump_charges_1s(params)
 
     def _get_scheduled_conv_tol(step_idx, num_steps):
         """Look up conv_tol from schedule based on step fraction."""
@@ -2760,6 +2764,10 @@ def _optimize_gs_ad_tensor(
 
         params = bundle["params"]
         best_params = bundle["best_params"]
+        # The padding charges above came from the start tensors; with
+        # A_init=None those are dense, so a symmetric checkpoint needs them
+        # again (#1269).
+        _bump_base_charges = _bump_charges_1s(params)
         best_energy = float(bundle["best_energy"])
         prev_energy = float(bundle["prev_energy"])
         # Missing key (pre-#1073 checkpoint): whether that run had just rolled
@@ -4801,19 +4809,22 @@ def _optimize_gs_ad_tensor_2site(
     # scheduled-bump (gs_chi_schedule_steps) may fire.  C4v always
     # works in dense coefficient space, so we only inspect A in the
     # non-C4v branch.
-    _bump_base_charges_2s: np.ndarray | None = None
-    if (ctm_cfg_2s.chi_auto_bump or config.gs_chi_schedule_steps is not None) and (
-        not use_c4v
-    ):
-        _A_init = A  # 2-site non-C4v: ``A`` (the first tensor); both A and B
-        # share the same bond charges in a uniform iPEPS.
-        if isinstance(_A_init, SymmetricTensor):
-            from tenax.algorithms._ctm_tensor_convergence import _get_base_charges
-            from tenax.algorithms._ctm_tensor_init import _build_double_layer_tensor
+    def _bump_charges_2s(site_params) -> np.ndarray | None:
+        if use_c4v or not (
+            ctm_cfg_2s.chi_auto_bump or config.gs_chi_schedule_steps is not None
+        ):
+            return None
+        # 2-site non-C4v: the first tensor; A and B share the same bond
+        # charges in a uniform iPEPS.
+        _A_init = site_params[0]
+        if not isinstance(_A_init, SymmetricTensor):
+            return None
+        from tenax.algorithms._ctm_tensor_convergence import _get_base_charges
+        from tenax.algorithms._ctm_tensor_init import _build_double_layer_tensor
 
-            _bump_base_charges_2s = _get_base_charges(
-                _build_double_layer_tensor(_A_init)
-            )
+        return _get_base_charges(_build_double_layer_tensor(_A_init))
+
+    _bump_base_charges_2s = _bump_charges_2s(params)
 
     # ---- Checkpoint resume ----------------------------------------
     # When gs_resume=True and a checkpoint exists at gs_checkpoint_path,
@@ -4871,6 +4882,10 @@ def _optimize_gs_ad_tensor_2site(
 
         params = bundle["params"]
         best_params = bundle["best_params"]
+        # The padding charges above came from the start tensors; with
+        # A_init=None those are dense, so a symmetric checkpoint needs them
+        # again (#1269).
+        _bump_base_charges_2s = _bump_charges_2s(params)
         best_energy = float(bundle["best_energy"])
         prev_energy = float(bundle["prev_energy"])
         # Missing key (pre-#1073 checkpoint): whether that run had just rolled
