@@ -392,6 +392,17 @@ def test_the_retry_cap_survives_checkpoint_resume(
     in phase B and needs the saved α of the pending accept."""
     calls = {"n": 0}
     _patch_uphill_accept(monkeypatch, "hager_zhang", calls)
+    # The cap itself, not ``max_step``: after a resume ``2 alpha0`` can
+    # already be below the cap (multisite), and then ``max_step`` does not
+    # show it.
+    caps = []
+    real_cap = _opt._capped_max_step
+
+    def _spy_cap(alpha0, cap):
+        caps.append(cap)
+        return real_cap(alpha0, cap)
+
+    monkeypatch.setattr(_opt, "_capped_max_step", _spy_cap)
     common = dict(
         gs_checkpoint_path=str(tmp_path / f"ckpt_{unit_cell}"),
         gs_checkpoint_every=1,
@@ -402,12 +413,13 @@ def test_the_retry_cap_survives_checkpoint_resume(
         )
     )
     assert calls["n"] == 1, calls
+    assert caps[0] is None, caps  # the first search is uncapped
     rejected = calls["caps"][0][1]
 
+    caps.clear()
     _run(_config(unit_cell, "hager_zhang", gs_num_steps=3, gs_resume=True, **common))
     assert calls["n"] == 2, calls
-    cap = calls["caps"][1][0]
-    assert cap <= 0.5 * abs(rejected) * (1 + 1e-12), calls["caps"]
+    assert caps and caps[0] == 0.5 * abs(rejected), (caps, rejected)
 
 
 def test_rise_chi_reads_the_env_under_in_ctm_growth():
