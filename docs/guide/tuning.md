@@ -184,6 +184,17 @@ See "Adjoint residual ceiling" in `docs/guide/algorithms/ipeps_ad_paths.md`.
 
 ---
 
+### `CTMConfig.stationarity_tol` (default `None`, opt-in)
+
+The CTM loop can report `converged=True` on an environment that is not a
+fixed point; the #841 stationarity residual (one more gauged CTM step's
+sup-norm change, in `history["ctm_stationarity"]`) shows it. With
+`stationarity_tol` set, a forward whose residual is above it counts as
+unconverged and goes to `on_unconverged` (#1080). Off by default, because no
+threshold is calibrated yet: read `history["ctm_stationarity"]` of a run
+first. See [the AD paths guide](algorithms/ipeps_ad_paths.md) for where it
+acts.
+
 ## Optimizer knobs
 
 ### `iPEPSConfig.gs_optimizer`

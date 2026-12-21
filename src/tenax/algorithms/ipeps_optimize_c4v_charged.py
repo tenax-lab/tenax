@@ -118,6 +118,7 @@ _CTM_IGNORED = frozenset(
         "adjoint_arnoldi_precheck",
         "adjoint_arnoldi_threshold",
         "adjoint_residual_ceiling",
+        "stationarity_tol",
         "ad_backward_method",
         "gmres_tol",
         "gmres_restart",

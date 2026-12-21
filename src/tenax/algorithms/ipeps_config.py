@@ -220,6 +220,24 @@ class CTMConfig:
                             search.  ``None`` turns the check off; a value
                             below ``gmres_tol`` raises ``ValueError``.
                             Read by the fused implicit-AD engine only.
+        stationarity_tol:   Opt-in gate on the #841 stationarity residual,
+                            the sup-norm change of the environment under one
+                            more gauged CTM step (#1080).  The loop can report
+                            converged while this residual is large, and the
+                            implicit-AD gradient is then not valid.  When
+                            set, a forward whose residual is above it (or
+                            NaN) counts as unconverged and goes to
+                            ``on_unconverged``.  ``None`` (default) turns the
+                            gate off: the residual is gauge-sensitive
+                            (#841, #983) and no threshold is calibrated yet.
+                            Must be ``None`` or a finite number ``> 0``
+                            (``ValueError`` otherwise).  Read where the
+                            residual is measured: the fused implicit-AD
+                            gradient forward and Hager-Zhang dphi probes of
+                            ``optimize_gs_ad`` (1x1, 2-site, multisite) and
+                            the PESS optimizers.  Explicit AD, the
+                            root-implicit engines and the charged C4v path
+                            do not act on it.
     """
 
     chi: int = 20
@@ -525,6 +543,19 @@ class CTMConfig:
     # fused implicit-AD engine only.  Appended at the end to preserve
     # positional CTMConfig ABI.
     adjoint_residual_ceiling: float | None = 1.0
+    # Opt-in gate on the #841 stationarity residual (#1080): the sup-norm
+    # change of the environment under one more gauged CTM step.  The loop can
+    # report converged=True while this residual is large (about 0.7 seen),
+    # and the implicit-AD gradient is then not valid.  When set, a forward
+    # whose residual is above it (or NaN) counts as unconverged and goes to
+    # ``on_unconverged``.  None (default) keeps the gate off: the residual is
+    # gauge-sensitive (#841, #983) and no threshold is calibrated yet.  Read
+    # where the residual is measured: the fused implicit-AD gradient forward
+    # and line-search dphi probes of optimize_gs_ad (1x1, 2-site, multisite)
+    # and the PESS optimizers.  Explicit AD and the root-implicit engines do
+    # not measure it, so the gate does not act there.  Appended at the end to
+    # preserve positional CTMConfig ABI.
+    stationarity_tol: float | None = None
 
     def effective_forward_gauge(self, *, implicit_ad: bool) -> str:
         """This config's concrete gauge on an (implicit / other) AD path.
@@ -569,6 +600,15 @@ class CTMConfig:
             raise ValueError(
                 f"CTMConfig.on_unconverged must be 'raise' or 'warn', "
                 f"got {self.on_unconverged!r}"
+            )
+        if self.stationarity_tol is not None and not (
+            isinstance(self.stationarity_tol, int | float)
+            and not isinstance(self.stationarity_tol, bool)
+            and 0.0 < float(self.stationarity_tol) < float("inf")
+        ):
+            raise ValueError(
+                f"CTMConfig.stationarity_tol must be None or a finite number "
+                f"> 0, got {self.stationarity_tol!r}"
             )
         valid_modes = {
             None,

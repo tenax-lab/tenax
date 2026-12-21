@@ -414,6 +414,7 @@ _FILE_MARKERS = {
     # The chi-convergence example's provenance gate (#938 round 2): pre-#938
     # outdirs must be refused, not resumed. File ops + one path-load, seconds.
     "test_chi_convergence_provenance.py": "core",
+    "test_stationarity_gate_1080.py": "core",
     # #776: the D=8 driver does not wait out a wrong device class; no jax (~1 s).
     "test_d8_ineligible_gpu_776.py": "core",
     # #793: one publish rule for the showcase energies; no jax (~2 s).

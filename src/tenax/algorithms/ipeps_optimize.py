@@ -308,17 +308,24 @@ def _restore_chi_kwargs(ctm_cfg) -> dict:
     }
 
 
-def _gradient_forward_info(d: dict):
+def _gradient_forward_info(d: dict, stationarity_tol: float | None = None):
     """``GradientForwardInfo`` from implicit-AD forward diagnostics ``d``.
 
     None when ``d`` has no ``forward_converged`` key (no forward wrote one).
+    With ``stationarity_tol`` set, a converged forward whose measured #841
+    residual fails it reads as unconverged (#1080); a forward that did not
+    measure the residual (no ``forward_stationarity_residual`` key) is not
+    gated.
     """
-    from tenax.algorithms._ctm_convergence_policy import GradientForwardInfo
+    from tenax.algorithms._ctm_convergence_policy import (
+        GradientForwardInfo,
+        apply_stationarity_gate,
+    )
 
     if "forward_converged" not in d:
         return None
     nan = float("nan")
-    return GradientForwardInfo(
+    info = GradientForwardInfo(
         converged=bool(d["forward_converged"]),
         iterations=int(d.get("forward_iterations", -1)),
         sv_diff=float(d.get("forward_sv_diff", nan)),
@@ -327,14 +334,19 @@ def _gradient_forward_info(d: dict):
         stationarity_threshold=d.get("forward_stationarity_threshold"),
         step_multiplier=float(d.get("forward_step_multiplier", nan)),
     )
+    return apply_stationarity_gate(
+        info, stationarity_tol, "forward_stationarity_residual" in d
+    )
 
 
-def _policy_scope(enabled: bool):
+def _policy_scope(enabled: bool, stationarity_tol: float | None = None):
     """Scope a forward whose convergence verdict the caller acts on (#1059).
 
     Inside it the implicit-AD forward defers its #841 stationarity warning
     for an unconverged loop, so a caller promoting warnings to errors gets
     the policy's ``CTMNotConvergedError`` rather than the legacy warning.
+    With ``stationarity_tol`` (#1080) it does the same for a converged
+    forward that fails the stationarity gate.
     """
     import contextlib
 
@@ -342,7 +354,7 @@ def _policy_scope(enabled: bool):
 
     if not enabled:
         return contextlib.nullcontext()
-    return _cea.policy_owns_unconverged_forward()
+    return _cea.policy_owns_unconverged_forward(stationarity_tol)
 
 
 def _site1_forward_info(
@@ -375,7 +387,7 @@ def _site1_forward_info(
         if diagnostics is not None
         else _cea.get_last_implicit_ad_diagnostics()
     )
-    info = _gradient_forward_info(d)
+    info = _gradient_forward_info(d, ctm_cfg.stationarity_tol)
     if info is None:
         return None
     ok = check_ctm_converged(
@@ -426,7 +438,7 @@ def _site1_value_and_grad(loss_fn, params, *, enabled: bool, step_index: int, ct
     """
     from tenax.algorithms.ad_utils import CTMRGGradientError
 
-    with _policy_scope(enabled):
+    with _policy_scope(enabled, ctm_cfg.stationarity_tol):
         try:
             return jax.value_and_grad(loss_fn)(params)
         except CTMRGGradientError:
@@ -629,7 +641,7 @@ def _probe_forward_rejected(diag: dict, ctm_cfg) -> bool:
     """
     from tenax.algorithms._ctm_convergence_policy import check_ctm_converged
 
-    info = _gradient_forward_info(diag)
+    info = _gradient_forward_info(diag, ctm_cfg.stationarity_tol)
     if info is None or info.converged:
         return False
     if ctm_cfg.on_unconverged == "raise":
@@ -744,7 +756,7 @@ class _AcceptedProbeEval:
         # stationarity warning for an unconverged loop to us.
         from tenax.algorithms.ad_utils import CTMRGGradientError
 
-        with _policy_scope(self._check_policy):
+        with _policy_scope(self._check_policy, cfg.stationarity_tol):
             try:
                 energy, grads = jax.value_and_grad(loss_fn)(trial)
             except CTMRGGradientError:
@@ -1473,7 +1485,7 @@ def optimize_gs_ad(
     ``adjoint_method``, ``adjoint_chain_rule``, ``adjoint_degen_tol``,
     ``adjoint_diag_shift``, ``adjoint_arnoldi_precheck``,
     ``adjoint_arnoldi_threshold``, ``adjoint_residual_ceiling``,
-    ``ad_backward_method``, ``gmres_tol``,
+    ``stationarity_tol``, ``ad_backward_method``, ``gmres_tol``,
     ``gmres_restart``, ``gmres_maxiter``, ``gmres_precondition``,
     ``ad_regularize_svd``, ``min_iter``, ``renormalize``,
     ``plateau_patience``, ``probe_max_iter`` or ``probe_conv_tol``, nor the
