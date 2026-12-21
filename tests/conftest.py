@@ -892,6 +892,7 @@ _FILE_MARKERS = {
     "test_ipeps_history_lengths_1082.py": "algorithm",
     "test_ctm_warning_dedupe_1083.py": "algorithm",
     "test_ipeps_checkpoint_resume.py": "algorithm",  # 134s / 6
+    "test_resume_optimizer_reinit.py": "core",
     "test_ipeps_u1sz.py": "algorithm",
     "test_metric_precond.py": "algorithm",  # 59s / 9
     "test_reduced_corner_qr.py": "algorithm",
