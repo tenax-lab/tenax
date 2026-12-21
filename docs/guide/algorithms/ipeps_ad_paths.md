@@ -1482,8 +1482,11 @@ do not measure it, so the gate does not act there.
 
 **Coverage.** All of this applies to the fused-CTM implicit-AD optimizers for
 `unit_cell="1x1"` and `"2site"`, and for multisite `Lattice` unit cells
-(#1228, #1244), with one difference on multisite: it refuses
-`gs_checkpoint_path`, so a raise there leaves no checkpoint (#1245). With explicit AD (`gs_implicit_ad=False`)
+(#1228, #1244). All three write `ckpt.last.pkl` before a re-raise when
+`gs_checkpoint_path` is set; multisite does so since #1245. A multisite
+resume is refused if the lattice's site order, bonds or neighbour map
+changed, because the saved per-site tensors and environments follow that
+order. With explicit AD (`gs_implicit_ad=False`)
 the fused gradient forward is checked as well (#1084), on the residual of its
 last differentiated sweep; see Path 1 for its converged warmup. Split CTM
 (`fuse_virtual_legs=False`) does not check convergence yet. Where a forward is

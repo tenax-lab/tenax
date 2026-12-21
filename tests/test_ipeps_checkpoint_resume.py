@@ -239,38 +239,36 @@ def test_resume_with_missing_checkpoint_raises(tmp_path):
 
 
 @pytest.mark.core
-def test_checkpoint_path_allows_1site_rejects_lattice():
-    """1-site (incl. CG) checkpointing is now wired; generic Lattice
-    multisite still raises NotImplementedError."""
+def test_checkpoint_path_allows_1site_and_lattice(tmp_path):
+    """1-site (incl. CG) and generic Lattice multisite (#1245) checkpointing
+    are wired: neither raises NotImplementedError on the guard."""
     from tenax.core.lattice import Lattice, checkerboard
 
     gate = _heisenberg_gate()
-    # 1-site no longer raises NotImplementedError on the guard. 0 steps -> returns fast.
+    # 0 steps -> returns fast.
     cfg_1site = iPEPSConfig(
         unit_cell="1x1",
         max_bond_dim=2,
         ctm=CTMConfig(chi=4),
         gs_num_steps=0,
-        gs_checkpoint_path="/tmp/ckpt_guard_1site",
+        gs_checkpoint_path=str(tmp_path / "ckpt_guard_1site"),
         gs_c4v=False,
         su_init=False,
         gs_conv_criterion="grad_norm",
     )
     optimize_gs_ad(gate, None, cfg_1site)  # must NOT raise NotImplementedError
 
-    # generic Lattice multisite is still guarded
     lat = checkerboard()  # minimal valid 2-tensor lattice
     assert isinstance(lat, Lattice)
     cfg_multi = iPEPSConfig(
         unit_cell=lat,
         max_bond_dim=2,
         ctm=CTMConfig(chi=4),
-        gs_num_steps=1,
-        gs_checkpoint_path="/tmp/ckpt_guard_lattice",
+        gs_num_steps=0,
+        gs_checkpoint_path=str(tmp_path / "ckpt_guard_lattice"),
         su_init=False,
     )
-    with pytest.raises(NotImplementedError, match="Lattice|multisite"):
-        optimize_gs_ad(gate, None, cfg_multi)
+    optimize_gs_ad(gate, None, cfg_multi)  # must NOT raise NotImplementedError
 
 
 @pytest.mark.core

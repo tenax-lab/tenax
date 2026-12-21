@@ -36,6 +36,7 @@ is allowed to differ with a warning.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import os
 import pickle
@@ -141,22 +142,19 @@ def _config_to_dict(config: Any) -> dict:
     snapshot picklable and comparable; the live ``cg_gates`` is re-supplied
     from ``config`` on resume.
 
-    Known limitations (unreachable in the 2-site-only scope wired in
-    PR #497; relevant to multisite follow-ups):
-
-    * ``unit_cell=Lattice(...)`` — ``Lattice.neighbor_map`` is a
-      ``MappingProxyType`` set in ``Lattice.__post_init__``; ``asdict``
-      deepcopies through it and raises
-      ``TypeError: cannot pickle 'mappingproxy' object``.  Fix when the
-      multisite path is wired: convert ``neighbor_map`` to a plain dict
-      before snapshotting (or store a stable Lattice identifier).
-
-    This path is currently blocked by the dispatch guard at
-    ``optimize_gs_ad`` (``ipeps_optimize.py``), which raises
-    ``NotImplementedError`` if ``gs_checkpoint_path`` is set with a
-    non-``"2site"`` ``unit_cell``.  See PR #497 review threads.
+    A ``unit_cell=Lattice(...)`` (multisite path, #1245) is replaced by
+    ``_lattice_snapshot``: ``Lattice.neighbor_map`` is a
+    ``MappingProxyType``, which ``asdict`` cannot deepcopy or pickle.  The
+    snapshot keeps the site order, the bonds and the neighbour map, so
+    ``validate_config`` refuses a resume on a different geometry
+    (``unit_cell`` is a fatal field).
     """
     if is_dataclass(config):
+        from dataclasses import replace as _dc_replace
+
+        from tenax.core.lattice import Lattice
+
+        snap = config
         cg = getattr(config, "cg_gates", None)
         if cg is not None:
             # cg_gates holds jnp.ndarray fields + callables (map_fn/init_fn):
@@ -164,14 +162,35 @@ def _config_to_dict(config: Any) -> dict:
             # "truth value of an array".  Replace it with a hashable array
             # fingerprint so the snapshot is picklable and comparable; the
             # live cg_gates is re-supplied from `config` on resume.
-            from dataclasses import replace as _dc_replace
-
             snap = _dc_replace(
-                config, cg_gates=("__cg_gates_fp__", cg_gates_fingerprint(cg))
+                snap, cg_gates=("__cg_gates_fp__", cg_gates_fingerprint(cg))
             )
-            return asdict(snap)
-        return asdict(config)
+        unit_cell = getattr(config, "unit_cell", None)
+        if isinstance(unit_cell, Lattice):
+            # Not ``replace``: that re-runs ``__post_init__``, which refuses a
+            # unit_cell that is neither a name nor a Lattice.
+            snap = copy.copy(snap)
+            object.__setattr__(snap, "unit_cell", _lattice_snapshot(unit_cell))
+        return asdict(snap)
     return dict(config)
+
+
+def _lattice_snapshot(lattice: Any) -> tuple:
+    """Return a picklable, comparable copy of a ``Lattice``'s geometry.
+
+    The site order is kept: it fixes each site's coordinate and its slot in
+    the optimizer's parameter tuple.  Each site's neighbour map is sorted by
+    direction so that two equal maps always give equal snapshots.
+    """
+    return (
+        "__lattice__",
+        tuple(lattice.sites),
+        tuple((b.site_i, b.site_j, b.direction) for b in lattice.bonds),
+        tuple(
+            (site, tuple(sorted(lattice.neighbor_map[site].items())))
+            for site in lattice.sites
+        ),
+    )
 
 
 def save_checkpoint(
