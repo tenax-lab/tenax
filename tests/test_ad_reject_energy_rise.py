@@ -376,18 +376,32 @@ def test_guard_state_survives_checkpoint_resume(
 
 
 @pytest.mark.core
+@pytest.mark.parametrize(
+    "steps_a",
+    [
+        pytest.param(2, id="saved-cap"),  # phase A ends on the reject's rollback
+        pytest.param(1, id="saved-alpha"),  # phase A ends on the pending accept
+    ],
+)
 @pytest.mark.parametrize("unit_cell", ["1x1", "2site"])
-def test_the_retry_cap_survives_checkpoint_resume(monkeypatch, tmp_path, unit_cell):
-    """Phase A accepts (uphill) and rejects, then ends on the rollback.
-    Phase B's first line search is the retry: it must carry the saved cap,
-    half the rejected α (#1223)."""
+def test_the_retry_cap_survives_checkpoint_resume(
+    monkeypatch, tmp_path, unit_cell, steps_a
+):
+    """Phase A accepts (uphill), and with 2 steps also rejects.  Phase B's
+    first line search is the retry: it must carry the cap, half the rejected
+    α (#1223).  ``saved-cap`` needs the saved cap; ``saved-alpha`` rejects
+    in phase B and needs the saved α of the pending accept."""
     calls = {"n": 0}
     _patch_uphill_accept(monkeypatch, "hager_zhang", calls)
     common = dict(
         gs_checkpoint_path=str(tmp_path / f"ckpt_{unit_cell}"),
         gs_checkpoint_every=1,
     )
-    _run(_config(unit_cell, "hager_zhang", gs_num_steps=2, gs_resume=False, **common))
+    _run(
+        _config(
+            unit_cell, "hager_zhang", gs_num_steps=steps_a, gs_resume=False, **common
+        )
+    )
     assert calls["n"] == 1, calls
     rejected = calls["caps"][0][1]
 
