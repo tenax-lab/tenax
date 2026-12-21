@@ -1161,8 +1161,10 @@ class iPEPSConfig:
     # loads ``ckpt.last.pkl`` at startup, validates config compat (a change
     # of ``max_bond_dim``, ``unit_cell``, ``gs_c4v``, ``gs_implicit_ad`` or
     # ``gs_recipe`` is refused, #794; others warn), and resumes from the
-    # saved step.  Currently wired for the 2-site
-    # path only (``unit_cell="2site"``); other paths raise
+    # saved step.  Wired for ``unit_cell="2site"``, ``"1x1"`` (incl.
+    # ``cg_gates``) and a multisite ``Lattice`` (#1245; a resume on a
+    # different site order, bond list or neighbour map is refused).  The
+    # dense C4v-reference and charged C4v paths raise
     # ``NotImplementedError`` if a path is set.
     gs_checkpoint_path: str | None = None
     gs_checkpoint_every: int = 10

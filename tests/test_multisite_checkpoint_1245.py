@@ -1,0 +1,189 @@
+"""Checkpoint and resume on a multisite ``Lattice`` unit cell (#1245).
+
+``optimize_gs_ad`` refused ``gs_checkpoint_path`` on a ``Lattice``.  The
+multisite loop now has the 2-site lifecycle: it saves per-site params and
+envs, resumes from them, refuses a resume on a changed gate, recipe or
+lattice geometry, and writes ``ckpt.last.pkl`` before a CTM re-raise.
+"""
+
+from __future__ import annotations
+
+import pickle
+import warnings
+
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from tenax.algorithms._checkpoint import (
+    _config_to_dict,
+    load_checkpoint,
+    validate_config,
+)
+from tenax.algorithms.ipeps_config import CTMConfig, iPEPSConfig
+from tenax.algorithms.ipeps_optimize import optimize_gs_ad
+from tenax.core.lattice import Bond, Lattice, checkerboard
+
+
+def _heisenberg_gate(jz=1.0):
+    sx = 0.5 * jnp.array([[0.0, 1.0], [1.0, 0.0]])
+    sy = 0.5 * jnp.array([[0.0, -1j], [1j, 0.0]])
+    sz = 0.5 * jnp.array([[1.0, 0.0], [0.0, -1.0]])
+    return (
+        jnp.einsum("ij,kl->ikjl", sx, sx)
+        + jnp.einsum("ij,kl->ikjl", sy, sy)
+        + jz * jnp.einsum("ij,kl->ikjl", sz, sz)
+    ).real
+
+
+def _swapped_checkerboard():
+    """The checkerboard with its two sites listed in the other order."""
+    lat = checkerboard()
+    return Lattice(
+        sites=tuple(reversed(lat.sites)),
+        bonds=lat.bonds,
+        neighbor_map={k: dict(v) for k, v in lat.neighbor_map.items()},
+    )
+
+
+def _square_2x2():
+    """A 4-site 2x2 square cell: a different geometry from the checkerboard."""
+    nm = {
+        "a": {"left": "b", "right": "b", "top": "c", "bottom": "c"},
+        "b": {"left": "a", "right": "a", "top": "d", "bottom": "d"},
+        "c": {"left": "d", "right": "d", "top": "a", "bottom": "a"},
+        "d": {"left": "c", "right": "c", "top": "b", "bottom": "b"},
+    }
+    bonds = (
+        Bond("a", "b", "horizontal"),
+        Bond("c", "d", "horizontal"),
+        Bond("a", "c", "vertical"),
+        Bond("b", "d", "vertical"),
+    )
+    return Lattice(sites=("a", "b", "c", "d"), bonds=bonds, neighbor_map=nm)
+
+
+def _cfg(ckpt, *, steps, resume=False, lattice=None, **kw):
+    return iPEPSConfig(
+        unit_cell=checkerboard() if lattice is None else lattice,
+        max_bond_dim=2,
+        ctm=CTMConfig(chi=4),
+        gs_num_steps=steps,
+        gs_checkpoint_path=ckpt,
+        gs_checkpoint_every=1,
+        gs_resume=resume,
+        su_init=False,
+        gs_conv_criterion="grad_norm",
+        gs_grad_norm_tol=1e-12,
+        **kw,
+    )
+
+
+def _run(cfg, gate=None):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return optimize_gs_ad(_heisenberg_gate() if gate is None else gate, None, cfg)
+
+
+# ---------------------------------------------------------------------------
+# Config snapshot of a Lattice (fast, no optimizer)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.core
+def test_lattice_config_snapshot_pickles_and_compares():
+    d1 = _config_to_dict(_cfg("/x", steps=1))
+    d2 = _config_to_dict(_cfg("/x", steps=1))
+    pickle.dumps(d1)  # raised on the raw mappingproxy before #1245
+    assert d1["unit_cell"] == d2["unit_cell"]
+    assert d1["unit_cell"][0] == "__lattice__"
+    validate_config(d1, _cfg("/x", steps=1))  # same lattice: accepted
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("other", [_swapped_checkerboard, _square_2x2])
+def test_validate_config_refuses_a_changed_lattice(other):
+    saved = _config_to_dict(_cfg("/x", steps=1))
+    with pytest.raises(ValueError, match="unit_cell"):
+        validate_config(saved, _cfg("/x", steps=1, lattice=other()))
+
+
+@pytest.mark.core
+def test_snapshot_sees_a_changed_neighbour():
+    """Same sites and bonds, one different neighbour: still a different cell."""
+    lat = _square_2x2()
+    nm = {k: dict(v) for k, v in lat.neighbor_map.items()}
+    nm["a"]["top"], nm["a"]["bottom"] = "b", "b"
+    changed = Lattice(sites=lat.sites, bonds=lat.bonds, neighbor_map=nm)
+    a = _config_to_dict(_cfg("/x", steps=1, lattice=lat))["unit_cell"]
+    b = _config_to_dict(_cfg("/x", steps=1, lattice=changed))["unit_cell"]
+    assert a != b
+
+
+# ---------------------------------------------------------------------------
+# Optimizer: save, resume and refusals
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.core
+def test_multisite_writes_and_resumes(tmp_path):
+    ck = str(tmp_path / "ck")
+    _, _, E_a = _run(_cfg(ck, steps=2))
+    bundle = load_checkpoint(ck)
+    assert bundle is not None and bundle["step"] == 1
+    assert len(bundle["params"]) == 2  # one tensor per lattice site
+    assert set(bundle["env_cache"]["envs"]) == {(0, 0), (1, 0)}
+    assert (tmp_path / "ck" / "ckpt.best.pkl").exists()
+
+    _, _, E_b = _run(_cfg(ck, steps=4, resume=True))
+    assert load_checkpoint(ck)["step"] == 3  # continued, not restarted
+    assert E_b <= E_a + 1e-6, (E_a, E_b)
+
+
+@pytest.mark.core
+def test_resumed_run_matches_an_uninterrupted_one(tmp_path):
+    """2 steps + resume to 4 lands where 4 straight steps land.
+
+    Not bit-exact: the resumed step recomputes the gradient that the straight
+    run reuses from its accepted line-search probe, from a different warm
+    start.  2-site, wired since #497, differs by 4e-9 in energy here and
+    multisite by 1e-8 (tensors 9e-9 and 1.5e-7), so the tolerances sit 10x
+    above that.
+    """
+    straight = str(tmp_path / "straight")
+    split = str(tmp_path / "split")
+    _run(_cfg(straight, steps=4))
+    _run(_cfg(split, steps=2))
+    _run(_cfg(split, steps=4, resume=True))
+    a, b = load_checkpoint(straight), load_checkpoint(split)
+    assert a["step"] == b["step"] == 3
+    assert abs(a["best_energy"] - b["best_energy"]) < 1e-7, (
+        a["best_energy"],
+        b["best_energy"],
+    )
+    for pa, pb in zip(a["params"], b["params"], strict=True):
+        np.testing.assert_allclose(
+            np.asarray(pa.todense()), np.asarray(pb.todense()), atol=2e-6
+        )
+
+
+@pytest.mark.core
+def test_resume_refuses_a_different_gate(tmp_path):
+    ck = str(tmp_path / "ck")
+    _run(_cfg(ck, steps=1))
+    with pytest.raises(ValueError, match="hamiltonian gate has changed"):
+        _run(_cfg(ck, steps=2, resume=True), gate=_heisenberg_gate(jz=0.5))
+
+
+@pytest.mark.core
+def test_resume_refuses_a_different_lattice(tmp_path):
+    ck = str(tmp_path / "ck")
+    _run(_cfg(ck, steps=1))
+    with pytest.raises(ValueError, match="unit_cell"):
+        _run(_cfg(ck, steps=2, resume=True, lattice=_swapped_checkerboard()))
+
+
+@pytest.mark.core
+def test_resume_refuses_a_missing_checkpoint(tmp_path):
+    with pytest.raises(FileNotFoundError, match="no checkpoint found"):
+        _run(_cfg(str(tmp_path / "none"), steps=1, resume=True))

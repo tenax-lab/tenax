@@ -214,17 +214,15 @@ def _init(unit_cell):
 
 @pytest.mark.parametrize("unit_cell", ["2site", "1x1", "multisite"])
 def test_site1_raises_and_checkpoints(unit_cell, tmp_path):
-    # Multisite refuses gs_checkpoint_path (NotImplementedError); the raise
-    # is what #1228 adds there.
-    ckpt = None if unit_cell == "multisite" else str(tmp_path / "ck")
+    # Multisite checkpoints since #1245, so it flushes before the re-raise too.
+    ckpt = str(tmp_path / "ck")
     cfg = _cfg(unit_cell, "raise", ckpt=ckpt)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
         with pytest.raises(CTMNotConvergedError) as ei:
             _opt.optimize_gs_ad(_heisenberg_gate(), _init(unit_cell), cfg)
     assert ei.value.site == "gradient"
-    if ckpt is not None:
-        assert (tmp_path / "ck" / "ckpt.last.pkl").exists()
+    assert (tmp_path / "ck" / "ckpt.last.pkl").exists()
     # Final-review I3: the loop's own sweep count and sv_diff, not "n/a" and
     # not the #841 residual; the residual comes separately with its threshold.
     msg = str(ei.value)
