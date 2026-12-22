@@ -45,6 +45,7 @@ from tenax.algorithms._ctm_hold import (
     HoldResult,
     hold_test,
 )
+from tenax.algorithms._ctm_projector_align import SWEEP_ORDER, align_direction
 from tenax.algorithms._ctm_tensor_init import (
     CTMTensorEnv,
     _build_double_layer_tensor,
@@ -361,6 +362,7 @@ def _ctm_tensor_sweep_multisite(
     recipe: str = "2x2",
     device_mesh=None,
     chunk_size: int | None = None,
+    align_projectors: bool = False,
 ) -> tuple[dict[Coord, CTMTensorEnv], jax.Array, jax.Array]:
     """One full multisite CTM sweep over all sites and directions.
 
@@ -385,6 +387,13 @@ def _ctm_tensor_sweep_multisite(
                         ``"1x1"`` — use the legacy 1x1 (single-site enlarged
                         corner) projector pair.  Available for backward
                         compatibility / regression bisection.
+        align_projectors:  ``recipe="2x2"`` only.  After each direction,
+                        rotate the bonds it created onto ``envs`` (one
+                        polar factor per bond family; see
+                        :mod:`tenax.algorithms._ctm_projector_align`), so a
+                        state with degenerate corner values has an
+                        element-wise fixed point (#1136).  A gauge choice:
+                        the energy and every RDM are unchanged.
 
     Returns:
         ``(envs, max_eps, max_smallest_S)`` — updated per-coord env dict,
@@ -481,7 +490,11 @@ def _ctm_tensor_sweep_multisite(
         # direction would see partially-updated env tensors used to build
         # the plaquette (a stale-projector vs fresh-absorbed inconsistency
         # known to destabilise multisite CTM convergence).
-        for direction in ("left", "top", "right", "bottom"):
+        # The alignment reference is the sweep's input: a corner is final
+        # only after its second move, and must match the input then.
+        envs_start = dict(envs)
+        # ``SWEEP_ORDER`` is the order ``align_direction`` relies on.
+        for direction in SWEEP_ORDER:
             envs_old = dict(envs)
             # Phase 1: precompute projector pairs anchored at every cell.
             # ``_compute_plaquette_projector_pair`` returns
@@ -620,6 +633,8 @@ def _ctm_tensor_sweep_multisite(
                     new_envs[s_dst] = envs_old[s_dst]._replace(
                         C4=C4_new, T3=T3_new, C3=C3_new
                     )
+            if align_projectors:
+                new_envs = align_direction(new_envs, envs_start, neighbors, direction)
             envs = new_envs
     else:
         raise ValueError(f"Unknown CTM recipe {recipe!r}: expected '1x1' or '2x2'.")

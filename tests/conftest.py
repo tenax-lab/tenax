@@ -917,6 +917,13 @@ _FILE_MARKERS = {
     # #1264: Anderson acceleration of the forward CTM.  Synthetic maps and
     # spies only, no CTM converges; a few seconds for the file.
     "test_ctm_anderson_1264.py": "core",
+    # #1136: projector alignment of the 2x2 sweep.  ``core``: the mechanism
+    # (a known gauge plus tensor signs must be undone; what may and may not
+    # pin a family), D=2 chi=6 envs and single sweeps, ~35s CPU.
+    "test_ctm_projector_align_1136.py": "core",
+    # The degenerate D=3 state end to end: SU, 2 x 250 sweeps, a converged
+    # loop, an implicit-AD forward and one gradient, ~2 min CPU.
+    "test_ctm_projector_align_degenerate_1136.py": "algorithm",
     # PESS losses hand ctm_mixing to ctm_energy_implicit (#1060, Codex on
     # #1069).  Spy on the energy entry point; no CTM runs, ~3s for the file.
     "test_pess_loss_threads_mixing.py": "core",
