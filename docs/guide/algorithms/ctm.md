@@ -201,7 +201,7 @@ residual, no other change:
 
 | state | plain bond_phase loop | aligned |
 |---|---|---|
-| D=3 χ=16 SU (400 steps) | 0.64 after 1000 sweeps | below 1e-13 at sweep 58, 2.3e-14 max over sweeps 180-199 |
+| D=3 χ=16 SU (400 steps) | 0.64 after 1000 sweeps | below 1e-13 at sweep 57; at most 1.2e-14 over the last 20 of 200 sweeps |
 | D=3 χ=8 SU (100 steps) | 0.63 after 250 sweeps (best 7e-9) | 1.0e-14 after 250 sweeps |
 
 ``V`` is a gauge choice: the energy and every RDM are unchanged, and ``V``

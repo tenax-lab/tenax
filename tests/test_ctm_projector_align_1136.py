@@ -107,19 +107,23 @@ def ferm_2site():
     return sites, _anchored(_sweep(sites, envs, 12))
 
 
-def _sector_unitary(t, label, rng):
-    """A random orthogonal matrix on ``label``'s chi leg, block-diagonal by charge."""
+def _sector_unitary(t, label, rng, complex_=False):
+    """A random unitary on ``label``'s chi leg, block-diagonal by charge."""
     idx = _index_by_label(t, label)
     q = getattr(idx, "charges", None)
     q = np.zeros(idx.dim, np.int64) if q is None else np.asarray(q)
-    V = np.zeros((idx.dim, idx.dim))
+    V = np.zeros((idx.dim, idx.dim), dtype=complex if complex_ else float)
     for qv in np.unique(q):
         sel = np.where(q == qv)[0]
-        V[np.ix_(sel, sel)] = np.linalg.qr(rng.normal(size=(len(sel), len(sel))))[0]
+        n = len(sel)
+        X = rng.normal(size=(n, n))
+        if complex_:
+            X = X + 1j * rng.normal(size=(n, n))
+        V[np.ix_(sel, sel)] = np.linalg.qr(X)[0]
     return V
 
 
-def _gauged(envs, direction, rng, fields=None, signs=True):
+def _gauged(envs, direction, rng, fields=None, signs=True, complex_=False):
     """``envs`` with a random family gauge on ``direction``'s bonds.
 
     Out-legs get ``V``, in-legs ``conj(V)`` (an exact gauge), then each
@@ -134,7 +138,9 @@ def _gauged(envs, direction, rng, fields=None, signs=True):
     leg_V = {}
     for fam in families:
         c0, lab0 = fam[0]
-        V = _sector_unitary(getattr(envs[c0], _BOND_LABEL_FIELD[lab0]), lab0, rng)
+        V = _sector_unitary(
+            getattr(envs[c0], _BOND_LABEL_FIELD[lab0]), lab0, rng, complex_
+        )
         for c, lab in fam:
             leg_V[(c, lab)] = V if lab in _BOND_OUT_LABELS else V.conj()
     out = {}
@@ -147,7 +153,12 @@ def _gauged(envs, direction, rng, fields=None, signs=True):
                 continue
             t = getattr(e, f)
             labs = tuple(i.label for i in t.indices)
-            sign = rng.choice([-1.0, 1.0]) if signs else 1.0
+            if not signs:
+                sign = 1.0
+            elif complex_:
+                sign = np.exp(2j * np.pi * rng.uniform())
+            else:
+                sign = rng.choice([-1.0, 1.0])
             new = []
             for _bk, blk, pos in _bond_blocks(t):
                 g = blk
@@ -203,6 +214,18 @@ def test_a_family_gauge_with_tensor_signs_is_undone(
     new = _gauged(ref, direction, rng)
     fields = {_BOND_LABEL_FIELD[lab] for lab in _DIRECTION_LABELS[direction]}
     assert _diff(new, ref, fields) > 1e-2  # the gauge is not trivial
+    assert _diff(align_direction(new, ref, NB, direction), ref, fields) < 1e-12
+
+
+@pytest.mark.parametrize("direction", SWEEP_ORDER)
+def test_a_complex_gauge_with_tensor_phases_is_undone(direction, dense_2site):
+    """Complex ``V`` (``V`` on out-legs, ``conj(V)`` on in-legs) and one unit
+    phase per tensor: the in-leg conjugation must match."""
+    _sites, ref = dense_2site
+    rng = np.random.default_rng(100 + SWEEP_ORDER.index(direction))
+    new = _gauged(ref, direction, rng, complex_=True)
+    fields = {_BOND_LABEL_FIELD[lab] for lab in _DIRECTION_LABELS[direction]}
+    assert _diff(new, ref, fields) > 1e-2
     assert _diff(align_direction(new, ref, NB, direction), ref, fields) < 1e-12
 
 
