@@ -325,25 +325,22 @@ resets the environment, and clears the L-BFGS / CG / optax state.
   the two energies are not comparable then. With
   `ctmrg_heuristic_increase_chi=True`, the chi of the CTM environment is
   compared (the CTM grows it without changing `CTMConfig.chi`).
-- The step after a rollback is the retry. Its line search starts from
-  `best_params` with a cold environment and no history, so it can take a
-  different step. If the energy rises on the retry too, the run stops and
-  returns `best_params` (`history["stop_reason"]` is
-  `"energy_rise_retry"`): a further rollback restores the same start, so
-  the next retry repeats the step (#1220). If the retry makes no line
-  search (for example, it converges and the chi schedule moves to the
-  next stage), the next accept is a new attempt again. In the D=3 C4v run of #1219
-  at chi=32 (CPU), rejects 3 to 6 repeated reject 2 (the same φ0, α and
-  rise, +5.657e-11): 8 steps, about 6 min, that this rule skips. That
-  rise is CTM noise, below the threshold of #1224, so these rejects no
-  longer occur at the default `conv_tol`.
+- The step after a rollback is the retry. It starts from `best_params`
+  with a cold environment and no history, so without a change it would
+  take the rejected step again: in the D=3 C4v run of #1219 at chi=32
+  (CPU), rejects 3 to 6 repeated reject 2 (the same φ0, α and rise,
+  +5.657e-11). So the retry's line search is capped at half the rejected
+  α (#1223): the Hager-Zhang `max_step`, and the first Armijo step. Each
+  further reject halves the cap again, and an accept that keeps its
+  decrease removes it. (That #1219 rise is CTM noise, below the threshold
+  of #1224, so those rejects no longer occur at the default `conv_tol`.)
 - `gs_stall_recovery_retries` limits the number of consecutive rejects:
   after `gs_stall_recovery_retries + 1` of them, the run stops
   (`"energy_rise_budget"`). A step that keeps its decrease sets the
   count back to zero. With
   `gs_stall_recovery_retries=0` there is no retry.
 - The pending φ0 (with its chi and `conv_tol`), the reject count and the
-  retry status are saved in checkpoints. A φ0 saved before #1224 has no
+  retry cap are saved in checkpoints. A φ0 saved before #1224 has no
   `conv_tol`; the check then uses the current one.
 - Applies to the 1-site, 2-site and multisite AD optimizers, with HZ
   and Armijo line searches. The `ctm_ad_mode` engines do not use it.

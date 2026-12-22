@@ -1238,21 +1238,44 @@ def _log_energy_rise_reject(
         print(msg, flush=True)
 
 
-def _energy_rise_stop(n: int, retries: int, *, on_retry: bool) -> str | None:
+def _energy_rise_stop(n: int, retries: int) -> str | None:
     """The ``stop_reason`` that ends the run at this reject, or ``None``.
 
     ``n`` counts the consecutive rejects, this one included; past ``retries``
-    (``gs_stall_recovery_retries``) the budget is spent.  A reject of an
-    accept made by the retry, the step right after the previous reject's
-    rollback, also ends the run (#1220): a rollback restores the start of
-    that retry (``best_params``, a cold env, no curvature history), so the
-    next retry repeats it, on a deterministic backend to the last digit.
+    (``gs_stall_recovery_retries``) the budget is spent.  A reject of the
+    retry no longer ends the run on its own (#1220 did): the retry's line
+    search is capped below the rejected α (``_retry_alpha_cap``, #1223), so
+    it does not repeat the rejected step.
     """
     if n > retries:
         return "energy_rise_budget"
-    if on_retry:
-        return "energy_rise_retry"
     return None
+
+
+def _retry_alpha_cap(alpha) -> float | None:
+    """The α cap of the retry after an energy-rise reject (#1223).
+
+    Half the rejected accept's α.  A rollback restores ``best_params``, a
+    cold env and no curvature history, so an uncapped retry repeats the
+    rejected step.  A retry accept is at most the cap, so each further
+    reject halves it again.  No α recorded (a checkpoint from before
+    #1223) or a zero or non-finite one: no cap.
+    """
+    if alpha is None:
+        return None
+    a = abs(float(alpha))
+    if not math.isfinite(a) or a == 0.0:
+        return None
+    return 0.5 * a
+
+
+def _capped_max_step(alpha0: float, cap: float | None) -> float:
+    """Hager-Zhang ``max_step``: ``2 alpha0``, at most the retry cap (#1223).
+
+    The search starts at half of it, ``alpha0`` when there is no cap.
+    """
+    m = 2.0 * alpha0
+    return m if cap is None else min(m, cap)
 
 
 def _log_energy_rise_stop(
@@ -1261,13 +1284,7 @@ def _log_energy_rise_stop(
     """Print why ``reason`` (from ``_energy_rise_stop``) ends the run."""
     if not verbose:
         return
-    if reason == "energy_rise_budget":
-        why = f"energy-rise budget exhausted after {n} rejections"
-    else:
-        why = (
-            "energy rose again on the retry from best_params; "
-            "a further retry repeats it"
-        )
+    why = f"energy-rise budget exhausted after {n} rejections"
     print(f"[iPEPS-AD] {why}, returning best E={best_energy:.10f}", flush=True)
 
 
@@ -1581,7 +1598,7 @@ def optimize_gs_ad(
         ``history["stop_reason"]`` (str) names the exit that ended the
         loop (#1220): ``"converged"``, ``"max_steps"``,
         ``"stall_budget"``, ``"ctm_error_budget"``,
-        ``"energy_rise_budget"``, ``"energy_rise_retry"``,
+        ``"energy_rise_budget"``,
         ``"ctm_fold"`` (``gs_fold_patience``, #1219) or
         ``"chi_ceiling_bailout"``.  ``converged`` still says whether to
         trust the result; on ``ctm_ad_mode="root_implicit"`` a run whose
@@ -2520,10 +2537,11 @@ def _optimize_gs_ad_tensor(
     # current point, checked against the next converged energy.
     _rise_pending = None
     _rise_rejects = 0  # consecutive rejections
-    # #1220: a reject's rollback makes the next step the retry, and
-    # ``_rise_pending_retry`` marks a pending accept that the retry made.
-    _rise_retry = False
-    _rise_pending_retry = False
+    # #1223: the α of the pending accept, and the α cap of the retry after
+    # a reject (half the rejected α, halved again on each further reject;
+    # None once an accept holds).  The retry then tests a nearer point.
+    _rise_alpha = None
+    _rise_alpha_cap = None
     prev_grad = None
     cg_direction = None
     prev_precond_grad = None  # for preconditioned CG beta
@@ -2795,9 +2813,9 @@ def _optimize_gs_ad_tensor(
         # consecutive-reject count.  Old checkpoints have neither: no check.
         _rise_pending = bundle.get("rise_pending")
         _rise_rejects = int(bundle.get("rise_rejects", 0))
-        # The retry status (#1220); an older checkpoint has none: no retry.
-        _rise_retry = bool(bundle.get("rise_retry", False))
-        _rise_pending_retry = bool(bundle.get("rise_pending_retry", False))
+        # The retry cap (#1223); an older checkpoint has none: no cap.
+        _rise_alpha = bundle.get("rise_alpha")
+        _rise_alpha_cap = bundle.get("rise_alpha_cap")
 
         if _opt_compat:
             if optimizer is not None and bundle.get("opt_state") is not None:
@@ -2891,8 +2909,8 @@ def _optimize_gs_ad_tensor(
             "stall_count": stall_count,
             "rise_pending": _rise_pending,
             "rise_rejects": _rise_rejects,
-            "rise_retry": _rise_retry,
-            "rise_pending_retry": _rise_pending_retry,
+            "rise_alpha": _rise_alpha,
+            "rise_alpha_cap": _rise_alpha_cap,
             "current_stage_idx": current_stage_idx,
             "stage_start_step": stage_start_step,
             "ctm_cfg_chi": ctm_cfg.chi,
@@ -3113,10 +3131,6 @@ def _optimize_gs_ad_tensor(
         # plateau below the fixed point).  Roll back before the bad point can
         # update the env cache, best-state tracking or the curvature history.
         _pending, _rise_pending = _rise_pending, None
-        # #1220: the step after a reject's rollback is the retry.  The status
-        # ends here, so a step that skips its line search (convergence, a chi
-        # stage advance) does not hand it on.
-        _retry_step, _rise_retry = _rise_retry, False
         _rise_threshold = _energy_rise_threshold(_pending, ctm_cfg.conv_tol)
         if config.gs_reject_energy_rise and _accepted_step_rose(
             energy_float,
@@ -3141,7 +3155,6 @@ def _optimize_gs_ad_tensor(
             _stop = _energy_rise_stop(
                 _rise_rejects,
                 config.gs_stall_recovery_retries,
-                on_retry=_rise_pending_retry,
             )
             if _stop is not None:
                 _log_energy_rise_stop(
@@ -3150,7 +3163,7 @@ def _optimize_gs_ad_tensor(
                 _stop_reason = _stop
                 break
             _rolled_back = True  # next step re-measures best_params
-            _rise_retry = True  # and the next step is the retry (#1220)
+            _rise_alpha_cap = _retry_alpha_cap(_rise_alpha)  # #1223: a nearer retry
             _drop_env_cache_for_reset(_env_cache)
             if is_metric_lbfgs:
                 lbfgs_history.clear()
@@ -3165,6 +3178,7 @@ def _optimize_gs_ad_tensor(
             continue
         if _pending is not None and not _rolled_back:
             _rise_rejects = 0  # an accepted step held its decrease
+            _rise_alpha_cap = None
 
         # Gradient-spike guard (ported from the 2-site path, #524): a
         # non-variational implicit-AD step shows up as a >Nx gradient blowup
@@ -3567,9 +3581,9 @@ def _optimize_gs_ad_tensor(
                     _dphi,
                     energy_float,
                     slope,
-                    alpha_init=alpha0,
+                    alpha_init=0.5 * _capped_max_step(alpha0, _rise_alpha_cap),
                     rho=1.5,
-                    max_step=2.0 * alpha0,
+                    max_step=_capped_max_step(alpha0, _rise_alpha_cap),
                     energy_bound=max(2.0, 2.0 * abs(best_energy)),
                     max_iter=config.gs_hz_max_iter,
                     bracket_only_phi=True,  # #504: skip dphi in bracket
@@ -3592,6 +3606,7 @@ def _optimize_gs_ad_tensor(
                         _rise_chi(ctm_cfg, _ls_env_snap[1]),
                         ctm_cfg.conv_tol,
                     )
+                    _rise_alpha = alpha
                 else:
                     stall_count += 1
             else:
@@ -3607,6 +3622,7 @@ def _optimize_gs_ad_tensor(
                     energy_float,
                     loss_fn_fwd,
                     max_steps=config.gs_line_search_max_steps,
+                    alpha_max=_rise_alpha_cap,
                 )
                 if _is_real_decrease(new_energy, energy_float):
                     stall_count = 0
@@ -3615,11 +3631,11 @@ def _optimize_gs_ad_tensor(
                         _rise_chi(ctm_cfg, _ls_env_snap[1]),
                         ctm_cfg.conv_tol,
                     )
+                    _rise_alpha = step_size
                 else:
                     stall_count += 1
 
             _restore_env_cache_after_line_search(_env_cache, _ls_env_snap)
-            _rise_pending_retry = _retry_step  # #1220
             if _fold_hit:
                 _warn_ctm_fold(
                     config.gs_fold_patience,
@@ -4614,10 +4630,11 @@ def _optimize_gs_ad_tensor_2site(
     # current point, checked against the next converged energy.
     _rise_pending = None
     _rise_rejects = 0  # consecutive rejections
-    # #1220: a reject's rollback makes the next step the retry, and
-    # ``_rise_pending_retry`` marks a pending accept that the retry made.
-    _rise_retry = False
-    _rise_pending_retry = False
+    # #1223: the α of the pending accept, and the α cap of the retry after
+    # a reject (half the rejected α, halved again on each further reject;
+    # None once an accept holds).  The retry then tests a nearer point.
+    _rise_alpha = None
+    _rise_alpha_cap = None
     prev_grad = None
     cg_direction = None
     prev_precond_grad = None
@@ -4910,9 +4927,9 @@ def _optimize_gs_ad_tensor_2site(
         # consecutive-reject count.  Old checkpoints have neither: no check.
         _rise_pending = bundle.get("rise_pending")
         _rise_rejects = int(bundle.get("rise_rejects", 0))
-        # The retry status (#1220); an older checkpoint has none: no retry.
-        _rise_retry = bool(bundle.get("rise_retry", False))
-        _rise_pending_retry = bool(bundle.get("rise_pending_retry", False))
+        # The retry cap (#1223); an older checkpoint has none: no cap.
+        _rise_alpha = bundle.get("rise_alpha")
+        _rise_alpha_cap = bundle.get("rise_alpha_cap")
 
         if _opt_compat:
             if optimizer is not None and bundle.get("opt_state") is not None:
@@ -5017,8 +5034,8 @@ def _optimize_gs_ad_tensor_2site(
             "stall_count": stall_count,
             "rise_pending": _rise_pending,
             "rise_rejects": _rise_rejects,
-            "rise_retry": _rise_retry,
-            "rise_pending_retry": _rise_pending_retry,
+            "rise_alpha": _rise_alpha,
+            "rise_alpha_cap": _rise_alpha_cap,
             "current_stage_idx": current_stage_idx,
             "stage_start_step": stage_start_step,
             "ctm_cfg_chi": ctm_cfg_2s.chi,
@@ -5338,10 +5355,6 @@ def _optimize_gs_ad_tensor_2site(
             # plateau below the fixed point).  Roll back before the bad point can
             # update the env cache, best-state tracking or the curvature history.
             _pending, _rise_pending = _rise_pending, None
-            # #1220: the step after a reject's rollback is the retry.  The status
-            # ends here, so a step that skips its line search (convergence, a chi
-            # stage advance) does not hand it on.
-            _retry_step, _rise_retry = _rise_retry, False
             _rise_threshold = _energy_rise_threshold(_pending, ctm_cfg_2s.conv_tol)
             if config.gs_reject_energy_rise and _accepted_step_rose(
                 energy_float,
@@ -5366,7 +5379,6 @@ def _optimize_gs_ad_tensor_2site(
                 _stop = _energy_rise_stop(
                     _rise_rejects,
                     config.gs_stall_recovery_retries,
-                    on_retry=_rise_pending_retry,
                 )
                 if _stop is not None:
                     _log_energy_rise_stop(
@@ -5375,7 +5387,7 @@ def _optimize_gs_ad_tensor_2site(
                     _stop_reason = _stop
                     break
                 _rolled_back = True  # next step re-measures best_params
-                _rise_retry = True  # and the next step is the retry (#1220)
+                _rise_alpha_cap = _retry_alpha_cap(_rise_alpha)  # #1223: a nearer retry
                 _reset_env_cache_2s()  # #518 / R17
                 if is_metric_lbfgs:
                     lbfgs_history.clear()
@@ -5390,6 +5402,7 @@ def _optimize_gs_ad_tensor_2site(
                 continue
             if _pending is not None and not _rolled_back:
                 _rise_rejects = 0  # an accepted step held its decrease
+                _rise_alpha_cap = None
 
             # Update env cache for warm-starting next step
             _update_env_cache_2s(params)
@@ -5866,9 +5879,9 @@ def _optimize_gs_ad_tensor_2site(
                         _dphi,
                         energy_float,
                         slope,
-                        alpha_init=alpha0,
+                        alpha_init=0.5 * _capped_max_step(alpha0, _rise_alpha_cap),
                         rho=1.5,
-                        max_step=2.0 * alpha0,
+                        max_step=_capped_max_step(alpha0, _rise_alpha_cap),
                         energy_bound=max(2.0, 2.0 * abs(best_energy)),
                         max_iter=config.gs_hz_max_iter,
                         bracket_only_phi=True,  # #504: skip dphi in bracket
@@ -5893,6 +5906,7 @@ def _optimize_gs_ad_tensor_2site(
                             _rise_chi(ctm_cfg_2s, _ls_env_snap[1]),
                             ctm_cfg_2s.conv_tol,
                         )
+                        _rise_alpha = alpha
                     else:
                         stall_count += 1
                 else:
@@ -5910,6 +5924,7 @@ def _optimize_gs_ad_tensor_2site(
                         energy_float,
                         loss_fn_fwd,
                         max_steps=config.gs_line_search_max_steps,
+                        alpha_max=_rise_alpha_cap,
                     )
                     if _is_real_decrease(new_energy, energy_float):
                         stall_count = 0
@@ -5918,11 +5933,11 @@ def _optimize_gs_ad_tensor_2site(
                             _rise_chi(ctm_cfg_2s, _ls_env_snap[1]),
                             ctm_cfg_2s.conv_tol,
                         )
+                        _rise_alpha = step_size
                     else:
                         stall_count += 1
 
                 _restore_env_cache_after_line_search(_env_cache_2s, _ls_env_snap)
-                _rise_pending_retry = _retry_step  # #1220
                 if _fold_hit:
                     _warn_ctm_fold(
                         config.gs_fold_patience,
@@ -6563,10 +6578,11 @@ def _optimize_gs_ad_multisite(
     # current point, checked against the next converged energy.
     _rise_pending = None
     _rise_rejects = 0  # consecutive rejections
-    # #1220: a reject's rollback makes the next step the retry, and
-    # ``_rise_pending_retry`` marks a pending accept that the retry made.
-    _rise_retry = False
-    _rise_pending_retry = False
+    # #1223: the α of the pending accept, and the α cap of the retry after
+    # a reject (half the rejected α, halved again on each further reject;
+    # None once an accept holds).  The retry then tests a nearer point.
+    _rise_alpha = None
+    _rise_alpha_cap = None
     prev_grad = None
     cg_direction = None
     prev_precond_grad = None
@@ -6733,8 +6749,9 @@ def _optimize_gs_ad_multisite(
         stall_count = int(bundle.get("stall_count", 0))
         _rise_pending = bundle.get("rise_pending")
         _rise_rejects = int(bundle.get("rise_rejects", 0))
-        _rise_retry = bool(bundle.get("rise_retry", False))
-        _rise_pending_retry = bool(bundle.get("rise_pending_retry", False))
+        # The retry cap (#1223); an older checkpoint has none: no cap.
+        _rise_alpha = bundle.get("rise_alpha")
+        _rise_alpha_cap = bundle.get("rise_alpha_cap")
 
         if _opt_compat:
             if optimizer is not None and bundle.get("opt_state") is not None:
@@ -6828,8 +6845,8 @@ def _optimize_gs_ad_multisite(
             "stall_count": stall_count,
             "rise_pending": _rise_pending,
             "rise_rejects": _rise_rejects,
-            "rise_retry": _rise_retry,
-            "rise_pending_retry": _rise_pending_retry,
+            "rise_alpha": _rise_alpha,
+            "rise_alpha_cap": _rise_alpha_cap,
             "current_stage_idx": current_stage_idx,
             "stage_start_step": stage_start_step,
             "ctm_cfg_chi": ctm_cfg.chi,
@@ -7037,10 +7054,6 @@ def _optimize_gs_ad_multisite(
         # plateau below the fixed point).  Roll back before the bad point can
         # update the env cache, best-state tracking or the curvature history.
         _pending, _rise_pending = _rise_pending, None
-        # #1220: the step after a reject's rollback is the retry.  The status
-        # ends here, so a step that skips its line search (convergence, a chi
-        # stage advance) does not hand it on.
-        _retry_step, _rise_retry = _rise_retry, False
         _rise_threshold = _energy_rise_threshold(_pending, ctm_cfg.conv_tol)
         if config.gs_reject_energy_rise and _accepted_step_rose(
             energy_float,
@@ -7065,7 +7078,6 @@ def _optimize_gs_ad_multisite(
             _stop = _energy_rise_stop(
                 _rise_rejects,
                 config.gs_stall_recovery_retries,
-                on_retry=_rise_pending_retry,
             )
             if _stop is not None:
                 _log_energy_rise_stop(
@@ -7074,7 +7086,7 @@ def _optimize_gs_ad_multisite(
                 _stop_reason = _stop
                 break
             _rolled_back = True  # next step re-measures best_params
-            _rise_retry = True  # and the next step is the retry (#1220)
+            _rise_alpha_cap = _retry_alpha_cap(_rise_alpha)  # #1223: a nearer retry
             _drop_env_cache_for_reset(_env_cache)
             if is_metric_lbfgs:
                 lbfgs_history.clear()
@@ -7089,6 +7101,7 @@ def _optimize_gs_ad_multisite(
             continue
         if _pending is not None and not _rolled_back:
             _rise_rejects = 0  # an accepted step held its decrease
+            _rise_alpha_cap = None
 
         # Update env cache for warm-starting next step
         _update_env_cache(params)
@@ -7435,9 +7448,9 @@ def _optimize_gs_ad_multisite(
                     _dphi,
                     energy_float,
                     slope,
-                    alpha_init=alpha0,
+                    alpha_init=0.5 * _capped_max_step(alpha0, _rise_alpha_cap),
                     rho=1.5,
-                    max_step=2.0 * alpha0,
+                    max_step=_capped_max_step(alpha0, _rise_alpha_cap),
                     energy_bound=max(2.0, 2.0 * abs(best_energy)),
                     max_iter=config.gs_hz_max_iter,
                     bracket_only_phi=True,  # #504: skip dphi in bracket
@@ -7460,6 +7473,7 @@ def _optimize_gs_ad_multisite(
                         _rise_chi(ctm_cfg, _ls_env_snap[1]),
                         ctm_cfg.conv_tol,
                     )
+                    _rise_alpha = alpha
                 else:
                     stall_count += 1
             else:
@@ -7476,6 +7490,7 @@ def _optimize_gs_ad_multisite(
                     energy_float,
                     loss_fn_fwd,
                     max_steps=config.gs_line_search_max_steps,
+                    alpha_max=_rise_alpha_cap,
                 )
                 if _is_real_decrease(new_energy, energy_float):
                     stall_count = 0
@@ -7484,11 +7499,11 @@ def _optimize_gs_ad_multisite(
                         _rise_chi(ctm_cfg, _ls_env_snap[1]),
                         ctm_cfg.conv_tol,
                     )
+                    _rise_alpha = step_size
                 else:
                     stall_count += 1
 
             _restore_env_cache_after_line_search(_env_cache, _ls_env_snap)
-            _rise_pending_retry = _retry_step  # #1220
             if _fold_hit:
                 _warn_ctm_fold(
                     config.gs_fold_patience,

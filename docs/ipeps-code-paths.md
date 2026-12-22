@@ -442,12 +442,11 @@ each line-search accept (``gs_reject_energy_rise``, default ``True``).  The φ p
 step is a forward-only CTM, and it can stop on a plateau below the fixed
 point.  If the converged energy of the step (the forward of the next
 gradient) is above that line search's φ0, the optimizer rolls back to
-``best_params`` and clears its history.  The run ends with ``best_params``
-when the energy rises again on the retry (the step right after the
-rollback; a further retry repeats it, #1220), or after
-``gs_stall_recovery_retries + 1`` consecutive rejections;
-``history["stop_reason"]`` is ``"energy_rise_retry"`` or
-``"energy_rise_budget"``.
+``best_params`` and clears its history.  The retry (the step right after
+the rollback) caps its line-search α at half the rejected α, so it tests a
+nearer point; each further reject halves the cap again (#1223).  After
+``gs_stall_recovery_retries + 1`` consecutive rejections the run ends with
+``best_params`` and ``history["stop_reason"]`` is ``"energy_rise_budget"``.
 
 The same dispatchers end a run parked at a CTM fold (#1219): after
 ``gs_fold_patience`` (default ``5``) Hager-Zhang line searches in a row
