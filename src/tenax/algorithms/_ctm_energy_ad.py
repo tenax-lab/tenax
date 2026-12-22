@@ -1060,9 +1060,9 @@ def ctm_energy_implicit(
         # would average iterates in unrelated gauges.  Config-driven callers
         # that skip ``build_ad_ctm_config`` (the PESS losses) reach here with
         # a raw ``CTMConfig``; this is the last place to stop them.
+        _knob = "mixing > 0" if mixing > 0.0 else "anderson_depth > 0"
         raise ValueError(
-            "mixing > 0 (or anderson_depth > 0) requires forward_gauge="
-            "'bond_phase' (resolved "
+            f"{_knob} requires forward_gauge='bond_phase' (resolved "
             f"{forward_gauge!r}; 'auto' resolves to 'phase' with chi_ramp)"
         )
 
@@ -1110,7 +1110,7 @@ def ctm_energy_implicit(
         ctm_chunk_size,
         mixing,
         adjoint_chain_rule,
-        anderson_depth=anderson_depth,
+        anderson_depth,
     )
 
 
