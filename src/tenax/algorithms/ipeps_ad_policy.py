@@ -230,11 +230,16 @@ def build_ad_ctm_config(config: iPEPSConfig) -> CTMConfig:
     if config.gs_projector_method is not None:
         ctm_cfg = replace(ctm_cfg, projector_method=config.gs_projector_method)
     gauge = ctm_cfg.effective_forward_gauge(implicit_ad=config.gs_implicit_ad)
-    if ctm_cfg.ctm_mixing > 0.0 and gauge != "bond_phase":
+    if (ctm_cfg.ctm_mixing > 0.0 or ctm_cfg.ctm_anderson_depth > 0) and (
+        gauge != "bond_phase"
+    ):
         # ``CTMConfig`` lets ``"auto"`` through with mixing because it cannot
         # see the path; here it can.  Same message as the constructor check.
+        _knob = (
+            "ctm_mixing > 0" if ctm_cfg.ctm_mixing > 0.0 else "ctm_anderson_depth > 0"
+        )
         raise ValueError(
-            "ctm_mixing > 0 requires forward_gauge='bond_phase' and "
+            f"{_knob} requires forward_gauge='bond_phase' and "
             f"ctm_conv_method='elementwise', got forward_gauge="
             f"{ctm_cfg.forward_gauge!r} (resolved to {gauge!r} on this path: "
             "'auto' is 'bond_phase' only on the fused implicit-AD path with no "
@@ -334,6 +339,8 @@ def ctm_converge_kwargs(
         # #1060: the forwards share the loss's iteration, or a mixed loss
         # forward converges where the warm start / probes keep cycling.
         "mixing": ctm_cfg.ctm_mixing,
+        # #1264: Anderson on the same forwards as mixing.
+        "anderson_depth": ctm_cfg.ctm_anderson_depth,
     }
 
 
@@ -670,6 +677,7 @@ def make_ctm_energy_fn(
             ctm_chunk_size=ctm_cfg.ctm_chunk_size,
             # #1060: same iteration as the warm-start / probe forwards.
             mixing=ctm_cfg.ctm_mixing,
+            anderson_depth=ctm_cfg.ctm_anderson_depth,
         )
 
     return _ctm_energy_fn

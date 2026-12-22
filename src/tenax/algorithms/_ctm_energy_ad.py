@@ -855,6 +855,7 @@ def ctm_energy_implicit(
     device_mesh=None,
     ctm_chunk_size: int | None = None,
     mixing: float = 0.0,
+    anderson_depth: int = 0,
     adjoint_chain_rule: str = "auto",
 ) -> jnp.ndarray:
     """Compute iPEPS energy with implicit-differentiation backward (GMRES).
@@ -986,6 +987,9 @@ def ctm_energy_implicit(
                            see ``python_loop_ctm_converge``.  The fixed point,
                            and so the adjoint's linearization point, is the
                            same as without mixing.
+        anderson_depth:    Anderson acceleration of the same iterate
+                           (#1264), see ``python_loop_ctm_converge``; the
+                           fixed point is again the plain iteration's.
         adjoint_chain_rule: ``"auto"`` (default, runs ``"joint"``),
                            ``"joint"`` or ``"separate"``; see
                            ``CTMConfig.adjoint_chain_rule``.
@@ -1051,13 +1055,14 @@ def ctm_energy_implicit(
             if forward_gauge == "bond_phase" and recipe == "2x2"
             else "lorentzian"
         )
-    if mixing > 0.0 and forward_gauge != "bond_phase":
+    if (mixing > 0.0 or anderson_depth > 0) and forward_gauge != "bond_phase":
         # The phase gauge leaves the per-chi-index bond signs free, so mixing
         # would average iterates in unrelated gauges.  Config-driven callers
         # that skip ``build_ad_ctm_config`` (the PESS losses) reach here with
         # a raw ``CTMConfig``; this is the last place to stop them.
+        _knob = "mixing > 0" if mixing > 0.0 else "anderson_depth > 0"
         raise ValueError(
-            "mixing > 0 requires forward_gauge='bond_phase' (resolved "
+            f"{_knob} requires forward_gauge='bond_phase' (resolved "
             f"{forward_gauge!r}; 'auto' resolves to 'phase' with chi_ramp)"
         )
 
@@ -1105,6 +1110,7 @@ def ctm_energy_implicit(
         ctm_chunk_size,
         mixing,
         adjoint_chain_rule,
+        anderson_depth,
     )
 
 
@@ -1134,6 +1140,7 @@ def _sigma_gauged_ctm_converge(
     ctm_chunk_size: int | None = None,
     return_info: bool = False,
     mixing: float = 0.0,
+    anderson_depth: int = 0,
 ):
     """CTM convergence with sigma gauge fixing for element-wise fixed point.
 
@@ -1244,6 +1251,7 @@ def _sigma_gauged_ctm_converge(
         conv_method=conv_method,
         plateau_patience=plateau_patience,
         mixing=mixing,
+        anderson_depth=anderson_depth,
     )
     # #841: return the loop's convergence verdict instead of discarding it.
     # Callers on the implicit-AD path linearize the gauged step around
@@ -1627,6 +1635,7 @@ def _ctm_energy_implicit_dispatch(
     ctm_chunk_size=None,
     mixing=0.0,
     adjoint_chain_rule="joint",
+    anderson_depth=0,
 ):
     """Dispatch to custom_vjp-decorated function with caching.
 
@@ -1675,6 +1684,7 @@ def _ctm_energy_implicit_dispatch(
         device_mesh,  # sharded vs single → distinct cached forward+backward
         ctm_chunk_size,  # distinct chunk size → distinct forward lax.map shape
         mixing,  # the forward closure reads it (#1060)
+        anderson_depth,  # and this one (#1264)
         adjoint_chain_rule,  # selects the backward's chain-rule programs
     )
 
@@ -1724,6 +1734,7 @@ def _ctm_energy_implicit_dispatch(
         device_mesh=device_mesh,
         ctm_chunk_size=ctm_chunk_size,
         mixing=mixing,
+        anderson_depth=anderson_depth,
         adjoint_chain_rule=adjoint_chain_rule,
     )
     # Objects the key holds only by id must outlive the entry, or a recycled
@@ -1763,6 +1774,7 @@ def _make_implicit_vjp_fn(
     device_mesh=None,
     ctm_chunk_size: int | None = None,
     mixing: float = 0.0,
+    anderson_depth: int = 0,
     adjoint_chain_rule: str = "joint",
 ):
     """Build a custom_vjp-decorated function closed over static config.
@@ -1873,6 +1885,7 @@ def _make_implicit_vjp_fn(
                 device_mesh=device_mesh,
                 ctm_chunk_size=ctm_chunk_size,
                 mixing=mixing,
+                anderson_depth=anderson_depth,
             )
             # chi_ramp doesn't trigger in-CTM bump (mutex enforced in dispatch);
             # chi_post is the final ramp stage's chi, which equals ``chi`` for
@@ -1903,6 +1916,7 @@ def _make_implicit_vjp_fn(
                 ctm_chunk_size=ctm_chunk_size,
                 return_info=True,
                 mixing=mixing,
+                anderson_depth=anderson_depth,
             )
         _check_forward_stationarity(site_tensors, envs, chi_post, _loop_info)
         return envs, chi_post

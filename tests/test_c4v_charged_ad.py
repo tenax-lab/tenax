@@ -410,6 +410,7 @@ _REFUSED = [
     ),
     ({}, {"fuse_virtual_legs": False}, "fuse_virtual_legs"),
     ({}, {"ctm_mixing": 0.5}, "ctm_mixing"),
+    ({}, {"ctm_anderson_depth": 3}, "ctm_anderson_depth"),
     ({}, {"device_mesh": _MESH}, "device_mesh"),
     ({"gs_stall_recovery": "noise"}, None, "gs_stall_recovery"),
     ({"cg_gates": object()}, None, "cg_gates"),

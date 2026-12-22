@@ -102,6 +102,7 @@ _CTM_CHECKED = frozenset(
         "ctmrg_heuristic_increase_chi",
         "fuse_virtual_legs",
         "ctm_mixing",
+        "ctm_anderson_depth",
         "device_mesh",
         "ctm_ad_mode",
     }
@@ -201,6 +202,11 @@ def _check_charged_c4v_config(config, ctm, A_init) -> None:
         refuse(
             f"ctm_mixing={ctm.ctm_mixing}",
             "a mixed sweep is not the map whose fixed point the adjoint solves",
+        )
+    if ctm.ctm_anderson_depth > 0:
+        refuse(
+            f"ctm_anderson_depth={ctm.ctm_anderson_depth}",
+            "the charged sweep runs its own forward loop",
         )
     if ctm.device_mesh is not None:
         refuse("device_mesh", "the charged sweep runs on one device")
