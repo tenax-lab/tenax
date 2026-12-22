@@ -373,14 +373,15 @@ Anderson fits several modes at once, without a β to tune.
 Measured on the `varipeps_compare` 2-site χ=16 starts (CPU, float64, cold
 start, `conv_tol=1e-8`, 300 sweeps, no plateau bail):
 
-| start | plain | m=3 | m=5 |
-|---|---|---|---|
-| D=2 | converged, 82 sweeps | converged, 19 sweeps | converged, 19 sweeps |
-| D=3 (#1238) | not converged, 2.0e-2 | not converged, D3M3 | not converged, D3M5 |
+| start | plain | m=3 | m=5 | m=8 | m=5, β=0.5 |
+|---|---|---|---|---|---|
+| D=2 | converged, 82 sweeps | converged, 19 | converged, 19 | – | – |
+| D=3 (#1238) | not converged, 2.0e-2 | not converged, 8.2e-3 | not converged, 2.3e-2 | not converged, 2.4e-2 | not converged, 9.2e-3 |
 
-Anderson does not converge the #1238 start (m=8 ends at 2.1e-2, m=5 with
-β=0.5 at 1.4e-2), so it is an option to try on a slow forward, not a cure
-for every non-converging one.
+The numbers after "not converged" are the last element-wise residuals. On
+the #1238 start every depth stalls, with a best 2-norm residual of about
+1.1e-2, and ends on plain steps. So Anderson is an option to try on a slow
+forward, not a cure for every forward that does not converge.
 
 ## A converged CTM can be a saddle: the hold test
 
