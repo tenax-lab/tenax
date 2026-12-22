@@ -19,6 +19,7 @@ import pytest
 
 jax.config.update("jax_enable_x64", True)
 
+import tenax.algorithms._ctm_projector_align as pa  # noqa: E402
 from tenax.algorithms._ctm_projector_align import (  # noqa: E402
     _DIRECTION_LABELS,
     _FINAL_FIELDS,
@@ -246,6 +247,32 @@ def test_a_family_is_pinned_by_its_final_corner_alone(direction, dense_2site):
         }
     out = align_direction(new, ref, NB, direction)
     assert _diff(out, ref, _FINAL_FIELDS[direction]) < 1e-12
+
+
+@pytest.mark.parametrize("seed", [7, 8])
+@pytest.mark.parametrize("direction", ["top", "right", "bottom"])
+def test_the_start_alone_aligns_the_final_corners(
+    direction, seed, dense_2site, monkeypatch
+):
+    """With no refinement rounds, the start must already be exact on the
+    final corners: it takes their overlaps only (not the corrupted
+    intermediates) and turns each corner to a common phase before the sum
+    (one sign per tensor would otherwise cancel corners of one family)."""
+    monkeypatch.setattr(pa, "_REFINE_MAX_ROUNDS", 0)
+    _sites, ref = dense_2site
+    rng = np.random.default_rng(seed)
+    new = _gauged(ref, direction, rng)
+    touched = {_BOND_LABEL_FIELD[lab] for lab in _DIRECTION_LABELS[direction]}
+    for f in sorted(touched - _FINAL_FIELDS[direction]):
+        new = {
+            c: e._replace(**{f: _noisy(getattr(e, f), rng, 0.3)})
+            for c, e in new.items()
+        }
+    corners = {f for f in _FINAL_FIELDS[direction] if f.startswith("C")}
+    assert corners
+    jax.clear_caches()
+    out = align_direction(new, ref, NB, direction)
+    assert _diff(out, ref, corners) < 1e-12
 
 
 def _noisy(t, rng, scale):
