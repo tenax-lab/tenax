@@ -337,6 +337,51 @@ modes with λ near +1.
 - Mixing does not cure a forward that wanders without a sign pattern (the
   χ=14 case of #1060).
 
+## Anderson acceleration
+
+`CTMConfig(ctm_anderson_depth=m)` (default `0`, off) replaces the plain
+update with type-II Anderson acceleration (Walker & Ni, SIAM J. Numer. Anal.
+49, 1715 (2011)) on the gauge-fixed environment, #1264. Each sweep fits the
+residual `F(E) − E` with the last `m` residual differences (a real least-squares
+problem) and extrapolates. Linear mixing damps every mode by one factor;
+Anderson fits several modes at once, without a β to tune.
+
+- Same requirements and guarantees as mixing: `forward_gauge="bond_phase"`,
+  `ctm_conv_method="elementwise"`, convergence certified on the undamped
+  residual, and the implicit backward linearises the plain `F`. The gradient
+  at a converged environment is the same with and without Anderson
+  (measured: relative difference 4.5e-13, D=2 χ=8).
+- `ctm_mixing=β` then damps the Anderson update. With an empty history (the
+  first sweep, after a restart) the update is plain mixing.
+- The history restarts on a layout or χ change (a cold start's first sweep,
+  an in-CTM χ bump), when its least-squares problem stays ill-conditioned
+  after the oldest columns are dropped, and when the residual after an
+  accelerated step grows more than tenfold.
+  `CTMConvergeInfo.anderson_restarts` counts the last two.
+- Near the fixed point the extrapolation amplifies the step's round-off, and
+  the residual stalls at about 1e-9 (2-norm). After 10 accelerated sweeps
+  without a new smallest residual, Anderson stops for the rest of the call and
+  the loop takes plain (mixed) steps; `CTMConvergeInfo.anderson_stalled`
+  reports it. So Anderson saves sweeps down to about `conv_tol=1e-9` and none
+  below. On one near-product D=2 χ=8 state it stalled at 1e-10 element-wise
+  and the plain steps after it did not certify `conv_tol=1e-11` in 400 sweeps,
+  where plain iteration from the cold start did (348 sweeps). Keep
+  `conv_tol` at 1e-8 to 1e-9 with Anderson.
+- `CTMConvergeInfo.step_multiplier` is NaN under Anderson: successive
+  residuals no longer come from one linear map.
+
+Measured on the `varipeps_compare` 2-site χ=16 starts (CPU, float64, cold
+start, `conv_tol=1e-8`, 300 sweeps, no plateau bail):
+
+| start | plain | m=3 | m=5 |
+|---|---|---|---|
+| D=2 | converged, 82 sweeps | converged, 19 sweeps | converged, 19 sweeps |
+| D=3 (#1238) | not converged, 2.0e-2 | not converged, D3M3 | not converged, D3M5 |
+
+Anderson does not converge the #1238 start (m=8 ends at 2.1e-2, m=5 with
+β=0.5 at 1.4e-2), so it is an option to try on a slow forward, not a cure
+for every non-converging one.
+
 ## A converged CTM can be a saddle: the hold test
 
 `conv_tol` compares *successive* sweeps, and that cannot tell an attractor

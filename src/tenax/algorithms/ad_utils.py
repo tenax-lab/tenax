@@ -123,6 +123,14 @@ def _legacy_forward_gauge(config) -> str:
             "ad_utils CTM paths; use optimize_gs_ad's implicit-AD path with "
             "forward_gauge='bond_phase' (or the 'auto' default)."
         )
+    if getattr(config, "ctm_anderson_depth", 0) > 0:
+        # Same reason as mixing (#1264).
+        raise ValueError(
+            f"ctm_anderson_depth={config.ctm_anderson_depth!r} is not "
+            "implemented on the legacy ad_utils CTM paths; use optimize_gs_ad's "
+            "implicit-AD path with forward_gauge='bond_phase' (or the 'auto' "
+            "default)."
+        )
     return resolve_forward_gauge(
         getattr(config, "forward_gauge", "qr"), implicit_ad=False
     )

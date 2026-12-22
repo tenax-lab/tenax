@@ -556,6 +556,26 @@ class CTMConfig:
     # not measure it, so the gate does not act there.  Appended at the end to
     # preserve positional CTMConfig ABI.
     stationarity_tol: float | None = None
+    # Anderson acceleration of the forward CTM iterate (#1264): the history
+    # depth m of a type-II Anderson update on the gauge-fixed environment
+    # (Walker & Ni 2011).  0 (default) is off.  ``ctm_mixing`` is then the
+    # damping of the Anderson update; with an empty history (the first sweep,
+    # and after a restart) the update is plain mixing.  The history restarts on
+    # a layout or chi change, when its least-squares problem stays
+    # ill-conditioned, and when the residual after an accelerated step grows
+    # tenfold (CTMConvergeInfo.anderson_restarts).  Near the fixed point the
+    # residual stalls at about 1e-9 (2-norm); after 10 accelerated sweeps
+    # without a new smallest residual the loop takes plain steps for the rest
+    # of the call (CTMConvergeInfo.anderson_stalled), so Anderson saves sweeps
+    # down to about conv_tol=1e-9 and none below.  Measured, 2-site chi=16
+    # cold starts at conv_tol=1e-8: D=2 82 -> 19 sweeps (m=3 or 5); the D=3
+    # start of #1238 converges at no depth tried (3, 5, 8).  Same requirements as
+    # ``ctm_mixing``: forward_gauge="bond_phase" and
+    # ctm_conv_method="elementwise".  Convergence is tested on the undamped
+    # residual, so the fixed point, and the implicit adjoint, are the plain
+    # iteration's.  CTMConvergeInfo.step_multiplier is NaN under Anderson.
+    # Appended at the end to preserve positional CTMConfig ABI.
+    ctm_anderson_depth: int = 0
 
     def effective_forward_gauge(self, *, implicit_ad: bool) -> str:
         """This config's concrete gauge on an (implicit / other) AD path.
@@ -638,6 +658,16 @@ class CTMConfig:
             )
         if not 0.0 <= self.ctm_mixing < 1.0:
             raise ValueError(f"ctm_mixing must be in [0, 1), got {self.ctm_mixing!r}")
+        if isinstance(self.ctm_anderson_depth, bool) or not isinstance(
+            self.ctm_anderson_depth, int
+        ):
+            raise TypeError(
+                f"ctm_anderson_depth must be an int, got {self.ctm_anderson_depth!r}"
+            )
+        if self.ctm_anderson_depth < 0:
+            raise ValueError(
+                f"ctm_anderson_depth must be >= 0, got {self.ctm_anderson_depth!r}"
+            )
         # ``"auto"`` can only become bond_phase when nothing on the config
         # already forces phase: fused legs, no chi_ramp, no ctm_ad_mode.  The
         # remaining unknown (implicit vs explicit AD) is re-checked at the
@@ -647,7 +677,7 @@ class CTMConfig:
             and self.chi_ramp is None
             and self.ctm_ad_mode is None
         )
-        if self.ctm_mixing > 0.0 and (
+        if (self.ctm_mixing > 0.0 or self.ctm_anderson_depth > 0) and (
             not (
                 self.forward_gauge == "bond_phase"
                 or (self.forward_gauge == "auto" and _auto_may_be_bond)
@@ -661,8 +691,11 @@ class CTMConfig:
             # ``"auto"`` passes here because the path is not known yet; the
             # optimizer entry (``build_ad_ctm_config``) re-checks the
             # resolved gauge, which is bond_phase exactly where mixing works.
+            _knob = (
+                "ctm_mixing > 0" if self.ctm_mixing > 0.0 else "ctm_anderson_depth > 0"
+            )
             raise ValueError(
-                "ctm_mixing > 0 requires forward_gauge='bond_phase' and "
+                f"{_knob} requires forward_gauge='bond_phase' and "
                 f"ctm_conv_method='elementwise', got forward_gauge="
                 f"{self.forward_gauge!r}, ctm_conv_method={self.ctm_conv_method!r}"
             )

@@ -781,7 +781,7 @@ A, env, E = optimize_gs_ad(sublattice_rotate_gate(heisenberg_gate()),
   `"lorentzian"`, `on_unconverged="warn"`, the χ-changing knobs and
   schedules, `gs_stall_recovery="noise"`, `gs_checkpoint_path`,
   `gs_recipe="1x1"`, `cg_gates`, `fuse_virtual_legs=False`, `gs_optimizer`
-  other than `"lbfgs"`, `gs_line_search=False`, `ctm_mixing > 0` and a
+  other than `"lbfgs"`, `gs_line_search=False`, `ctm_mixing > 0`, `ctm_anderson_depth > 0` and a
   `device_mesh` that is not `None`.
 - Not applied: `gs_metric_precond`, `gs_max_grad_norm`,
   `gs_reject_energy_rise`, `gs_grad_spike_ratio`, `gs_log_interval` and

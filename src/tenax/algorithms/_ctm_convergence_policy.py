@@ -47,6 +47,12 @@ class CTMConvergeInfo(NamedTuple):
     # ``converged`` is the loop's sv verdict and can be True then.  True when
     # no layout check runs (dense envs, ``eager_layout_sweeps=0``).
     layout_certified: bool = True
+    # Anderson acceleration (#1264): history restarts from the safeguard or an
+    # ill-conditioned least-squares problem.  0 without Anderson.
+    anderson_restarts: int = 0
+    # True when Anderson stalled near the fixed point and the loop finished
+    # with plain steps (#1264).
+    anderson_stalled: bool = False
 
 
 class GradientForwardInfo(NamedTuple):

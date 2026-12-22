@@ -914,6 +914,9 @@ _FILE_MARKERS = {
     # required path, and the file is pure aggregation logic -- 3.96s CPU.
     "test_ctm_nonfinite_convergence_974.py": "core",
     "test_ctm_mixing_1060.py": "core",
+    # #1264: Anderson acceleration of the forward CTM.  Synthetic maps and
+    # spies only, no CTM converges; a few seconds for the file.
+    "test_ctm_anderson_1264.py": "core",
     # PESS losses hand ctm_mixing to ctm_energy_implicit (#1060, Codex on
     # #1069).  Spy on the energy entry point; no CTM runs, ~3s for the file.
     "test_pess_loss_threads_mixing.py": "core",

@@ -1478,7 +1478,8 @@ def optimize_gs_ad(
     schedules, ``gs_stall_recovery="noise"``, ``gs_checkpoint_path``,
     ``gs_recipe="1x1"``, ``cg_gates``, ``fuse_virtual_legs=False``, a
     ``gs_optimizer`` other than ``"lbfgs"``, ``gs_line_search=False``,
-    ``ctm_mixing > 0`` and a ``device_mesh`` that is not ``None``.  It does
+    ``ctm_mixing > 0``, ``ctm_anderson_depth > 0`` and a ``device_mesh``
+    that is not ``None``.  It does
     not apply ``gs_metric_precond``, ``gs_max_grad_norm``,
     ``gs_reject_energy_rise``, ``gs_grad_spike_ratio``, ``gs_log_interval``
     or ``gs_log_probes``, and it does not read ``adjoint_solver``,

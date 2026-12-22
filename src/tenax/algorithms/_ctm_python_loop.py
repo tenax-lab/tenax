@@ -579,6 +579,7 @@ def python_loop_ctm_converge(
     ctm_chunk_size: int | None = None,
     forward_gauge: str | None = None,
     mixing: float = 0.0,
+    anderson_depth: int = 0,
     eager_layout_sweeps: int = 20,
     layout_tie_rtol: float = _PROBE_TIE_RTOL,
     _recipe_warning_emitted: bool = False,
@@ -668,6 +669,14 @@ def python_loop_ctm_converge(
                            ``gauge_fix_fn``).  See
                            ``CTMConvergeInfo.step_multiplier`` for when to
                            reach for it.
+        anderson_depth:    Anderson acceleration with this history depth
+                           (#1264); ``0`` (default) is off.  ``mixing`` is
+                           then the damping of the Anderson update.  Same
+                           requirements and undamped convergence test as
+                           ``mixing``; restarts are counted in
+                           ``CTMConvergeInfo.anderson_restarts`` and
+                           ``step_multiplier`` is NaN.  Applied, like
+                           ``mixing``, to the jitted sweeps only.
         eager_layout_sweeps: Maximum number of eager (un-jitted) sweeps run
                            before the jitted ones when any site or env tensor
                            is a ``SymmetricTensor`` (#1098).  The eager
@@ -818,6 +827,7 @@ def python_loop_ctm_converge(
             device_mesh=device_mesh,
             ctm_chunk_size=ctm_chunk_size,
             mixing=mixing,
+            anderson_depth=anderson_depth,
             eager_layout_sweeps=eager_layout_sweeps,
             layout_tie_rtol=layout_tie_rtol,
         )
@@ -1038,6 +1048,7 @@ def python_loop_ctm_converge(
             conv_method=conv_method,
             plateau_patience=plateau_patience,
             mixing=mixing,
+            anderson_depth=anderson_depth,
         )
 
     # Run the bump-aware loop via shared helper.
@@ -1121,6 +1132,8 @@ def python_loop_ctm_converge(
         best_iteration=total - (result.iterations - result.best_iteration),
         step_multiplier=result.step_multiplier,
         layout_certified=layout_certified,
+        anderson_restarts=result.anderson_restarts,
+        anderson_stalled=result.anderson_stalled,
     )
 
 
@@ -1145,6 +1158,7 @@ def _python_loop_chi_ramp(
     device_mesh=None,
     ctm_chunk_size: int | None = None,
     mixing: float = 0.0,
+    anderson_depth: int = 0,
     eager_layout_sweeps: int = 20,
     layout_tie_rtol: float = _PROBE_TIE_RTOL,
 ) -> tuple[dict[Coord, CTMTensorEnv], CTMConvergeInfo]:
@@ -1210,6 +1224,7 @@ def _python_loop_chi_ramp(
             device_mesh=device_mesh,
             ctm_chunk_size=ctm_chunk_size,
             mixing=mixing,
+            anderson_depth=anderson_depth,
             eager_layout_sweeps=eager_layout_sweeps,
             layout_tie_rtol=layout_tie_rtol,
         )

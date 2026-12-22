@@ -12,6 +12,7 @@ import math
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 __all__ = [
     "CTMLoopResult",
@@ -136,6 +137,11 @@ class CTMLoopResult(NamedTuple):
     # not measurable (``conv_method="sv"``, fewer than two measured sweeps,
     # or a block-layout change between sweeps).
     step_multiplier: float = float("nan")
+    # Anderson acceleration (#1264): history restarts from the safeguard or
+    # an ill-conditioned least-squares problem.  0 without Anderson.
+    anderson_restarts: int = 0
+    # True when Anderson stalled and the loop finished with plain steps.
+    anderson_stalled: bool = False
 
 
 def _env_leaf_data(envs: dict) -> list:
@@ -184,6 +190,171 @@ def _mix_envs(fixed: dict, start: dict, mixing: float) -> dict:
     }
 
 
+# Anderson acceleration (#1264).  Tikhonov weight relative to the mean
+# diagonal of the residual-difference Gram matrix, the largest condition
+# number of that matrix before the oldest columns are dropped, and the
+# factor by which the residual after an accelerated step may exceed the one
+# before it before the history restarts.
+_ANDERSON_REG = 1e-10
+_ANDERSON_COND_MAX = 1e10
+_ANDERSON_SAFEGUARD = 10.0
+# Accelerated sweeps without a new smallest residual after which Anderson
+# stops for the rest of the call and the loop takes plain steps.  Near the
+# fixed point the extrapolation amplifies the step's round-off and the
+# residual stalls at about 1e-9 (2-norm), where plain iteration still
+# converges (#1264: a D=2 chi=8 state stalled at 1e-10 element-wise; plain
+# steps from the stalled iterate reached 1e-11).
+_ANDERSON_STALL_SWEEPS = 10
+
+
+def _leaf_signature(leaves) -> tuple:
+    return tuple((jnp.shape(a), jnp.result_type(a)) for a in leaves)
+
+
+def _real_dot(xs, ys):
+    """``Re <x, y>`` summed over the leaves, as a device scalar."""
+    acc = jnp.zeros(())
+    for x, y in zip(xs, ys):
+        acc = acc + jnp.real(jnp.vdot(x, y))
+    return acc
+
+
+class _Anderson:
+    """Type-II Anderson acceleration of ``e <- gauge(step(e))`` (#1264).
+
+    Walker & Ni, SIAM J. Numer. Anal. 49, 1715 (2011).  With ``x_k`` the
+    start of sweep ``k``, ``g_k = gauge(step(x_k))`` and ``f_k = g_k - x_k``,
+    the next start is
+
+        x_{k+1} = (1 - beta) (g_k - dG gamma) + beta (x_k - dX gamma),
+
+    where the columns of ``dF`` and ``dG`` are the last ``depth`` differences
+    of ``f`` and ``g`` (``dX = dG - dF``), and ``gamma`` minimizes
+    ``|f_k - dF gamma|`` over the reals (environments may be complex; the
+    step is not holomorphic in them).  ``beta`` is the linear mixing of
+    #1060: with an empty history the update is plain mixing.
+
+    The history restarts, and the sweep takes the plain (mixed) step, when the
+    layout changes (a cold start, #1239, or a chi bump), when the Gram matrix
+    stays ill-conditioned after the oldest columns are dropped, and when the
+    residual after an accelerated step grows by more than
+    ``_ANDERSON_SAFEGUARD`` (``restarts`` counts the last two).  After
+    ``_ANDERSON_STALL_SWEEPS`` accelerated sweeps without a new smallest
+    residual, Anderson stops for the rest of the call (``stalled``) and the
+    loop takes plain (mixed) steps.
+    """
+
+    def __init__(self, depth: int, mixing: float):
+        self.depth = depth
+        self.mixing = mixing
+        self.restarts = 0
+        self.stalled = False
+        self._best = math.inf
+        self._since_best = 0
+        # Layout of the problem the stall state belongs to.  Unlike the
+        # history it survives ``reset()``, so a chi change after a stall (or
+        # after a layout-mismatch sweep) is still seen as a new problem.
+        self._problem = None
+        self.reset()
+
+    def reset(self) -> None:
+        self._f = None
+        self._g = None
+        self._dF: list = []
+        self._dG: list = []
+        self._res = None
+        self._accelerated = False
+
+    def _plain(self, x, g):
+        b = self.mixing
+        if b == 0.0:
+            return list(g)
+        return [(1.0 - b) * gi + b * xi for gi, xi in zip(g, x)]
+
+    def next_iterate(self, start: dict, fixed: dict) -> dict:
+        x, tdef = jax.tree.flatten(start)
+        g, tdef_g = jax.tree.flatten(fixed)
+        sig = (tdef, _leaf_signature(x))
+        if tdef_g != tdef or _leaf_signature(g) != sig[1]:
+            # No residual between two layouts: a plain step from the output.
+            self.reset()
+            return fixed
+        if sig != self._problem:
+            # A new chi (or layout) is a new problem: the stall state goes too.
+            self.reset()
+            self.stalled = False
+            self._best = math.inf
+            self._since_best = 0
+            self._problem = sig
+        f = [gi - xi for gi, xi in zip(g, x)]
+        res = float(jnp.sqrt(_real_dot(f, f)))
+        if res < self._best:
+            self._best, self._since_best = res, 0
+        elif self._accelerated:
+            self._since_best += 1
+            if self._since_best >= _ANDERSON_STALL_SWEEPS:
+                self.stalled = True
+        if self.stalled:
+            self.reset()
+            return jax.tree.unflatten(tdef, self._plain(x, g))
+        if (
+            self._accelerated
+            and self._res is not None
+            and not res <= _ANDERSON_SAFEGUARD * self._res
+        ):
+            self.restarts += 1
+            self.reset()
+        if self._f is not None:
+            self._dF.append([a - b for a, b in zip(f, self._f)])
+            self._dG.append([a - b for a, b in zip(g, self._g)])
+            if len(self._dF) > self.depth:
+                self._dF.pop(0)
+                self._dG.pop(0)
+        self._f, self._g, self._res = f, g, res
+        gamma = self._coefficients(f)
+        if gamma is None:
+            self._accelerated = False
+            return jax.tree.unflatten(tdef, self._plain(x, g))
+        b = self.mixing
+        out = []
+        for i, (xi, gi) in enumerate(zip(x, g)):
+            dg = sum(c * col[i] for c, col in zip(gamma, self._dG))
+            df = sum(c * col[i] for c, col in zip(gamma, self._dF))
+            new = gi - dg
+            if b != 0.0:
+                new = (1.0 - b) * new + b * (xi - (dg - df))
+            out.append(new.astype(jnp.result_type(xi)))
+        self._accelerated = True
+        return jax.tree.unflatten(tdef, out)
+
+    def _coefficients(self, f):
+        """Least-squares ``gamma``, or None for a plain step."""
+        while self._dF:
+            m = len(self._dF)
+            gram = np.empty((m, m))
+            rhs = np.empty(m)
+            for i in range(m):
+                rhs[i] = float(_real_dot(self._dF[i], f))
+                for j in range(i, m):
+                    gram[i, j] = gram[j, i] = float(_real_dot(self._dF[i], self._dF[j]))
+            if not (np.all(np.isfinite(gram)) and np.all(np.isfinite(rhs))):
+                self.restarts += 1
+                self._dF.clear()
+                self._dG.clear()
+                return None
+            scale = np.trace(gram) / m
+            if scale <= 0.0:
+                return None
+            gram = gram + _ANDERSON_REG * scale * np.eye(m)
+            if np.linalg.cond(gram) <= _ANDERSON_COND_MAX:
+                return [float(c) for c in np.linalg.solve(gram, rhs)]
+            self._dF.pop(0)
+            self._dG.pop(0)
+            if not self._dF:
+                self.restarts += 1
+        return None
+
+
 def _run_ctm_loop_with_bump(
     jit_step,
     site_tensors,
@@ -204,6 +375,7 @@ def _run_ctm_loop_with_bump(
     conv_method: str,
     plateau_patience: int | None,
     mixing: float = 0.0,
+    anderson_depth: int = 0,
 ) -> CTMLoopResult:
     """Run CTM sweeps with optional variPEPS-style in-CTM chi-bump.
 
@@ -228,9 +400,47 @@ def _run_ctm_loop_with_bump(
         Requires ``conv_method="elementwise"`` and a ``gauge_fix_fn``: mixing
         is element-wise, so it is meaningful only between gauge-aligned
         environments.
+
+    anderson_depth:
+        Anderson acceleration with this history depth (#1264); ``0``
+        (default) disables it.  ``mixing`` is then the damping of the
+        Anderson update (see ``_Anderson``).  Same requirements and the same
+        undamped convergence test as ``mixing``; ``step_multiplier`` is NaN
+        under Anderson, since successive residuals no longer come from one
+        linear map.
     """
     if not 0.0 <= mixing < 1.0:
         raise ValueError(f"mixing must be in [0, 1), got {mixing!r}")
+    if isinstance(anderson_depth, bool) or not isinstance(anderson_depth, int):
+        raise TypeError(f"anderson_depth must be an int, got {anderson_depth!r}")
+    if anderson_depth < 0:
+        raise ValueError(f"anderson_depth must be >= 0, got {anderson_depth!r}")
+    if anderson_depth > 0 and conv_method != "elementwise":
+        raise ValueError(
+            "anderson_depth > 0 requires conv_method='elementwise': the "
+            "convergence test must measure the undamped element-wise residual"
+        )
+    if anderson_depth > 0 and gauge_fix_fn is None:
+        raise ValueError(
+            "anderson_depth > 0 requires a gauge fix (e.g. "
+            "forward_gauge='bond_phase'): combining environments in unrelated "
+            "gauges is meaningless"
+        )
+    anderson = _Anderson(anderson_depth, mixing) if anderson_depth > 0 else None
+    # Every branch that differs from the plain iteration keys on this.
+    accel = mixing > 0.0 or anderson is not None
+
+    def _advance(fixed, start):
+        if anderson is not None:
+            return anderson.next_iterate(start, fixed)
+        return _mix_envs(fixed, start, mixing)
+
+    def _restarts() -> int:
+        return anderson.restarts if anderson is not None else 0
+
+    def _stalled() -> bool:
+        return anderson.stalled if anderson is not None else False
+
     if mixing > 0.0 and conv_method != "elementwise":
         raise ValueError(
             "mixing > 0 requires conv_method='elementwise': the convergence "
@@ -277,7 +487,7 @@ def _run_ctm_loop_with_bump(
     envs_fixed = envs_init
 
     def _multiplier() -> float:
-        if last_pair is None or prev_pair is None:
+        if last_pair is None or prev_pair is None or anderson is not None:
             return float("nan")
         mu = _step_multiplier(*last_pair, *prev_pair)
         # Under mixing the residual ratio is the mixed map's multiplier
@@ -337,6 +547,8 @@ def _run_ctm_loop_with_bump(
             # The bump changes chi: residuals across it share no layout.
             last_pair = prev_pair = None
             envs_fixed = envs
+            if anderson is not None:
+                anderson.reset()
             continue
 
         if gauge_fix_fn is not None:
@@ -365,24 +577,28 @@ def _run_ctm_loop_with_bump(
                     prev_svs[c] = _corner_singular_values(envs[c].C1)
             else:
                 prev_envs = {c: envs[c] for c in envs}
-            if mixing > 0.0 and same_layout:
-                envs = _mix_envs(envs_fixed, envs_at_iter_start, mixing)
+            if accel and same_layout:
+                envs = _advance(envs_fixed, envs_at_iter_start)
+            elif anderson is not None:
+                anderson.reset()
             continue
 
         plateau_metric_valid = False
         if conv_method == "elementwise":
-            if prev_envs is None and mixing == 0.0:
+            if prev_envs is None and not accel:
                 prev_envs = {c: envs[c] for c in envs}
                 continue
-            if mixing > 0.0 and not same_layout:
+            if accel and not same_layout:
                 # A plain step: the next sweep starts in the step's layout.
                 prev_envs = {c: envs[c] for c in envs}
+                if anderson is not None:
+                    anderson.reset()
                 continue
             # With mixing the stored iterate is not gauge(step(start)), so the
             # residual is measured directly against this sweep's start: the
             # undamped |gauge(step(e)) - e|.  Without mixing ``prev_envs`` is
             # that same start, so both branches measure one quantity.
-            reference = envs_at_iter_start if mixing > 0.0 else prev_envs
+            reference = envs_at_iter_start if accel else prev_envs
             max_diff = 0.0
             for c in sorted(envs):
                 max_diff = _nan_safe_max(
@@ -443,7 +659,7 @@ def _run_ctm_loop_with_bump(
         # contraction, so returning ``envs`` is conventional; with mixing the
         # plain step may expand (|lam| > 1 is what mixing is for), so return
         # the iterate that was actually certified (Codex P2 on #1061).
-        certified = envs_at_iter_start if mixing > 0.0 else envs
+        certified = envs_at_iter_start if accel else envs
         if converged:
             return CTMLoopResult(
                 envs=certified,
@@ -456,6 +672,8 @@ def _run_ctm_loop_with_bump(
                 bump_extra_sweeps=bump_extra_sweeps,
                 best_iteration=total_iter,
                 step_multiplier=_multiplier(),
+                anderson_restarts=_restarts(),
+                anderson_stalled=_stalled(),
             )
 
         if plateau_patience is not None and plateau_metric_valid:
@@ -482,13 +700,15 @@ def _run_ctm_loop_with_bump(
                         bump_extra_sweeps=bump_extra_sweeps,
                         best_iteration=best_iter or total_iter,
                         step_multiplier=_multiplier(),
+                        anderson_restarts=_restarts(),
+                        anderson_stalled=_stalled(),
                     )
 
-        if mixing > 0.0:
-            envs = _mix_envs(envs_fixed, envs_at_iter_start, mixing)
+        if accel:
+            envs = _advance(envs_fixed, envs_at_iter_start)
 
     return CTMLoopResult(
-        envs=envs_fixed if mixing > 0.0 else envs,
+        envs=envs_fixed if accel else envs,
         converged=False,
         iterations=remaining,
         sv_diff=final_diff,
@@ -498,4 +718,6 @@ def _run_ctm_loop_with_bump(
         bump_extra_sweeps=bump_extra_sweeps,
         best_iteration=remaining,
         step_multiplier=_multiplier(),
+        anderson_restarts=_restarts(),
+        anderson_stalled=_stalled(),
     )
