@@ -17,7 +17,7 @@ residual stays at 0.6.
 This module removes the freedom where it is created.  After a direction's
 moves, every bond family made by that direction (the four legs that one
 projector pair produced, see
-:func:`~tenax.algorithms.ad_utils._bond_gauge_families`) is rotated by a
+:func:`~tenax.algorithms._ctm_bond_blocks._bond_gauge_families`) is rotated by a
 unitary ``V`` that maps the new tensors onto the input env: ``V`` on
 out-legs and ``conj(V)`` on in-legs, so every contracted pair, the energy and
 the next moves are unchanged.
@@ -163,8 +163,7 @@ def align_direction(envs_new, envs_old, neighbors, direction):
     the reference (a static check: chi bump, cold start, sector reshuffle),
     where no index-by-index alignment exists.
     """
-    from tenax.algorithms._ctm_tensor_moves import _phase_fix_normalize_tensor
-    from tenax.algorithms.ad_utils import (
+    from tenax.algorithms._ctm_bond_blocks import (
         _BOND_CHI_LEGS,
         _BOND_LABEL_FIELD,
         _BOND_OUT_LABELS,
@@ -175,6 +174,7 @@ def align_direction(envs_new, envs_old, neighbors, direction):
         _bond_ref_blocks,
         _index_by_label,
     )
+    from tenax.algorithms._ctm_tensor_moves import _phase_fix_normalize_tensor
 
     labels = _DIRECTION_LABELS[direction]
     coords = tuple(envs_new)
