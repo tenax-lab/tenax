@@ -775,6 +775,8 @@ _FILE_MARKERS = {
     "test_varipeps_compare_payload.py": "core",
     # #1238: the payload builder replaces a stale payload; runners stubbed.
     "test_varipeps_compare_stale_payload_1238.py": "core",
+    # #1002: the spin-1 anisotropy sweep pairs its gates with its loss; stubbed.
+    "test_kagome_spin1_sweep_gates_1002.py": "core",
     #
     # Tier A, part 2: every test in these already carries an explicit
     # ``@pytest.mark.slow``, and ``pytest_collection_modifyitems`` deliberately
