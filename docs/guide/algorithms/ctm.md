@@ -52,7 +52,7 @@ the charge-distribution divergence entirely.
   with bosonic indices, ``ctm_tensor_c4v`` warns, or raises ``RuntimeError``
   with ``strict=True``, when every eigenvalue pair of its corner cancels to
   1e-8 relative. Measured: the pair defect is at most 6e-16 on the two D=3
-  seeds that break C4 (chi 6, 12, 16) and at least 0.30 on every other case
+  seeds that break C4 (chi 6, 12, 16) and at least 0.16 on every other case
   tried (four D=3 seeds, six D=2 seeds, a near-product state). Charged,
   self-dual ``SymmetricTensor`` and fermionic input is not checked.
 

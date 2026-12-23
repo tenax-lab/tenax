@@ -6,7 +6,7 @@ environment cannot represent it.  ``ctm_tensor_c4v`` converges instead to an
 equal superposition of the two broken environments, and the energies differ
 (7.6e-4 relative on seed 7, chi=12).  The tell is the C4v corner: its
 eigenvalues come in exact (+l, -l) pairs.  Measured pair defect: at most
-6e-16 on seeds 7 and 17 (chi 6, 12, 16), at least 0.30 on every other case.
+6e-16 on seeds 7 and 17 (chi 6, 12, 16), at least 0.16 on every other case.
 
 A first version checked one general sweep from the C4v environment instead.
 It gave false positives: at small chi the general 2x2 projectors truncate
@@ -108,3 +108,33 @@ def test_the_warned_state_has_a_c4_breaking_general_environment():
     h_c, v_c = bond_energies(A, env_c)
     assert abs(h_g - v_g) > 1e-3, (h_g, v_g)
     assert abs(h_c - v_c) < 1e-10, (h_c, v_c)
+
+
+@pytest.mark.parametrize(
+    ("eigs", "paired"),
+    [
+        ([1.0, -1.0, 0.5, -0.5], True),
+        # Repeated magnitudes: a magnitude sort can put two same-sign
+        # eigenvalues next to each other (Codex review of #1281).
+        ([-1.0, -1.0, 1.0, 1.0], True),
+        ([1.0, -1.0, 0.3, -0.3, 0.01], True),  # odd count, smallest left out
+        ([1.0, 0.5, -0.5, 0.2], False),
+        ([1.0, 1.0, 0.5, 0.5], False),
+        ([1.0, -0.9, 0.5, -0.5], False),
+    ],
+)
+def test_the_pair_defect_matches_signs_not_neighbours(eigs, paired):
+    from tenax.algorithms._ctm_tensor_c4v import _C4_PAIR_TOL, _corner_pair_defect
+
+    Q, _ = np.linalg.qr(np.random.RandomState(0).standard_normal((len(eigs),) * 2))
+    M = Q @ np.diag(eigs) @ Q.T
+    idx = (
+        TensorIndex.from_charges(
+            U1Symmetry(), np.zeros(len(eigs), np.int32), FlowDirection.IN, label="a"
+        ),
+        TensorIndex.from_charges(
+            U1Symmetry(), np.zeros(len(eigs), np.int32), FlowDirection.OUT, label="b"
+        ),
+    )
+    defect = _corner_pair_defect(DenseTensor(jnp.asarray(M), idx))
+    assert (defect < _C4_PAIR_TOL) is paired, defect

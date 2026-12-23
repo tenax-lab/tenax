@@ -250,7 +250,7 @@ def _check_c4v_faces(A: SymmetricTensor) -> None:
 #: (+lambda, -lambda) to this relative precision.  Measured at conv_tol=1e-10
 #: on random C4v states: the pair defect (see ``_corner_pair_defect``) is at
 #: most 6e-16 on the two D=3 seeds whose general fixed point breaks C4 (seeds
-#: 7 and 17, at chi 6, 12 and 16), and at least 0.30 on every other case
+#: 7 and 17, at chi 6, 12 and 16), and at least 0.16 on every other case
 #: (four D=3 seeds at chi 6/12/16, six D=2 seeds at chi=8, a near-product
 #: D=2 state at chi=4).
 _C4_PAIR_TOL = 1e-8
@@ -259,18 +259,27 @@ _C4_PAIR_TOL = 1e-8
 def _corner_pair_defect(C: Tensor) -> float:
     """How far the corner's eigenvalues are from pairing as (+l, -l) (#833).
 
-    Sorts the eigenvalues of the (symmetric) C4v corner by magnitude, pairs
-    them in order, and returns ``max |l_2k + l_2k+1| / |l_0|`` over the
-    pairs.  An odd last eigenvalue is left out.  Zero means every pair is
-    exact.
+    Matches the positive eigenvalues of the (symmetric) C4v corner against the
+    magnitudes of its negative ones, each list sorted in decreasing order and
+    the shorter one padded with zeros, and returns ``max |l+_k - |l-_k|| /
+    |l_0|``.  Matching by sign, not by adjacency in a magnitude sort, keeps a
+    repeated magnitude (``[-1, -1, 1, 1]``) paired.  An odd count leaves the
+    smallest difference out.  Zero means every pair is exact.
     """
     M = np.asarray(C.todense())
     w = np.linalg.eigvalsh(0.5 * (M + M.conj().T))
-    w = w[np.argsort(-np.abs(w))]
-    n = len(w) - len(w) % 2
-    if n < 2 or w[0] == 0.0:
+    top = float(np.max(np.abs(w))) if w.size else 0.0
+    if w.size < 2 or top == 0.0:
         return float("inf")
-    return float(np.max(np.abs(w[:n].reshape(-1, 2).sum(axis=1))) / abs(w[0]))
+    pos = np.sort(w[w > 0])[::-1]
+    neg = np.sort(-w[w < 0])[::-1]
+    m = max(len(pos), len(neg))
+    pos = np.pad(pos, (0, m - len(pos)))
+    neg = np.pad(neg, (0, m - len(neg)))
+    diff = np.sort(np.abs(pos - neg))
+    if w.size % 2:
+        diff = diff[:-1]
+    return float(np.max(diff)) / top if diff.size else float("inf")
 
 
 def ctm_tensor_c4v(
