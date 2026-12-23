@@ -29,6 +29,8 @@ _FILE_MARKERS = {
     # Eager-CTM jit helper: pure mechanism (jit only for concrete inputs), no CTM.
     "test_ctm_eager_jit.py": "core",
     "test_ctm_eager_sweep_jit.py": "algorithm",
+    "test_ctm_corner_leg_order.py": "algorithm",
+    "test_ctm_eager_cut_charge_order.py": "algorithm",
     # compute_spectrum: raw-array contractions and second derivatives at D=2,
     # chi=10, on a few columns (about 5 min for both files on 12 cores).
     "test_ipeps_spectrum_contractions.py": "core",
