@@ -299,6 +299,41 @@ the hold test left it unverified). Pass `strict=True` to raise
 `CTMNotConvergedError` in its place (#1059); the default `strict=False` warns
 and returns the environment.
 
+### Which criterion implicit AD needs (#1013)
+
+`CTMConfig.ctm_conv_method` is `"elementwise"` (compare the env tensors
+between sweeps) or `"sv"` (compare the corner singular values). Implicit AD
+requires `"elementwise"`, and `optimize_gs_ad` refuses `"sv"`. The implicit
+adjoint needs the env to be a fixed point of the gauge-fixed step. `"sv"`
+certifies only the corner spectra, so it can stop on an env that still
+moves.
+
+Measured on `main` (94186880), CPU, float64, `ctm_energy_implicit` with
+`forward_gauge="bond_phase"`, `conv_tol=1e-10`. "Stationarity" is the #841
+residual of one more step (threshold 1e-8). "Warm vs cold" is the relative
+gradient difference between a cold start and a start from the env of a
+nearby state, the property #351 protects.
+
+| state | criterion | sweeps (cold) | stationarity (cold / warm) | warm vs cold |
+|---|---|---|---|---|
+| D=4 1-site, χ=16 (`docs/benchmarks/d4_chi_scaling/A_opt.pkl`) | elementwise | 24 | 1.9e-11 / 2.0e-11 | 3.7e-9 |
+| | sv | 21 | 2.6e-10 / 2.6e-10 | 4.4e-9 |
+| D=3 1-site, χ=16 (40 AD steps, E = -0.668031755611) | elementwise | 33 | 3.6e-11 / 2.8e-11 | 5.6e-8 |
+| | sv | 24 | **1.2e-8 / 1.8e-8** | **3.8e-5** |
+
+- On both states the gradient agrees with a central finite difference
+  (h = 1e-3, 3e-4, 1e-4) within the FD uncertainty, 1.6e-8 (D=4) and 6.0e-8
+  (D=3). That FD cannot separate the two criteria. Stationarity and
+  warm-vs-cold can: on D=3, `"sv"` stops above the #841 threshold, and its
+  warm- and cold-start gradients differ 700 times more.
+- On a state with exactly degenerate corner values (#1136; D=3 simple update,
+  χ=8), `"elementwise"` on `main` never converges (stationarity 1.19), and
+  reports that. `"sv"` reports convergence at stationarity 7.4e-7 (cold) and
+  4.8e-3 (warm). With the aligned sweep of #1136, both are stationary
+  (6.2e-11 and 1.7e-10).
+- For a forward-only run (a χ scan, one energy), `"sv"` is fine: the energy
+  does not depend on the gauge, and `"sv"` stops a few sweeps earlier.
+
 (ctm-hold-test)=
 ## Mixing for two-state cycles
 
