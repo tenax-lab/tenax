@@ -17,7 +17,9 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
-from .payload import save_payload  # noqa: E402
+import numpy as np  # noqa: E402
+
+from .payload import load_payload, save_payload  # noqa: E402
 from .protocol import (  # noqa: E402
     GRID,
     MAX_STEPS,
@@ -65,11 +67,25 @@ def _run_subprocess(cmd: list[str], log_file: Path, timeout: int) -> tuple[bool,
         return False, f"exit code {exc.returncode}; see {log_file}"
 
 
-def _build_payload(point: dict, results_dir: Path) -> Path:
+# The rebuilt init must equal the stored one to this tolerance, else the
+# payload is stale.  The SU init is deterministic on one host; this leaves
+# room for a change in reduction order only.
+_PAYLOAD_ATOL = 1e-8
+
+
+def _build_payload(point: dict, results_dir: Path) -> tuple[Path, bool]:
+    """Write the point's payload, or keep the stored one if it is current.
+
+    The init is rebuilt on every call (an SU run of seconds) and compared
+    with the stored one.  A payload from an older init (for example an
+    older simple update, #1238) is replaced, not reused.
+
+    Returns:
+        ``(path, rebuilt)``.  ``rebuilt`` is True if the file was written,
+        so the caller must rerun both libraries from it.
+    """
     key = grid_key(point["path"], point["D"], point["chi"])
     payload = results_dir / f"{key}_payload.npz"
-    if payload.exists():
-        return payload
     if point["path"] == "single_site":
         gate = build_sublattice_rotated_gate()
     elif point["path"] == "bipartite_2site":
@@ -77,13 +93,29 @@ def _build_payload(point: dict, results_dir: Path) -> Path:
     else:
         raise ValueError(f"unknown path: {point['path']}")
     init = make_init(path=point["path"], D=point["D"], seed=0)
+    if payload.exists():
+        old_init, old_gate, _ = load_payload(payload)
+        if (
+            old_init.shape == init.shape
+            and old_gate.shape == gate.shape
+            and np.allclose(old_init, init, rtol=0.0, atol=_PAYLOAD_ATOL)
+            and np.allclose(old_gate, gate, rtol=0.0, atol=_PAYLOAD_ATOL)
+        ):
+            return payload, False
+        _logger.warning(
+            "%s: the stored payload differs from today's init; replacing it "
+            "and rerunning both libraries (#1238).",
+            payload,
+        )
     save_payload(payload, init=init, gate=gate, meta={**point, "seed": 0})
-    return payload
+    return payload, True
 
 
 def _run_one_point(point: dict, results_dir: Path, *, force: bool) -> PointResult:
     key = grid_key(point["path"], point["D"], point["chi"])
-    payload = _build_payload(point, results_dir)
+    payload, rebuilt = _build_payload(point, results_dir)
+    # Results from another init are not a comparison of this payload.
+    force = force or rebuilt
 
     tenax_json = results_dir / f"{key}_tenax.json"
     varipeps_json = results_dir / f"{key}_varipeps.json"
