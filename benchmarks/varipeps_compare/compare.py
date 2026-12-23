@@ -17,7 +17,9 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
-from .payload import save_payload  # noqa: E402
+import numpy as np  # noqa: E402
+
+from .payload import load_payload, save_payload  # noqa: E402
 from .protocol import (  # noqa: E402
     GRID,
     MAX_STEPS,
@@ -65,11 +67,29 @@ def _run_subprocess(cmd: list[str], log_file: Path, timeout: int) -> tuple[bool,
         return False, f"exit code {exc.returncode}; see {log_file}"
 
 
-def _build_payload(point: dict, results_dir: Path) -> Path:
+# The rebuilt init must equal the stored one to this tolerance, else the
+# payload is stale.  The SU init is deterministic on one host; this leaves
+# room for a change in reduction order only.
+_PAYLOAD_ATOL = 1e-8
+
+
+def _build_payload(point: dict, results_dir: Path) -> tuple[Path, bool]:
+    """Write the point's payload, or keep the stored one if it is current.
+
+    The init is rebuilt on every call (an SU run of seconds) and compared
+    with the stored one.  A payload from an older init (for example an
+    older simple update, #1238) is replaced, not reused.
+
+    Before a new payload is written, the point's cached results are
+    deleted.  So a run that stops after the replacement still reruns both
+    libraries next time, and never pairs a result from the old init with
+    one from the new init.
+
+    Returns:
+        ``(path, rebuilt)``.  ``rebuilt`` is True if the file was written.
+    """
     key = grid_key(point["path"], point["D"], point["chi"])
     payload = results_dir / f"{key}_payload.npz"
-    if payload.exists():
-        return payload
     if point["path"] == "single_site":
         gate = build_sublattice_rotated_gate()
     elif point["path"] == "bipartite_2site":
@@ -77,13 +97,30 @@ def _build_payload(point: dict, results_dir: Path) -> Path:
     else:
         raise ValueError(f"unknown path: {point['path']}")
     init = make_init(path=point["path"], D=point["D"], seed=0)
+    if payload.exists():
+        old_init, old_gate, _ = load_payload(payload)
+        if (
+            old_init.shape == init.shape
+            and old_gate.shape == gate.shape
+            and np.allclose(old_init, init, rtol=0.0, atol=_PAYLOAD_ATOL)
+            and np.allclose(old_gate, gate, rtol=0.0, atol=_PAYLOAD_ATOL)
+        ):
+            return payload, False
+        _logger.warning(
+            "%s: the stored payload differs from today's init; replacing it "
+            "and rerunning both libraries (#1238).",
+            payload,
+        )
+    for lib in ("tenax", "varipeps"):
+        (results_dir / f"{key}_{lib}.json").unlink(missing_ok=True)
     save_payload(payload, init=init, gate=gate, meta={**point, "seed": 0})
-    return payload
+    return payload, True
 
 
 def _run_one_point(point: dict, results_dir: Path, *, force: bool) -> PointResult:
     key = grid_key(point["path"], point["D"], point["chi"])
-    payload = _build_payload(point, results_dir)
+    # A replaced payload has deleted the point's cached results (#1238).
+    payload, _rebuilt = _build_payload(point, results_dir)
 
     tenax_json = results_dir / f"{key}_tenax.json"
     varipeps_json = results_dir / f"{key}_varipeps.json"

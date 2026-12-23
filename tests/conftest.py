@@ -773,6 +773,8 @@ _FILE_MARKERS = {
     "test_pess_supersite_exact.py": "core",
     "test_regularized_qr.py": "core",
     "test_varipeps_compare_payload.py": "core",
+    # #1238: the payload builder replaces a stale payload; runners stubbed.
+    "test_varipeps_compare_stale_payload_1238.py": "core",
     #
     # Tier A, part 2: every test in these already carries an explicit
     # ``@pytest.mark.slow``, and ``pytest_collection_modifyitems`` deliberately
