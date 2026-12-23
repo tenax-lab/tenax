@@ -367,3 +367,25 @@ def test_a_pair_in_the_rank_deficient_tail_is_not_a_pair(dense_2site):
     assert not bool(has_exact_pair(env_with(corner(tail))))
     pair = [1.0, 0.5, 0.5] + [0.0] * (chi - 3)
     assert bool(has_exact_pair(env_with(corner(pair))))
+
+
+def test_a_symmetric_env_is_never_aligned(ferm_2site, monkeypatch):
+    """Even with a pair, a ``SymmetricTensor`` env runs the plain sweep: the
+    first direction's start fails there (see ``_PAIR_GAP``)."""
+    import tenax.algorithms._ctm_tensor_convergence as cv
+
+    monkeypatch.setattr(cv, "has_exact_pair", lambda envs: jnp.asarray(True))
+    jax.clear_caches()
+    sites, ref = ferm_2site
+    step = _make_jit_ctm_step(NB, "2x2")
+    kw = dict(
+        chi=CHI,
+        projector_method="svd",
+        renormalize=False,
+        projector_backward="lorentzian",
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        plain, _e, _s = step(sites, ref, align_projectors=False, **kw)
+        aligned, _e, _s = step(sites, ref, align_projectors=True, **kw)
+    assert _max_abs_diff(aligned, plain) == 0.0
