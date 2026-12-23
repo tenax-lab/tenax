@@ -260,3 +260,142 @@ def test_the_single_site_symmetric_ctm_matches_dense_and_keeps_the_rdm_a_state()
             f"the {name} RDM of the symmetric 1-site CTM reaches {min_eig:.4e} "
             "of its spectral radius below zero: not a density matrix (#853)."
         )
+
+
+# --------------------------------------------------------------------------- #
+# Converged parity (#1085)                                                     #
+# --------------------------------------------------------------------------- #
+#
+# The guards above are same-budget parities: both paths run two or four
+# sweeps and stop, converged or not.  The parity they replaced (#1070) was
+# dropped because its forward never converged from the random pair.  The
+# guards below restore it at a fixed point: the random pair is first evolved
+# by simple update, and both forwards must then converge under ``raise``.
+#
+# Measured (2026-12-23, CPU), D=2, SU 200 x 0.05 on the U(1)-Sz pair (the
+# state stays a ``SymmetricTensor`` with 5 blocks), chi=4, conv_tol=1e-8:
+#
+#     path       converged  sweeps  sv_diff     E
+#     dense      True       7       3.86e-10    -0.6590033668149127
+#     symmetric  True       7       3.86e-10    -0.6590033668149127
+#
+# gap 0.0.  The same state at chi=8 also converges on both paths
+# (E = -0.659003375385500 on both, but 124 s symmetric against 26 s at
+# chi=4); one optimize_gs_ad step under raise gives E = -0.660177138377023 on
+# both (171 s symmetric, so that test is slow).  chi=4 is below the corner's
+# chi*D**2 = 16, so the cut truncates at every sweep: the symmetric path keeps
+# chi per charge sector and the dense path keeps a global top-chi, and the two
+# still pick the same states here.
+
+#: Simple-update steps and time step that make the pair's forwards converge.
+_SU_STEPS, _SU_DT = 200, 0.05
+#: Converged-parity CTM budget: the tolerance is reachable (7 sweeps).
+_CONV_TOL, _CONV_MAX_ITER = 1e-8, 200
+#: The measured gap is 0.0; 1e-10 allows roundoff and is eight orders below
+#: the ~1e-2 a dropped charge sector costs (#905).
+_CONVERGED_GAP_TOL = 1e-10
+
+
+@pytest.fixture(scope="module")
+def su_pair():
+    """The U(1)-Sz pair after simple update, and its densification.
+
+    ``todense()`` on a symmetric pair is licensed here because the result is
+    small (CLAUDE.md): the assertion reads the size off the indices.
+    """
+    from tenax import iPEPSConfig
+    from tenax.algorithms.ipeps import heisenberg_gate_u1sz, ipeps
+    from tenax.core.tensor import DenseTensor, SymmetricTensor
+
+    cfg = iPEPSConfig(max_bond_dim=2, num_imaginary_steps=_SU_STEPS, dt=_SU_DT)
+    _, (A, B), _ = ipeps(heisenberg_gate_u1sz(), _pair(), cfg, compute_energy=False)
+    for name, t in (("A", A), ("B", B)):
+        assert isinstance(t, SymmetricTensor) and len(t.blocks) > 1, (
+            f"{name} is not a charged SymmetricTensor after simple update"
+        )
+        assert int(np.prod([idx.dim for idx in t.indices])) == 32
+    Ad = DenseTensor(A.todense(), A.indices)
+    Bd = DenseTensor(B.todense(), B.indices)
+    return A, B, Ad, Bd
+
+
+def test_the_converged_symmetric_ctm_matches_the_dense_reference(su_pair):
+    """At a fixed point reached under ``strict`` on both paths, sym == dense.
+
+    ``strict=True`` raises :class:`~tenax.CTMNotConvergedError` if either
+    forward misses ``conv_tol``, so this cannot fall back to comparing two
+    unconverged energies, which is why #1070 removed the earlier check.
+    """
+    from tenax.algorithms._ctm_tensor import (
+        compute_energy_ctm_tensor_2site,
+        ctm_tensor_2site,
+    )
+    from tenax.algorithms.ipeps import heisenberg_gate
+
+    A, B, Ad, Bd = su_pair
+    gate = heisenberg_gate().todense()
+    kw = dict(
+        chi=_CHI_2SITE,
+        recipe="2x2",
+        max_iter=_CONV_MAX_ITER,
+        conv_tol=_CONV_TOL,
+        strict=True,
+    )
+    envA, envB = ctm_tensor_2site(A, B, **kw)
+    envAd, envBd = ctm_tensor_2site(Ad, Bd, **kw)
+
+    # Regime: the converged environment is charged, not confined to q=0.
+    charged = [
+        float(np.linalg.norm(np.asarray(block)))
+        for key, block in envA.C1.blocks.items()
+        if any(int(q) != 0 for q in key)
+    ]
+    assert charged and min(charged) > 1e-12, f"charged C1 blocks: {charged}"
+
+    E_sym = float(compute_energy_ctm_tensor_2site(A, B, envA, envB, gate, d=2))
+    E_dense = float(compute_energy_ctm_tensor_2site(Ad, Bd, envAd, envBd, gate, d=2))
+    # Regime: a Heisenberg state, not a product state (E = -0.25 or above).
+    assert -0.70 < E_dense < -0.60, f"E_dense={E_dense!r}"
+    assert abs(E_sym - E_dense) < _CONVERGED_GAP_TOL, (
+        f"converged E_sym={E_sym!r} vs E_dense={E_dense!r} "
+        f"(gap {abs(E_sym - E_dense):.3e}; measured 0.0)"
+    )
+
+
+@pytest.mark.slow
+def test_one_ad_step_under_raise_matches_dense(su_pair):
+    """One ``optimize_gs_ad`` step from the SU pair: sym == dense, no warn pin.
+
+    This is the check #1070 removed from ``test_ipeps_u1sz.py``, without
+    its ``on_unconverged="warn"`` pin: every forward, the gradient's included,
+    must converge.  The post-step energy depends on the gradient, so the
+    agreement covers the backward pass too.  Slow: 171 s symmetric against
+    17 s dense (2026-12-23, CPU).
+    """
+    from tenax import CTMConfig, iPEPSConfig, optimize_gs_ad
+    from tenax.algorithms.ipeps import heisenberg_gate
+    from tenax.core.tensor import SymmetricTensor
+
+    A, B, Ad, Bd = su_pair
+    gate = heisenberg_gate().todense()
+    cfg = iPEPSConfig(
+        max_bond_dim=2,
+        ctm=CTMConfig(
+            chi=_CHI_2SITE,
+            max_iter=_CONV_MAX_ITER,
+            conv_tol=_CONV_TOL,
+            on_unconverged="raise",
+        ),
+        gs_num_steps=1,
+        unit_cell="2site",
+    )
+    (A1, _), _, E_sym = optimize_gs_ad(gate, (A, B), cfg)
+    _, _, E_dense = optimize_gs_ad(gate, (Ad, Bd), cfg)
+
+    assert isinstance(A1, SymmetricTensor)
+    # Regime: the step descended from the SU energy (-0.65900337).
+    assert float(E_dense) < -0.6595, f"E_dense={float(E_dense)!r}"
+    assert abs(float(E_sym) - float(E_dense)) < _CONVERGED_GAP_TOL, (
+        f"E_sym={float(E_sym)!r} vs E_dense={float(E_dense)!r} after one step "
+        "(measured: equal to 15 digits)"
+    )
