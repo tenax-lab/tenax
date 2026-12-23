@@ -66,6 +66,12 @@ EXEMPT: dict[str, str] = {
         "a predicate, no sweep: returns False for recipe='1x1'; called only "
         "by python_loop_ctm_converge (which warns) and _end_of_call_layout_check"
     ),
+    "algorithms/_ctm_projector_align.py::aligns": (
+        "a predicate, no sweep: returns False for recipe='1x1' (#1136); called "
+        "only by python_loop_ctm_converge (which warns), and by "
+        "_sigma_gauged_ctm_converge and _make_implicit_vjp_fn under "
+        "ctm_energy_implicit (which warns)"
+    ),
     # --- private, reachable only through a public function that warns ---
     "algorithms/_ctm_energy_ad.py::_sigma_gauged_ctm_converge": (
         "inner convergence for ctm_energy_implicit, which warns at entry; "

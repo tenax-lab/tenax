@@ -1,0 +1,355 @@
+"""Projector alignment of the 2x2 CTM sweep (#1136).
+
+The projector SVD of a CTM move fixes the basis of each new chi bond only up
+to a unitary inside every block of degenerate singular values (and a sign or
+phase per simple value).  When the corner spectrum has exactly degenerate
+values, every sweep draws a new basis.  The move's per-tensor phase rule
+(:func:`~tenax.algorithms._ctm_tensor_moves._phase_fix_normalize_tensor`:
+the first element with ``|x| >= 0.1 max`` is made real-positive) then picks
+its anchor element in that rotated basis, so each output tensor also carries
+its own sign.  Measured on a D=3 chi=16 simple-update Heisenberg state (16
+kept corner values = 8 exact pairs): the step output is an exact bond-family
+gauge of its input times one sign per tensor (one of the 2^9 sign classes
+gives s/s0 = 2.7e-14, the next one 0.19), so a gauge applied to the env
+after the sweep must solve a sign-assignment problem, and the element-wise
+residual stays at 0.6.
+
+This module removes the freedom where it is created.  After a direction's
+moves, every bond family made by that direction (the four legs that one
+projector pair produced, see
+:func:`~tenax.algorithms._ctm_bond_blocks._bond_gauge_families`) is rotated by a
+unitary ``V`` that maps the new tensors onto the input env: ``V`` on
+out-legs and ``conj(V)`` on in-legs, so every contracted pair, the energy and
+the next moves are unchanged.
+
+Which tensors can serve as the reference matters.  A corner is touched by two
+moves per sweep; only after its second move does it match the input env (the
+sweep order is left, top, right, bottom, so C1 is final after "top", C2 after
+"right", C3 and C4 after "bottom").  Before that it differs from the input by
+the truncation of the move still to come, not by a gauge (measured 4e-4 to
+2.4e-3 in the corner spectra on the state above, against 2e-15 for a final
+tensor).  So ``V`` is found in two stages:
+
+1. Start: one polar factor per family and charge sector of the corner
+   overlaps, each corner first turned to a common phase.  A family with a
+   leg on a final corner starts from its final corners only (their other
+   leg was aligned by an earlier direction, so this is exact where the
+   corner has full rank); the first direction's families start from the
+   intermediate corners (within the truncation difference of the answer).
+2. Refinement: alternating polar factors per family over all tensors that
+   are final after this direction (its edge tensors and its final corners),
+   each tensor's global phase removed in every round.  It fixes the null
+   directions of a rank-deficient corner, which only the edges see, and the
+   first direction (measured on the "left" move above: 9e-4 -> 1.2e-13 in
+   32 rounds).  Where the start is exact, the first increment is the
+   identity and the loop stops.
+
+The rotated tensors then get the move's own phase rule again: a rotated
+tensor is close to its input, so the rule picks the same anchor and the same
+sign.  At a fixed point the sweep therefore returns its input element by
+element.
+
+``V`` is a gauge choice computed from ``stop_gradient`` inputs and applied
+as a constant.
+"""
+
+from __future__ import annotations
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+# Chi legs that each direction's 2x2 moves create (``_ctm_tensor_absorb_*``).
+_DIRECTION_LABELS = {
+    "left": frozenset({"c1_d", "t4_d", "t4_u", "c4_r"}),
+    "right": frozenset({"c2_d", "t2_u", "t2_d", "c3_u"}),
+    "top": frozenset({"c1_r", "t1_l", "t1_r", "c2_l"}),
+    "bottom": frozenset({"c4_u", "t3_r", "t3_l", "c3_l"}),
+}
+
+# The sweep order of ``_ctm_tensor_sweep_multisite`` (recipe "2x2").
+SWEEP_ORDER = ("left", "top", "right", "bottom")
+
+# Env fields that no later move of the sweep touches, per direction.
+_FINAL_FIELDS = {
+    "left": frozenset({"T4"}),
+    "top": frozenset({"T1", "C1"}),
+    "right": frozenset({"T2", "C2"}),
+    "bottom": frozenset({"T3", "C3", "C4"}),
+}
+
+# Refinement: stop when every family's last increment is within this of the
+# identity (Frobenius), or after this many rounds.
+_REFINE_TOL = 1e-13
+_REFINE_MAX_ROUNDS = 100
+
+
+def aligns(forward_gauge, recipe) -> bool:
+    """Whether a CTM loop with this gauge and recipe runs the aligned sweep.
+
+    The ``"bond_phase"`` gauge is the element-wise path (#841), and the 2x2
+    recipe is the one :func:`align_direction` knows the moves of.  Every
+    step that must share the loop's fixed point (the forward, the
+    stationarity check, the implicit backward) binds the flag through this
+    one rule.
+    """
+    return forward_gauge == "bond_phase" and recipe == "2x2"
+
+
+# The sweep aligns only where it is needed (#1136 review of the default path):
+# a dense env whose kept corner values hold an exact pair.  Elsewhere the
+# plain bond_phase loop already converges element-wise, and the alignment
+# would only move it: a round-off floor near 1e-14, and on a fermionic SU
+# state (no pairs) a first direction that starts in the wrong sign basin and
+# never converges (0.24 against 1.5e-13 without it).
+#: Relative gap below which two neighbouring corner values are a pair.
+#: Measured: pairs < 1e-10 (D=3 SU); smallest gap over 80 sweeps of the
+#: non-degenerate test states 3.1e-5 (a transient) to 5.7e-3.
+_PAIR_GAP = 1e-9
+#: Values below this fraction of the largest are a rank-deficient tail
+#: (pairs of 1e-16 there are round-off, not a degenerate block).
+_PAIR_FLOOR = 1e-8
+
+
+def dense_envs(envs) -> bool:
+    """Static: every C and T of ``envs`` is a ``DenseTensor``."""
+    from tenax.core.tensor import DenseTensor
+
+    return all(
+        isinstance(getattr(e, f), DenseTensor)
+        for e in envs.values()
+        for f in ("C1", "C2", "C3", "C4", "T1", "T2", "T3", "T4")
+    )
+
+
+def has_exact_pair(envs):
+    """Traced bool: some corner of ``envs`` has two kept values within
+    ``_PAIR_GAP`` of each other (relative to its largest), both above
+    ``_PAIR_FLOOR``.  Read under ``stop_gradient``: a gauge decision."""
+    flags = []
+    for e in envs.values():
+        for f in ("C1", "C2", "C3", "C4"):
+            m = jax.lax.stop_gradient(getattr(e, f).todense())
+            s = jnp.linalg.svd(m, compute_uv=False)
+            s = s / jnp.maximum(s[0], jnp.finfo(s.dtype).tiny)
+            pair = (s[:-1] - s[1:] < _PAIR_GAP) & (s[1:] > _PAIR_FLOOR)
+            flags.append(jnp.any(pair))
+    return jnp.any(jnp.stack(flags))
+
+
+def _apply(blk, axis, M):
+    """Contract ``blk``'s ``axis`` with the rows of ``M`` (result in place)."""
+    return jnp.moveaxis(jnp.tensordot(blk, M, axes=([axis], [0])), -1, axis)
+
+
+def _polar(W):
+    u, _s, vh = jnp.linalg.svd(W)
+    return u @ vh
+
+
+def _unit(z):
+    """``z / |z|``, and 1 where ``z == 0``."""
+    a = jnp.abs(z)
+    return jnp.where(a > 0, z / jnp.where(a > 0, a, 1.0), 1.0)
+
+
+def align_direction(envs_new, envs_old, neighbors, direction):
+    """Rotate the bonds ``direction`` created in ``envs_new`` onto ``envs_old``.
+
+    ``envs_old`` is the sweep's input env (not the env this direction read:
+    a corner that an earlier direction moved is an intermediate there).
+    Returns
+    ``envs_new`` unchanged when a touched tensor's chi inventory differs from
+    the reference (a static check: chi bump, cold start, sector reshuffle),
+    where no index-by-index alignment exists.
+    """
+    from tenax.algorithms._ctm_bond_blocks import (
+        _BOND_CHI_LEGS,
+        _BOND_LABEL_FIELD,
+        _BOND_OUT_LABELS,
+        _bond_blocks,
+        _bond_gauge_families,
+        _bond_leg_signature,
+        _bond_rebuild,
+        _bond_ref_blocks,
+        _index_by_label,
+    )
+    from tenax.algorithms._ctm_tensor_moves import _phase_fix_normalize_tensor
+
+    labels = _DIRECTION_LABELS[direction]
+    coords = tuple(envs_new)
+    families = [
+        fam
+        for fam in _bond_gauge_families(coords, neighbors)
+        if all(lab in labels for _c, lab in fam)
+    ]
+    if not families:
+        return envs_new
+    fam_of = {leg: fi for fi, fam in enumerate(families) for leg in fam}
+    touched = sorted(
+        {(c, _BOND_LABEL_FIELD[lab]) for fam in families for c, lab in fam}
+    )
+    for c, f in touched:
+        t_new, t_old = getattr(envs_new[c], f), getattr(envs_old[c], f)
+        if t_new.ndim != t_old.ndim:
+            return envs_new
+        for lab in _BOND_CHI_LEGS[f]:
+            if _bond_leg_signature(t_new, lab) != _bond_leg_signature(t_old, lab):
+                return envs_new
+
+    tensors = {key: getattr(envs_new[key[0]], key[1]) for key in touched}
+    blocks = {key: _bond_blocks(t) for key, t in tensors.items()}
+    refs = {
+        key: _bond_ref_blocks(t, getattr(envs_old[key[0]], key[1]))
+        for key, t in tensors.items()
+    }
+
+    # Static geometry per touched tensor: the (family, axis, is_out) of each
+    # of its legs that this direction created.
+    geo = {}
+    for key in touched:
+        c, f = key
+        labs = tuple(i.label for i in tensors[key].indices)
+        geo[key] = [
+            (fam_of[(c, lab)], labs.index(lab), lab in _BOND_OUT_LABELS)
+            for lab in _BOND_CHI_LEGS[f]
+            if (c, lab) in fam_of
+        ]
+
+    dims, sectors = [], []
+    for fam in families:
+        c0, lab0 = fam[0]
+        idx = _index_by_label(tensors[(c0, _BOND_LABEL_FIELD[lab0])], lab0)
+        q = getattr(idx, "charges", None)
+        charges = (
+            np.zeros(idx.dim, np.int64) if q is None else np.asarray(q).astype(np.int64)
+        )
+        dims.append(idx.dim)
+        sectors.append([np.where(charges == qv)[0] for qv in np.unique(charges)])
+
+    def sector_polar(fi, W):
+        V = jnp.zeros_like(W)
+        for sel in sectors[fi]:
+            V = V.at[np.ix_(sel, sel)].set(_polar(W[np.ix_(sel, sel)]))
+        return V
+
+    def transform(key, blks, Vs):
+        out = []
+        for (_bk, _b, pos), blk in zip(blocks[key], blks):
+            g = blk
+            for fi, ax, is_out in geo[key]:
+                M = Vs[fi] if is_out else jnp.conj(Vs[fi])
+                g = _apply(g, ax, M[np.ix_(pos[ax], pos[ax])])
+            out.append(g)
+        return out
+
+    def leg_overlaps(key, blks, fi_only=None):
+        """``{fi: P}`` with ``new x_leg M ~ old`` for ``M = polar(P)``, in V form."""
+        out = {}
+        for fi, ax, is_out in geo[key]:
+            if fi_only is not None and fi != fi_only:
+                continue
+            P = jnp.zeros((dims[fi], dims[fi]), dtype=blks[0].dtype)
+            for (bk, _b, pos), blk in zip(blocks[key], blks):
+                rblk = refs[key].get(bk)
+                if rblk is None:
+                    continue
+                nb = blk.shape[ax]
+                x = jnp.moveaxis(blk, ax, -1).reshape(-1, nb)
+                y = jnp.moveaxis(rblk, ax, -1).reshape(-1, nb)
+                P = P.at[np.ix_(pos[ax], pos[ax])].add(jnp.conj(x.T) @ y)
+            out[fi] = P if is_out else jnp.conj(P)
+        return out
+
+    def global_phase(key, blks):
+        """``conj(<ref, new>) / |.|``: turns ``new`` to the reference's phase."""
+        ov = jnp.zeros((), dtype=blks[0].dtype)
+        for (bk, _b, _pos), blk in zip(blocks[key], blks):
+            rblk = refs[key].get(bk)
+            if rblk is not None:
+                ov = ov + jnp.sum(jnp.conj(rblk) * blk)
+        return jnp.conj(_unit(ov))
+
+    frozen = {
+        key: [jax.lax.stop_gradient(b) for _bk, b, _pos in blocks[key]]
+        for key in touched
+    }
+
+    final = [key for key in touched if key[1] in _FINAL_FIELDS[direction]]
+    final_corners = [key for key in final if key[1].startswith("C")]
+    # A family with a leg on a final corner starts from that corner: its
+    # other leg was aligned by an earlier direction, so one polar factor is
+    # exact where the corner has full rank.  The rest (the first
+    # direction's, which has no final corner) start from the intermediate
+    # corners.
+    pinned = {fi for key in final_corners for fi, _ax, _o in geo[key]}
+
+    # Stage 1: corner overlaps, each corner turned to the first one's phase.
+    acc = [None] * len(families)
+    for key in touched:
+        if not key[1].startswith("C"):
+            continue
+        for fi, P in leg_overlaps(key, frozen[key]).items():
+            if fi in pinned and key not in final_corners:
+                continue
+            if acc[fi] is None:
+                acc[fi] = (P, _polar(P))
+            else:
+                W, ref_dir = acc[fi]
+                ph = _unit(jnp.trace(jnp.conj(ref_dir.T) @ _polar(P)))
+                acc[fi] = (W + P * jnp.conj(ph), ref_dir)
+    Vs0 = [
+        jnp.eye(d, dtype=frozen[touched[0]][0].dtype)
+        if a is None
+        else sector_polar(fi, a[0])
+        for fi, (a, d) in enumerate(zip(acc, dims))
+    ]
+
+    # Stage 2: alternating polar factors on all final tensors.  A final
+    # corner alone pins its family only where it has full rank: in a null
+    # direction of the corner its polar factor is arbitrary, and only the
+    # edges see that.  Where it has full rank the start is exact and the
+    # first round's increment is the identity.
+    refine = list(range(len(families)))
+    edges = final
+
+    def one_round(Vs):
+        delta = jnp.zeros((), dtype=jnp.real(Vs[0]).dtype)
+        Vs = list(Vs)
+        for fi in refine:
+            W = jnp.zeros((dims[fi], dims[fi]), dtype=Vs[fi].dtype)
+            for key in edges:
+                cur = transform(key, frozen[key], Vs)
+                ph = global_phase(key, cur)
+                for _f, P in leg_overlaps(key, [b * ph for b in cur], fi).items():
+                    W = W + P
+            inc = sector_polar(fi, W)
+            delta = jnp.maximum(
+                delta, jnp.linalg.norm(inc - jnp.eye(dims[fi], dtype=inc.dtype))
+            )
+            Vs[fi] = Vs[fi] @ inc
+        return Vs, delta
+
+    def cond(state):
+        k, _Vs, delta = state
+        return (k < _REFINE_MAX_ROUNDS) & (delta > _REFINE_TOL)
+
+    def body(state):
+        k, Vs, _delta = state
+        Vs, delta = one_round(Vs)
+        return k + 1, Vs, delta
+
+    if refine and edges:
+        init = (0, Vs0, jnp.asarray(jnp.inf, dtype=jnp.real(Vs0[0]).dtype))
+        _k, Vs, _delta = jax.lax.while_loop(cond, body, init)
+    else:
+        Vs = Vs0
+    Vs = [jax.lax.stop_gradient(V) for V in Vs]
+
+    out = {c: envs_new[c] for c in coords}
+    for key in touched:
+        c, f = key
+        rotated = transform(key, [b for _bk, b, _pos in blocks[key]], Vs)
+        new_t = _phase_fix_normalize_tensor(_bond_rebuild(tensors[key], rotated))
+        out[c] = out[c]._replace(**{f: new_t})
+    return out

@@ -33,6 +33,7 @@ from tenax.algorithms._ctm_loop_core import (
     _run_ctm_loop_with_bump,
     _validate_chi_bump_args,
 )
+from tenax.algorithms._ctm_projector_align import aligns
 from tenax.algorithms._ctm_tensor_convergence import (
     Coord,
     _ctm_tensor_sweep_multisite,
@@ -111,6 +112,7 @@ def _make_jit_ctm_step(
             "projector_backward",
             "chunk_size",
             "probe",
+            "align_projectors",
         ),
     )
     def _step(
@@ -123,6 +125,7 @@ def _make_jit_ctm_step(
         projector_backward: str = "auto",
         chunk_size: int | None = None,
         probe: bool = False,
+        align_projectors: bool = False,
     ):
         sweep = partial(
             _ctm_sweep,
@@ -136,6 +139,7 @@ def _make_jit_ctm_step(
             renormalize=renormalize,
             projector_backward=projector_backward,
             chunk_size=chunk_size,
+            align_projectors=align_projectors,
         )
         if not probe:
             return sweep()
@@ -170,6 +174,7 @@ def _ctm_sweep(
     renormalize: bool,
     projector_backward: str,
     chunk_size: int | None,
+    align_projectors: bool = False,
 ) -> tuple[dict[Coord, CTMTensorEnv], jax.Array, jax.Array]:
     """One CTM sweep: the body that ``_make_jit_ctm_step`` jits.
 
@@ -189,6 +194,7 @@ def _ctm_sweep(
         recipe=recipe,
         device_mesh=device_mesh,
         chunk_size=chunk_size,
+        align_projectors=align_projectors,
     )
 
 
@@ -838,7 +844,11 @@ def python_loop_ctm_converge(
     )
     # Bind chunk_size so callers that don't know about it (e.g.
     # _run_ctm_loop_with_bump) pass it transparently.
-    jit_step = partial(jit_step, chunk_size=ctm_chunk_size)
+    jit_step = partial(
+        jit_step,
+        chunk_size=ctm_chunk_size,
+        align_projectors=aligns(forward_gauge, recipe),
+    )
 
     # chi may grow during the loop when ``ctmrg_heuristic_increase_chi``
     # is enabled (variPEPS-style in-CTM bump; Issue #492).  ``chi_current``
