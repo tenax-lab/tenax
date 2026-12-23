@@ -8,9 +8,11 @@ both CTMs at ``max_iter=1000, conv_tol=1e-14``, ``eigh`` on the general side)
 seeds 11, 13, 23 and 29 agree to ~1e-15 and seeds 7 and 17 converge to
 different fixed points (relative gap 7.6e-4 and 1.7e-3).
 
-The agreeing seeds must stay agreeing.  The other two pin the open defect: a
-fix of #833 fails that pin, with a message to move the seed to the agreeing
-list.
+The agreeing seeds must stay agreeing.  The other two pin the gap: there the
+general fixed point breaks the C4 rotation (E_h != E_v), which a C4v
+environment cannot represent, and ``ctm_tensor_c4v`` warns (#833).  A change
+that closes the gap fails that pin, with a message to move the seed to the
+agreeing list.
 """
 
 from __future__ import annotations
@@ -81,7 +83,11 @@ def test_c4v_matches_general_ctm_at_d3(seed):
 def test_c4v_still_differs_on_the_833_seeds(seed):
     # A pin of the open defect, not an xfail: an xfail would also swallow the
     # regime assertion in ``_rel_gap``.  Measured 7.6e-4 (seed 7), 1.7e-3 (17).
-    gap = _rel_gap(seed)
+    # On these seeds the general fixed point breaks C4, which a C4v env cannot
+    # represent; ctm_tensor_c4v now says so (its C4 check,
+    # tests/test_ctm_c4v_fixed_point_check_833.py).
+    with pytest.warns(UserWarning, match="#833"):
+        gap = _rel_gap(seed)
     assert gap > 1e-4, (
         f"seed {seed}: gap {gap:.3g} -- #833 may be fixed; move this seed to "
         "test_c4v_matches_general_ctm_at_d3"

@@ -1,12 +1,17 @@
-"""``ctm_tensor_c4v`` checks that its fixed point is one of the general CTM (#833).
+"""``ctm_tensor_c4v`` flags a general fixed point that breaks C4 (#833).
 
 On some random C4v-symmetric D=3 states the general ``ctm_tensor`` converges
 to an environment that breaks the C4 rotation (``E_h != E_v``).  A C4v
-environment cannot represent it, so ``ctm_tensor_c4v`` converges to another
-fixed point and the energies differ (7.6e-4 relative on seed 7, chi=12).
-One general sweep from the C4v environment shows it: it moves a normalized
-corner spectrum by 1.6e-1 (seed 7) and 1.3e-1 (seed 17), against at most
-2.5e-10 on the other D=3 seeds and 8.8e-8 at D=2 (conv_tol=1e-10).
+environment cannot represent it.  ``ctm_tensor_c4v`` converges instead to an
+equal superposition of the two broken environments, and the energies differ
+(7.6e-4 relative on seed 7, chi=12).  The tell is the C4v corner: its
+eigenvalues come in exact (+l, -l) pairs.  Measured pair defect: at most
+6e-16 on seeds 7 and 17 (chi 6, 12, 16), at least 0.30 on every other case.
+
+A first version checked one general sweep from the C4v environment instead.
+It gave false positives: at small chi the general 2x2 projectors truncate
+differently from the C4v projector, so the sweep moved the corner spectrum
+by up to 1e-2 on states whose energies agree (``test_ctm_tensor_c4v.py``).
 """
 
 from __future__ import annotations

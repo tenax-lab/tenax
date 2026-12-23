@@ -42,6 +42,19 @@ the charge-distribution divergence entirely.
 - Returns a full ``CTMTensorEnv`` by expanding via C4v symmetry relations.
 - Measure the env with ``compute_energy_ctm_tensor(A, env, H, d)`` and the same
   ``A``.
+- **Fixed-point check (#833).** A C4v environment cannot represent a fixed
+  point that breaks the C4 rotation. On some states the general ``ctm_tensor``
+  converges to such a fixed point (``E_h != E_v``), and the two energies then
+  differ: on a random C4v D=3 state at chi=12 (seed 7), general E_h = 0.216598
+  and E_v = 0.220623, C4v E_h = E_v = 0.218444, a relative gap of 7.6e-4. The
+  C4v environment is then an equal superposition of the two broken ones: its
+  corner eigenvalues come in exact (+l, -l) pairs. So on ``DenseTensor`` input
+  with bosonic indices, ``ctm_tensor_c4v`` warns, or raises ``RuntimeError``
+  with ``strict=True``, when every eigenvalue pair of its corner cancels to
+  1e-8 relative. Measured: the pair defect is at most 6e-16 on the two D=3
+  seeds that break C4 (chi 6, 12, 16) and at least 0.30 on every other case
+  tried (four D=3 seeds, six D=2 seeds, a near-product state). Charged,
+  self-dual ``SymmetricTensor`` and fermionic input is not checked.
 
 **Charged input.** A bosonic ``SymmetricTensor`` is C4v input only when its
 four faces carry the same flow-weighted charge at each position: ``u``, ``l``

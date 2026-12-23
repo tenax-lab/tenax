@@ -35,7 +35,6 @@ from tenax.algorithms._ctm_projector import _compute_projector_tensor
 from tenax.algorithms._ctm_tensor_c4v_staggered import _ctm_tensor_c4v_staggered
 from tenax.algorithms._ctm_tensor_convergence import (
     _ctm_sv_diff,
-    _ctm_tensor_sweep,
     _forced_corner_rank,
     _max_virtual_bond_dim,
 )
@@ -247,35 +246,31 @@ def _check_c4v_faces(A: SymmetricTensor) -> None:
         )
 
 
-#: The fixed-point check (#833) fails when one general sweep moves a
-#: normalized corner spectrum by more than ``max(factor * conv_tol, floor)``.
-#: Measured at conv_tol=1e-10 on random C4v states (D=3 chi=12, D=2 chi=8,
-#: seeds 7, 11, 13, 17, 23, 29): the move is 1.6e-1 and 1.3e-1 on the two
-#: D=3 seeds whose general fixed point breaks C4, at most 2.5e-10 on the
-#: other D=3 seeds, and at most 8.8e-8 at D=2.
-_FIXED_POINT_CHECK_FACTOR = 100.0
-_FIXED_POINT_CHECK_FLOOR = 1e-6
+#: The C4 check (#833) fails when the C4v corner's eigenvalues pair as
+#: (+lambda, -lambda) to this relative precision.  Measured at conv_tol=1e-10
+#: on random C4v states: the pair defect (see ``_corner_pair_defect``) is at
+#: most 6e-16 on the two D=3 seeds whose general fixed point breaks C4 (seeds
+#: 7 and 17, at chi 6, 12 and 16), and at least 0.30 on every other case
+#: (four D=3 seeds at chi 6/12/16, six D=2 seeds at chi=8, a near-product
+#: D=2 state at chi=4).
+_C4_PAIR_TOL = 1e-8
 
 
-def _normalized_corner_spectrum(C: Tensor) -> np.ndarray:
-    s = np.asarray(_dense_svd(C.todense(), compute_uv=False))
-    return s / s[0]
+def _corner_pair_defect(C: Tensor) -> float:
+    """How far the corner's eigenvalues are from pairing as (+l, -l) (#833).
 
-
-def _general_sweep_corner_move(
-    env: CTMTensorEnv, a: Tensor, chi: int, projector_method: str
-) -> float:
-    """How far one general (unconstrained) sweep moves the C4v env (#833).
-
-    The metric is gauge-invariant: the largest change of any of the four
-    normalized corner spectra against the C4v corner's.
+    Sorts the eigenvalues of the (symmetric) C4v corner by magnitude, pairs
+    them in order, and returns ``max |l_2k + l_2k+1| / |l_0|`` over the
+    pairs.  An odd last eigenvalue is left out.  Zero means every pair is
+    exact.
     """
-    ref = _normalized_corner_spectrum(env.C1)
-    env_next, _ = _ctm_tensor_sweep(env, a, chi, True, projector_method)
-    return max(
-        float(np.max(np.abs(_normalized_corner_spectrum(c)[: len(ref)] - ref)))
-        for c in (env_next.C1, env_next.C2, env_next.C3, env_next.C4)
-    )
+    M = np.asarray(C.todense())
+    w = np.linalg.eigvalsh(0.5 * (M + M.conj().T))
+    w = w[np.argsort(-np.abs(w))]
+    n = len(w) - len(w) % 2
+    if n < 2 or w[0] == 0.0:
+        return float("inf")
+    return float(np.max(np.abs(w[:n].reshape(-1, 2).sum(axis=1))) / abs(w[0]))
 
 
 def ctm_tensor_c4v(
@@ -327,19 +322,20 @@ def ctm_tensor_c4v(
         projector_method:  ``"eigh"`` or ``"qr"``.  Charged input takes
                            ``"eigh"`` only (the 2-sublattice block projector).
         strict:            If true, raise ``RuntimeError`` instead of a
-                           ``UserWarning`` when the fixed-point check fails.
+                           ``UserWarning`` when the C4 check fails.
 
-    **Fixed-point check (#833).**  The C4v sweep can only reach a C4v-symmetric
+    **C4 check (#833).**  The C4v sweep can only reach a C4v-symmetric
     environment.  On some states the general CTM's fixed point breaks the C4
-    rotation (``E_h != E_v``), and the C4v fixed point is then not a fixed point
-    of the general CTM: the energies differ (7.6e-4 relative on a random D=3
+    rotation (``E_h != E_v``).  The C4v sweep then converges to an equal
+    superposition of the two broken environments: its corner eigenvalues come
+    in exact (+l, -l) pairs, so chi holds only chi/2 distinct values, and the
+    energy differs from the general CTM's (7.6e-4 relative on a random D=3
     state at chi=12).  So, on ``DenseTensor`` input with bosonic indices, the
-    returned environment gets one general sweep with the same
-    ``projector_method``.  If any normalized corner spectrum moves by more
-    than ``max(100 * conv_tol, 1e-6)``, the function warns, or raises with
-    ``strict=True``.  The returned environment is the C4v one in both cases.
-    Compare with :func:`ctm_tensor` on the same ``A``.  Other input (charged,
-    self-dual ``SymmetricTensor``, fermionic) is not checked.
+    function warns, or raises with ``strict=True``, when every eigenvalue pair
+    of the returned corner cancels to ``1e-8`` relative.  The returned
+    environment is the C4v one in both cases.  Compare with
+    :func:`ctm_tensor` on the same ``A``.  Other input (charged, self-dual
+    ``SymmetricTensor``, fermionic) is not checked.
 
     Returns:
         Converged CTMTensorEnv (full 8-tensor environment).  On charged
@@ -414,18 +410,17 @@ def ctm_tensor_c4v(
 
     env = _c4v_to_full_env(C, T)
     if isinstance(A, DenseTensor) and not A.indices[0].symmetry.is_fermionic:
-        move = _general_sweep_corner_move(env, a, chi, projector_method)
-        tol = max(_FIXED_POINT_CHECK_FACTOR * conv_tol, _FIXED_POINT_CHECK_FLOOR)
-        if not move <= tol:
+        defect = _corner_pair_defect(C)
+        if defect < _C4_PAIR_TOL:
             msg = (
-                f"ctm_tensor_c4v: one general CTM sweep moves the C4v "
-                f"environment's corner spectrum by {move:.3e} (limit "
-                f"{tol:.1e}; C4v loop {'converged' if converged else 'NOT converged'} "
-                f"after {n_sweeps} sweeps), so it is not a fixed point of the "
-                "unconstrained CTM. If the C4v loop converged, the general "
-                "fixed point probably breaks the C4 rotation, which a C4v "
-                "environment cannot represent, and the energies differ (#833). "
-                "Compare with ctm_tensor(A, ...)."
+                "ctm_tensor_c4v: the C4v corner's eigenvalues come in exact "
+                f"(+l, -l) pairs (pair defect {defect:.1e}; C4v loop "
+                f"{'converged' if converged else 'NOT converged'} after "
+                f"{n_sweeps} sweeps). This is the sign of a general CTM fixed "
+                "point that breaks the C4 rotation (E_h != E_v), which a C4v "
+                "environment cannot represent: the C4v env is an equal "
+                "superposition of the two broken ones, and its energy differs "
+                "from that of ctm_tensor(A, ...) (#833)."
             )
             if strict:
                 raise RuntimeError(msg)
