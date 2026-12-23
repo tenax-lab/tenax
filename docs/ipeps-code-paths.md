@@ -501,7 +501,7 @@ problem.  PR #301 (adaptive Lorentzian broadening in the
 | Fermionic iPEPS AD                | **EXPERIMENTAL** | Wraps ``SymmetricTensor`` as ``DenseTensor``. Fermionic Koszul twist (`bar_super()`) added in PR #361 fixes super-algebra sign issues that previously broke fermionic AD with non-trivial parity sectors. |
 | Coarse-grained iPEPS (honeycomb)  | **Working**      | ``cg_gates=honeycomb_cg_gates()`` + ``unit_cell="1x1"``; reuses square 1-site AD pipeline at ``d_eff=4`` (PR #352 / #353). |
 | Coarse-grained iPEPS (kagome)     | **Working**      | ``cg_gates=kagome_cg_gates()`` + ``unit_cell="1x1"``; reuses square 1-site AD pipeline at ``d_eff=8`` (PR #352 / #353). |
-| Kagome iPESS AD (Convention C)    | **Working**      | ``kagome_xxz_pess_cg_gates()`` + ``optimize_pess_ad``; spin-½ and spin-1 XXZ via the same CG iPEPS path (PR #387). Optimizes ``(R_a, R_b, R_c, T_u, lambdas)`` on the dummy-bond square supersite. |
+| Kagome iPESS AD (Convention C)    | **Known defect** | ``kagome_xxz_pess_cg_gates()`` + ``optimize_pess_ad`` (the default ``loss_builder="convc"``, which warns). On simple-update states the CTM on the dummy-bond square supersite collapses to rank-1 corners, so the readout is not the kagome energy (#1002). Use ``loss_builder="exact"`` with ``kagome_xxz_pess_cg_gates_exact()`` (#991). |
 | Native honeycomb CTM (rank-4)     | **Working** (forward + implicit-AD energy); not wired into ``optimize_gs_ad`` | 6-corner / 3-direction / 2-sublattice (PR #347). Originally motivated by kagome iPESS but the kagome use case ships through the CG path (PR #387) instead; native CTM now applies primarily to honeycomb-native models (Kitaev, hc Heisenberg). |
 
 ### Benchmark highlights (2D Heisenberg AFM)
