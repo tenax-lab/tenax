@@ -80,9 +80,13 @@ def _build_payload(point: dict, results_dir: Path) -> tuple[Path, bool]:
     with the stored one.  A payload from an older init (for example an
     older simple update, #1238) is replaced, not reused.
 
+    Before a new payload is written, the point's cached results are
+    deleted.  So a run that stops after the replacement still reruns both
+    libraries next time, and never pairs a result from the old init with
+    one from the new init.
+
     Returns:
-        ``(path, rebuilt)``.  ``rebuilt`` is True if the file was written,
-        so the caller must rerun both libraries from it.
+        ``(path, rebuilt)``.  ``rebuilt`` is True if the file was written.
     """
     key = grid_key(point["path"], point["D"], point["chi"])
     payload = results_dir / f"{key}_payload.npz"
@@ -107,15 +111,16 @@ def _build_payload(point: dict, results_dir: Path) -> tuple[Path, bool]:
             "and rerunning both libraries (#1238).",
             payload,
         )
+    for lib in ("tenax", "varipeps"):
+        (results_dir / f"{key}_{lib}.json").unlink(missing_ok=True)
     save_payload(payload, init=init, gate=gate, meta={**point, "seed": 0})
     return payload, True
 
 
 def _run_one_point(point: dict, results_dir: Path, *, force: bool) -> PointResult:
     key = grid_key(point["path"], point["D"], point["chi"])
-    payload, rebuilt = _build_payload(point, results_dir)
-    # Results from another init are not a comparison of this payload.
-    force = force or rebuilt
+    # A replaced payload has deleted the point's cached results (#1238).
+    payload, _rebuilt = _build_payload(point, results_dir)
 
     tenax_json = results_dir / f"{key}_tenax.json"
     varipeps_json = results_dir / f"{key}_varipeps.json"

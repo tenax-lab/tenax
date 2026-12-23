@@ -107,3 +107,35 @@ def test_a_replaced_payload_reruns_both_libraries(tmp_path, today, monkeypatch, 
     else:
         assert ran == []
         assert res.tenax["status"] == res.varipeps["status"] == "cached"
+
+
+def test_an_interrupted_rerun_still_reruns_the_other_library(
+    tmp_path, today, monkeypatch
+):
+    """Codex P2 on #1276: the invalidation must outlive the process."""
+    cmp._build_payload(POINT, tmp_path)
+    key = cmp.grid_key(POINT["path"], POINT["D"], POINT["chi"])
+    for lib in ("tenax", "varipeps"):
+        (tmp_path / f"{key}_{lib}.json").write_text(json.dumps({"status": "old"}))
+    today["init"] = _init(2.0)
+    ran = []
+
+    def fake_run(cmd, _log, _timeout):
+        if cmd[2].endswith("run_varipeps") and not ran.count("restarted"):
+            raise KeyboardInterrupt  # the run stops after tenax finished
+        ran.append(cmd[2])
+        with open(cmd[cmd.index("--out") + 1], "w") as f:
+            json.dump({"status": "new"}, f)
+        return True, ""
+
+    monkeypatch.setattr(cmp, "_run_subprocess", fake_run)
+    with pytest.raises(KeyboardInterrupt):
+        cmp._run_one_point(POINT, tmp_path, force=False)
+    ran.append("restarted")
+    res = cmp._run_one_point(POINT, tmp_path, force=False)
+    assert ran == [
+        "benchmarks.varipeps_compare.run_tenax",
+        "restarted",
+        "benchmarks.varipeps_compare.run_varipeps",
+    ]
+    assert res.tenax["status"] == res.varipeps["status"] == "new"
