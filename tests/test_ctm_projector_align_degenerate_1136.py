@@ -21,6 +21,7 @@ jax.config.update("jax_enable_x64", True)
 
 import tenax.algorithms._ctm_energy_ad as ead  # noqa: E402
 from tenax import CTMConfig, ipeps, iPEPSConfig  # noqa: E402
+from tenax.algorithms._ctm_projector_align import has_exact_pair  # noqa: E402
 from tenax.algorithms._ctm_python_loop import (  # noqa: E402
     _make_jit_ctm_step,
     python_loop_ctm_converge,
@@ -102,6 +103,8 @@ def aligned_run(degenerate_state):
 def test_the_corner_spectrum_is_exactly_paired(aligned_run):
     """Regime: without exact pairs this file tests nothing (#1136)."""
     _hist, e = aligned_run
+    # The sweep's gate sees the pairs (else the aligned sweep is the plain one).
+    assert bool(has_exact_pair(e))
     for c in e:
         s = np.linalg.svd(np.asarray(e[c].C1.todense()), compute_uv=False)
         s = s / s[0]

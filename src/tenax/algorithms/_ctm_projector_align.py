@@ -96,6 +96,47 @@ def aligns(forward_gauge, recipe) -> bool:
     return forward_gauge == "bond_phase" and recipe == "2x2"
 
 
+# The sweep aligns only where it is needed (#1136 review of the default path):
+# a dense env whose kept corner values hold an exact pair.  Elsewhere the
+# plain bond_phase loop already converges element-wise, and the alignment
+# would only move it: a round-off floor near 1e-14, and on a fermionic SU
+# state (no pairs) a first direction that starts in the wrong sign basin and
+# never converges (0.24 against 1.5e-13 without it).
+#: Relative gap below which two neighbouring corner values are a pair.
+#: Measured: pairs < 1e-10 (D=3 SU); smallest gap over 80 sweeps of the
+#: non-degenerate test states 3.1e-5 (a transient) to 5.7e-3.
+_PAIR_GAP = 1e-9
+#: Values below this fraction of the largest are a rank-deficient tail
+#: (pairs of 1e-16 there are round-off, not a degenerate block).
+_PAIR_FLOOR = 1e-8
+
+
+def dense_envs(envs) -> bool:
+    """Static: every C and T of ``envs`` is a ``DenseTensor``."""
+    from tenax.core.tensor import DenseTensor
+
+    return all(
+        isinstance(getattr(e, f), DenseTensor)
+        for e in envs.values()
+        for f in ("C1", "C2", "C3", "C4", "T1", "T2", "T3", "T4")
+    )
+
+
+def has_exact_pair(envs):
+    """Traced bool: some corner of ``envs`` has two kept values within
+    ``_PAIR_GAP`` of each other (relative to its largest), both above
+    ``_PAIR_FLOOR``.  Read under ``stop_gradient``: a gauge decision."""
+    flags = []
+    for e in envs.values():
+        for f in ("C1", "C2", "C3", "C4"):
+            m = jax.lax.stop_gradient(getattr(e, f).todense())
+            s = jnp.linalg.svd(m, compute_uv=False)
+            s = s / jnp.maximum(s[0], jnp.finfo(s.dtype).tiny)
+            pair = (s[:-1] - s[1:] < _PAIR_GAP) & (s[1:] > _PAIR_FLOOR)
+            flags.append(jnp.any(pair))
+    return jnp.any(jnp.stack(flags))
+
+
 def _apply(blk, axis, M):
     """Contract ``blk``'s ``axis`` with the rows of ``M`` (result in place)."""
     return jnp.moveaxis(jnp.tensordot(blk, M, axes=([axis], [0])), -1, axis)

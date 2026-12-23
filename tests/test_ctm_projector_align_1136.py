@@ -26,6 +26,7 @@ from tenax.algorithms._ctm_projector_align import (  # noqa: E402
     SWEEP_ORDER,
     align_direction,
     aligns,
+    has_exact_pair,
 )
 from tenax.algorithms._ctm_python_loop import _make_jit_ctm_step  # noqa: E402
 from tenax.algorithms._ctm_tensor_convergence import (  # noqa: E402
@@ -323,3 +324,46 @@ def test_the_aligned_sweep_is_a_gauge_of_the_plain_one(dense_2site):
                 )
                 < 1e-12
             )
+
+
+def _max_abs_diff(x, r):
+    return max(
+        float(jnp.max(jnp.abs(getattr(x[c], f).todense() - getattr(r[c], f).todense())))
+        for c in x
+        for f in _BOND_CHI_LEGS
+    )
+
+
+@pytest.mark.parametrize("fixture", ["dense_2site", "ferm_2site"])
+def test_a_sweep_without_pairs_is_the_plain_one(fixture, request):
+    """No exact corner pair (dense) or a symmetric env: the flag must not
+    move one element.  On a fermionic SU state the aligned sweep did not
+    converge (0.24 element-wise, plain 1.5e-13)."""
+    sites, ref = request.getfixturevalue(fixture)
+    if fixture == "dense_2site":
+        assert not bool(has_exact_pair(ref))  # regime: no pair
+    plain = _sweep(sites, ref, 2)
+    aligned = _sweep(sites, ref, 2, align=True)
+    assert _max_abs_diff(aligned, plain) == 0.0
+
+
+def test_a_pair_in_the_rank_deficient_tail_is_not_a_pair(dense_2site):
+    """Corner values of 1e-16 are round-off: equal ones there are no
+    degenerate block, and must not switch the alignment on."""
+    _sites, ref = dense_2site
+    chi = ref[(0, 0)].C1.indices[0].dim
+
+    def corner(svals):
+        s = np.zeros(chi)
+        s[: len(svals)] = svals
+        q = np.linalg.qr(np.random.default_rng(0).normal(size=(chi, chi)))[0]
+        return (q * s) @ q.T
+
+    def env_with(m):
+        e = ref[(0, 0)]
+        return {(0, 0): e._replace(C1=e.C1.__class__(jnp.asarray(m), e.C1.indices))}
+
+    tail = [1.0, 0.5, 0.25] + [1e-16] * (chi - 3)
+    assert not bool(has_exact_pair(env_with(corner(tail))))
+    pair = [1.0, 0.5, 0.5] + [0.0] * (chi - 3)
+    assert bool(has_exact_pair(env_with(corner(pair))))
