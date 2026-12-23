@@ -21,7 +21,10 @@ __all__ = [
 ]
 
 
+import warnings
+
 import jax.numpy as jnp
+import numpy as np
 
 from tenax.algorithms._ctm_c4v_charges import (
     _C4V_FACES,
@@ -32,6 +35,7 @@ from tenax.algorithms._ctm_projector import _compute_projector_tensor
 from tenax.algorithms._ctm_tensor_c4v_staggered import _ctm_tensor_c4v_staggered
 from tenax.algorithms._ctm_tensor_convergence import (
     _ctm_sv_diff,
+    _ctm_tensor_sweep,
     _forced_corner_rank,
     _max_virtual_bond_dim,
 )
@@ -243,6 +247,37 @@ def _check_c4v_faces(A: SymmetricTensor) -> None:
         )
 
 
+#: The fixed-point check (#833) fails when one general sweep moves a
+#: normalized corner spectrum by more than ``max(factor * conv_tol, floor)``.
+#: Measured at conv_tol=1e-10 on random C4v states (D=3 chi=12, D=2 chi=8,
+#: seeds 7, 11, 13, 17, 23, 29): the move is 1.6e-1 and 1.3e-1 on the two
+#: D=3 seeds whose general fixed point breaks C4, at most 2.5e-10 on the
+#: other D=3 seeds, and at most 8.8e-8 at D=2.
+_FIXED_POINT_CHECK_FACTOR = 100.0
+_FIXED_POINT_CHECK_FLOOR = 1e-6
+
+
+def _normalized_corner_spectrum(C: Tensor) -> np.ndarray:
+    s = np.asarray(_dense_svd(C.todense(), compute_uv=False))
+    return s / s[0]
+
+
+def _general_sweep_corner_move(
+    env: CTMTensorEnv, a: Tensor, chi: int, projector_method: str
+) -> float:
+    """How far one general (unconstrained) sweep moves the C4v env (#833).
+
+    The metric is gauge-invariant: the largest change of any of the four
+    normalized corner spectra against the C4v corner's.
+    """
+    ref = _normalized_corner_spectrum(env.C1)
+    env_next, _ = _ctm_tensor_sweep(env, a, chi, True, projector_method)
+    return max(
+        float(np.max(np.abs(_normalized_corner_spectrum(c)[: len(ref)] - ref)))
+        for c in (env_next.C1, env_next.C2, env_next.C3, env_next.C4)
+    )
+
+
 def ctm_tensor_c4v(
     A: Tensor,
     chi: int,
@@ -250,6 +285,8 @@ def ctm_tensor_c4v(
     conv_tol: float = 1e-10,
     renormalize: bool = True,
     projector_method: str = "eigh",
+    *,
+    strict: bool = False,
 ) -> CTMTensorEnv:
     """Run C4v-symmetric CTM to convergence.
 
@@ -289,6 +326,20 @@ def ctm_tensor_c4v(
         renormalize:       (unused, kept for API compatibility).
         projector_method:  ``"eigh"`` or ``"qr"``.  Charged input takes
                            ``"eigh"`` only (the 2-sublattice block projector).
+        strict:            If true, raise ``RuntimeError`` instead of a
+                           ``UserWarning`` when the fixed-point check fails.
+
+    **Fixed-point check (#833).**  The C4v sweep can only reach a C4v-symmetric
+    environment.  On some states the general CTM's fixed point breaks the C4
+    rotation (``E_h != E_v``), and the C4v fixed point is then not a fixed point
+    of the general CTM: the energies differ (7.6e-4 relative on a random D=3
+    state at chi=12).  So, on ``DenseTensor`` input with bosonic indices, the
+    returned environment gets one general sweep with the same
+    ``projector_method``.  If any normalized corner spectrum moves by more
+    than ``max(100 * conv_tol, 1e-6)``, the function warns, or raises with
+    ``strict=True``.  The returned environment is the C4v one in both cases.
+    Compare with :func:`ctm_tensor` on the same ``A``.  Other input (charged,
+    self-dual ``SymmetricTensor``, fermionic) is not checked.
 
     Returns:
         Converged CTMTensorEnv (full 8-tensor environment).  On charged
@@ -345,8 +396,11 @@ def ctm_tensor_c4v(
     T = env.T1.relabels({"t1_l": "t_l", "u2": "D2", "t1_r": "t_r"})
 
     prev_sv = None
+    converged = False
+    n_sweeps = 0
     for _ in range(max_iter):
         C, T = _c4v_sweep(C, T, a, chi, projector_method)
+        n_sweeps += 1
         # #903 P1: rank 1 is a collapse only if more was reachable.
         _mr = _forced_corner_rank(_max_virtual_bond_dim(a))
 
@@ -354,7 +408,26 @@ def ctm_tensor_c4v(
         if prev_sv is not None:
             diff = _ctm_sv_diff(current_sv, prev_sv, max_rank=_mr)
             if float(diff) < conv_tol:
+                converged = True
                 break
         prev_sv = current_sv
 
-    return _c4v_to_full_env(C, T)
+    env = _c4v_to_full_env(C, T)
+    if isinstance(A, DenseTensor) and not A.indices[0].symmetry.is_fermionic:
+        move = _general_sweep_corner_move(env, a, chi, projector_method)
+        tol = max(_FIXED_POINT_CHECK_FACTOR * conv_tol, _FIXED_POINT_CHECK_FLOOR)
+        if not move <= tol:
+            msg = (
+                f"ctm_tensor_c4v: one general CTM sweep moves the C4v "
+                f"environment's corner spectrum by {move:.3e} (limit "
+                f"{tol:.1e}; C4v loop {'converged' if converged else 'NOT converged'} "
+                f"after {n_sweeps} sweeps), so it is not a fixed point of the "
+                "unconstrained CTM. If the C4v loop converged, the general "
+                "fixed point probably breaks the C4 rotation, which a C4v "
+                "environment cannot represent, and the energies differ (#833). "
+                "Compare with ctm_tensor(A, ...)."
+            )
+            if strict:
+                raise RuntimeError(msg)
+            warnings.warn(msg, UserWarning, stacklevel=2)
+    return env

@@ -775,6 +775,8 @@ _FILE_MARKERS = {
     "test_varipeps_compare_payload.py": "core",
     # #1238: the payload builder replaces a stale payload; runners stubbed.
     "test_varipeps_compare_stale_payload_1238.py": "core",
+    # #833: ctm_tensor_c4v checks its fixed point with one general sweep.
+    "test_ctm_c4v_fixed_point_check_833.py": "core",
     #
     # Tier A, part 2: every test in these already carries an explicit
     # ``@pytest.mark.slow``, and ``pytest_collection_modifyitems`` deliberately
