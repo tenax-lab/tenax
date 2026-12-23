@@ -39,7 +39,7 @@ from tenax.algorithms.ipeps_config import CTMConfig
 from tenax.algorithms.pess import (
     IPESSState,
     kagome_triangle_xxz_hamiltonian,
-    kagome_xxz_pess_cg_gates,
+    kagome_xxz_pess_cg_gates_exact,
     pess_simple_update,
     pess_to_kagome_supersite,
 )
@@ -119,7 +119,7 @@ def run_anisotropy_sweep(
     for delta in deltas:
         print(f"\n=== Δ = {delta:.3f} ===", flush=True)
         H = kagome_triangle_xxz_hamiltonian(delta=delta, d=D_PHYS)
-        cg_gates = kagome_xxz_pess_cg_gates(delta=delta, d=D_PHYS)
+        cg_gates = kagome_xxz_pess_cg_gates_exact(delta=delta, d=D_PHYS)
         state = IPESSState.random(D=D, d=D_PHYS, key=jax.random.PRNGKey(seed))
         state = pess_simple_update(
             state,
