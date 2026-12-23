@@ -299,26 +299,31 @@ class CTMConfig:
     adjoint_chain_rule: Literal["auto", "separate", "joint"] = "auto"
     # "elementwise" or "sv" (corner singular-value spectrum).
     #
-    # #780 -- "elementwise" is GAUGE-DEPENDENT and does not converge on a
-    # physical state.  A CTM environment is defined only up to a rotation on
-    # each chi-bond joining a corner to an edge, so comparing raw tensor
-    # entries across sweeps measures gauge motion rather than convergence.
-    # Measured: a genuine gauge (energy invariant to 2.2e-16) moves the
-    # element-wise metric to 1.0 while leaving the sv metric at 1.1e-16.  On a
-    # converged D=4 Heisenberg environment it plateaus at ~2.6e-01 -- seven
-    # orders above any usable conv_tol -- while "sv" reaches 6.5e-09 in 18
-    # sweeps on the identical state, energies agreeing to 9 digits.  So under
-    # this default `CTMConvergeInfo.converged` is always False and
-    # plateau_patience is always the exit path; no conv_tol can change that.
+    # #780 -- "elementwise" compares raw env entries between sweeps, so it is
+    # gauge-dependent: without a forward gauge fix it measures gauge motion
+    # (a pure gauge moves it to 1.0; "sv" stays at 1.1e-16).  With the
+    # bond_phase forward gauge it now converges on physical states (#1013,
+    # main 94186880, 1-site, chi=16): D=4 (docs/benchmarks/d4_chi_scaling)
+    # in 24 sweeps, D=3 (E=-0.668031755611) in 33.
     #
-    # It stays the default because implicit AD requires it (#351: warm-start
-    # paths silently disagreeing with the implicit-AD energy) and
-    # `validate_ctm_for_implicit_ad` enforces it -- consistency across AD
-    # paths matters more there than reaching an absolute tolerance.
-    # FORWARD-ONLY callers (chi scans, one-off energy evaluations) should set
-    # "sv" explicitly, as the chi-scaling drivers do.  Whether elementwise
-    # should remain the AD default is open: the AD path has not been measured
-    # under "sv".
+    # #1013 -- implicit AD keeps "elementwise", and
+    # `validate_ctm_for_implicit_ad` refuses "sv", for a measured reason.
+    # The implicit adjoint needs the env to be a fixed point of the
+    # gauge-fixed step.  "sv" certifies only the corner spectra, so it stops
+    # on an env that is still moving:
+    #   * D=3 above: stationarity 1.2e-8 / 1.8e-8 (cold / warm start) under
+    #     "sv", over the #841 threshold 1e-8, against 3.6e-11 / 2.8e-11
+    #     under "elementwise".  Warm- and cold-start gradients differ by
+    #     3.8e-5 relative under "sv" and 5.6e-8 under "elementwise" -- the
+    #     #351 property.
+    #   * D=4 above: both pass (2.6e-10 vs 1.9e-11); gradients agree with an
+    #     h-scanned FD to 1.6e-9 (FD uncertainty 1.6e-8).
+    #   * the #1136 degenerate D=3 SU state (chi=8): on main "elementwise"
+    #     never converges (stationarity 1.19) and says so, while "sv"
+    #     reports converged with stationarity 7.4e-7 (cold) and 4.8e-3
+    #     (warm).  With the #1136 aligned sweep both are stationary.
+    # FORWARD-ONLY callers (chi scans, one-off energies) can use "sv": the
+    # energy does not depend on the gauge, and "sv" stops earlier.
     ctm_conv_method: str = "elementwise"
     # forward_gauge: "auto" (default -- a sentinel, never handed to a CTM;
     # ``resolve_forward_gauge`` turns it into "bond_phase" on the fused
