@@ -127,6 +127,7 @@ _FILE_MARKERS = {
     "test_auto_mpo.py": "algorithm",
     "test_ad_utils.py": "algorithm",
     "test_fermionic_ipeps.py": "algorithm",
+    "test_ipeps_fermionic_energy_refused.py": "core",
     "test_fpeps_ad.py": "algorithm",
     # #1035 follow-up: unpinned 2-site SU + bond_layout; runs the checkerboard
     # sweep to convergence twice (pinned and unpinned), each 160 phases (40
@@ -950,7 +951,6 @@ _FILE_MARKERS = {
     "test_ctm_2x2_projector_backward_983.py": "core",
     "test_projector_backward_default_1028.py": "core",
     "test_flow_slope_check_1111.py": "core",
-    "test_ipeps_fermionic_energy_refused.py": "core",
     # #1116 item 2: the slope-check probe must not recompile the warm
     # forward inside the backward (abstract-mesh cache key).  ~20 s CPU.
     "test_probe_mesh_context_1116.py": "core",
