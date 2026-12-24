@@ -369,6 +369,7 @@ _FILE_MARKERS = {
     # permuted state, so the energy check that normally catches everything
     # passes.  Small L=6 DMRG runs, a few seconds.
     "test_dmrg_phys_basis.py": "core",
+    "test_mpo_heisenberg_dtype.py": "core",
     # Knobs the root-implicit path accepted and then ignored (#792).  Mostly
     # config validation and one warning: milliseconds, no CTM.  The masked-
     # gradient convergence-flag test does converge one final D=2/chi=4 env
@@ -950,7 +951,6 @@ _FILE_MARKERS = {
     "test_ctm_2x2_projector_backward_983.py": "core",
     "test_projector_backward_default_1028.py": "core",
     "test_flow_slope_check_1111.py": "core",
-    "test_mpo_heisenberg_dtype.py": "core",
     # #1116 item 2: the slope-check probe must not recompile the warm
     # forward inside the backward (abstract-mesh cache key).  ~20 s CPU.
     "test_probe_mesh_context_1116.py": "core",
