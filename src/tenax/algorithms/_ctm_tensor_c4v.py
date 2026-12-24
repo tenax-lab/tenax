@@ -21,7 +21,10 @@ __all__ = [
 ]
 
 
+import warnings
+
 import jax.numpy as jnp
+import numpy as np
 
 from tenax.algorithms._ctm_c4v_charges import (
     _C4V_FACES,
@@ -243,6 +246,47 @@ def _check_c4v_faces(A: SymmetricTensor) -> None:
         )
 
 
+#: The C4 check (#833) fails when the C4v corner's eigenvalues pair as
+#: (+lambda, -lambda) to this relative precision.  Measured at conv_tol=1e-10
+#: on random C4v states: the pair defect (see ``_corner_pair_defect``) is at
+#: most 6e-16 on the two D=3 seeds whose general fixed point breaks C4 (seeds
+#: 7 and 17, at chi 6, 12 and 16), and at least 0.16 on every other case
+#: (four D=3 seeds at chi 6/12/16, six D=2 seeds at chi=8, a near-product
+#: D=2 state at chi=4).  Not at odd chi: there the same two seeds give
+#: 1.3e-4 to 8.0e-4 (chi 11 and 13), so the check is silent; the other cases
+#: give at least 0.24 (D=3 at chi 11/13, D=2 at chi 7).
+_C4_PAIR_TOL = 1e-8
+
+
+def _corner_pair_defect(C: Tensor) -> float:
+    """How far the corner's eigenvalues are from pairing as (+l, -l) (#833).
+
+    Matches the positive eigenvalues of the (symmetric) C4v corner against the
+    magnitudes of its negative ones, each list sorted in decreasing order and
+    the shorter one padded with zeros, and returns ``max |l+_k - |l-_k|| /
+    |l_0|``.  Matching by sign, not by adjacency in a magnitude sort, keeps a
+    repeated magnitude (``[-1, -1, 1, 1]``) paired.  An odd count leaves out
+    the eigenvalue of smallest magnitude, before the matching.  Zero means
+    every pair is exact.
+    """
+    M = np.asarray(C.todense())
+    w = np.linalg.eigvalsh(0.5 * (M + M.conj().T))
+    top = float(np.max(np.abs(w))) if w.size else 0.0
+    if w.size < 2 or top == 0.0:
+        return float("inf")
+    if w.size % 2:
+        # The leftover of an exact pairing is the smallest eigenvalue, not the
+        # largest difference (Codex P2 on #1281).
+        w = np.delete(w, np.argmin(np.abs(w)))
+    pos = np.sort(w[w > 0])[::-1]
+    neg = np.sort(-w[w < 0])[::-1]
+    m = max(len(pos), len(neg))
+    pos = np.pad(pos, (0, m - len(pos)))
+    neg = np.pad(neg, (0, m - len(neg)))
+    diff = np.abs(pos - neg)
+    return float(np.max(diff)) / top if diff.size else float("inf")
+
+
 def ctm_tensor_c4v(
     A: Tensor,
     chi: int,
@@ -250,6 +294,8 @@ def ctm_tensor_c4v(
     conv_tol: float = 1e-10,
     renormalize: bool = True,
     projector_method: str = "eigh",
+    *,
+    strict: bool = False,
 ) -> CTMTensorEnv:
     """Run C4v-symmetric CTM to convergence.
 
@@ -289,6 +335,23 @@ def ctm_tensor_c4v(
         renormalize:       (unused, kept for API compatibility).
         projector_method:  ``"eigh"`` or ``"qr"``.  Charged input takes
                            ``"eigh"`` only (the 2-sublattice block projector).
+        strict:            If true, raise ``RuntimeError`` instead of a
+                           ``UserWarning`` when the C4 check fails.
+
+    **C4 check (#833).**  The C4v sweep can only reach a C4v-symmetric
+    environment.  On some states the general CTM's fixed point breaks the C4
+    rotation (``E_h != E_v``).  The C4v sweep then converges to an equal
+    superposition of the two broken environments: its corner eigenvalues come
+    in exact (+l, -l) pairs, so chi holds only chi/2 distinct values, and the
+    energy differs from the general CTM's (7.6e-4 relative on a random D=3
+    state at chi=12).  So, on ``DenseTensor`` input with bosonic indices, the
+    function warns, or raises with ``strict=True``, when every eigenvalue pair
+    of the returned corner cancels to ``1e-8`` relative.  The returned
+    environment is the C4v one in both cases.  At odd ``chi`` the pairs do not
+    cancel to that precision (1.3e-4 to 8.0e-4 on the two measured states),
+    so the check does not fire there.  Compare with
+    :func:`ctm_tensor` on the same ``A``.  Other input (charged, self-dual
+    ``SymmetricTensor``, fermionic) is not checked.
 
     Returns:
         Converged CTMTensorEnv (full 8-tensor environment).  On charged
@@ -345,8 +408,11 @@ def ctm_tensor_c4v(
     T = env.T1.relabels({"t1_l": "t_l", "u2": "D2", "t1_r": "t_r"})
 
     prev_sv = None
+    converged = False
+    n_sweeps = 0
     for _ in range(max_iter):
         C, T = _c4v_sweep(C, T, a, chi, projector_method)
+        n_sweeps += 1
         # #903 P1: rank 1 is a collapse only if more was reachable.
         _mr = _forced_corner_rank(_max_virtual_bond_dim(a))
 
@@ -354,7 +420,25 @@ def ctm_tensor_c4v(
         if prev_sv is not None:
             diff = _ctm_sv_diff(current_sv, prev_sv, max_rank=_mr)
             if float(diff) < conv_tol:
+                converged = True
                 break
         prev_sv = current_sv
 
-    return _c4v_to_full_env(C, T)
+    env = _c4v_to_full_env(C, T)
+    if isinstance(A, DenseTensor) and not A.indices[0].symmetry.is_fermionic:
+        defect = _corner_pair_defect(C)
+        if defect < _C4_PAIR_TOL:
+            msg = (
+                "ctm_tensor_c4v: the C4v corner's eigenvalues come in exact "
+                f"(+l, -l) pairs (pair defect {defect:.1e}; C4v loop "
+                f"{'converged' if converged else 'NOT converged'} after "
+                f"{n_sweeps} sweeps). This is the sign of a general CTM fixed "
+                "point that breaks the C4 rotation (E_h != E_v), which a C4v "
+                "environment cannot represent: the C4v env is an equal "
+                "superposition of the two broken ones, and its energy differs "
+                "from that of ctm_tensor(A, ...) (#833)."
+            )
+            if strict:
+                raise RuntimeError(msg)
+            warnings.warn(msg, UserWarning, stacklevel=2)
+    return env

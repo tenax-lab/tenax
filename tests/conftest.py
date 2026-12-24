@@ -162,6 +162,8 @@ _FILE_MARKERS = {
     # ctm_tensor_c4v vs ctm_tensor on six D=3 seeds, chi=12 to conv_tol=1e-14
     # (#833): about 20-30 s per seed on the general side.
     "test_ctm_c4v_d3_seeds_833.py": "slow",
+    # #833: ctm_tensor_c4v flags a C4-breaking general fixed point.
+    "test_ctm_c4v_fixed_point_check_833.py": "core",
     # The rank-1 environment-collapse guards (#723 fused / #746 split).  These
     # gate a defect that silently produced chi-independent mean-field energies
     # on the default path for every result predating #747, so they belong in
