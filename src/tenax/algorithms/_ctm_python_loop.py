@@ -439,11 +439,13 @@ def _adapt_symmetric_layout(
     is applied only on the stable sweep (it pairs legs index by index, which
     needs one layout); mixing is not applied here.
 
-    Two-cycle: if output ``o_n``'s layout equals ``o_{n-2}``'s but not
-    ``o_{n-1}``'s (``A, B, A``), the eager cut is alternating between two
-    layouts and more sweeps will not settle it (observed on a fermionic Z2
-    D=2 chi=8 input: ``{0:3,1:5}`` / ``{0:4,1:4}`` on one C1 leg, 20 sweeps
-    to the cap).  Under ``compare_input=True`` the input counts as ``o_0``.
+    Cycle: if output ``o_n``'s layout equals an earlier output's but not
+    ``o_{n-1}``'s (``A, B, A`` or, since #1101, ``A, B, C, A``), the eager cut
+    is going round a set of layouts and more sweeps will not settle it.
+    Observed: a two-cycle on a fermionic Z2 D=2 chi=8 input (``{0:3,1:5}`` /
+    ``{0:4,1:4}`` on one C1 leg, 20 sweeps to the cap), and a period-3 cycle
+    in the re-entered phase of a U(1) XXZ D=3 chi=12 call (#1101; it ran to
+    the cap, because only two-cycles were detected then).  Under ``compare_input=True`` the input counts as ``o_0``.
     Under ``compare_input=False`` the first output does not take part: it
     can echo the cold-init tiling (see above), so it is not evidence of a
     cycle, and a cold two-cycle needs ``n - 2 >= 2`` (the earliest is at
@@ -461,12 +463,66 @@ def _adapt_symmetric_layout(
     different layouts.
 
     Returns ``(envs, n_sweeps, outcome)`` with ``outcome`` one of
-    ``"stable"``, ``"cycle"`` (two-cycle, see above) or ``"cap"`` (still
+    ``"stable"``, ``"cycle"`` (any period, see above) or ``"cap"`` (still
     changing after ``max_sweeps``).
     """
+    from tenax.algorithms import _ctm_utils
+
+    ties: list = []
+    saved = _ctm_utils._TIE_SPLITS
+    _ctm_utils._TIE_SPLITS = ties
+    try:
+        out = _adapt_symmetric_layout_loop(
+            site_tensors,
+            envs,
+            max_sweeps=max_sweeps,
+            gauge_pair=gauge_pair,
+            compare_input=compare_input,
+            avoid_layout=avoid_layout,
+            **sweep_kwargs,
+        )
+    finally:
+        _ctm_utils._TIE_SPLITS = saved
+    if ties:
+        _warn_tie_split(ties)
+    return out
+
+
+def _warn_tie_split(ties) -> None:
+    """Warn once that an eager chi cut split tied values across sectors (#1101)."""
+    first = ties[0]
+    warnings.warn(
+        f"The symmetric CTM chi cut split a group of tied singular values "
+        f"across charge sectors on {len(ties)} cut(s) of the layout phase "
+        f"(e.g. charge {first['kept_charge']} kept and charge "
+        f"{first['dropped_charge']} dropped at {first['value']:.3g} x s_max). "
+        f"On a model with a +q/-q symmetry (e.g. XXZ) such a layout breaks "
+        f"the symmetry, and the CTM often does not converge. Choose a chi that "
+        f"keeps tied groups whole (#1101).",
+        UserWarning,
+        stacklevel=4,
+    )
+
+
+def _adapt_symmetric_layout_loop(
+    site_tensors,
+    envs,
+    *,
+    max_sweeps: int,
+    gauge_pair,
+    compare_input: bool,
+    avoid_layout: tuple | None,
+    **sweep_kwargs,
+):
+    """The sweep loop of :func:`_adapt_symmetric_layout`."""
     prev = _chi_layout(envs) if compare_input else None
-    before = None  # the layout two outputs back (the input counts as one
-    # only under ``compare_input``; the first cold output never does)
+    # Every earlier output layout that may count as a cycle partner (the
+    # input counts only under ``compare_input``; the first cold output
+    # never does).  A layout that returns after any number of sweeps is a
+    # cycle (#1101: the re-entered phase of a U(1) D=3 chi=12 call cycled
+    # with period 3 and ran to the cap); the previous output itself is the
+    # stable case.
+    seen: list = []
     for n in range(1, max_sweeps + 1):
         start = envs
         envs, _, _ = _eager_ctm_sweep(site_tensors, start, **sweep_kwargs)
@@ -476,14 +532,15 @@ def _adapt_symmetric_layout(
             if gauge_pair is not None:
                 envs = gauge_pair(envs, start)
             return envs, n, "stable"
-        if before is not None and layout == before:
+        if layout in seen:
             if layout == avoid_layout and prev != avoid_layout:
                 return start, n, "cycle"
             return envs, n, "cycle"
-        # Cold: the first output may echo the tiling, so it is never
-        # ``before``: the next test compares o_{n+1} with o_{n-1} only if
-        # n - 1 >= 2 (warm: the input is o_0 and always counts).
-        before = prev if (compare_input or n >= 3) else None
+        # Cold: the first output may echo the tiling, so it never joins
+        # ``seen``; o_{n-1} joins only if n - 1 >= 2 (warm: the input is o_0
+        # and always counts).
+        if prev is not None and (compare_input or n >= 3):
+            seen.append(prev)
         prev = layout
     return envs, max_sweeps, "cap"
 
@@ -701,10 +758,10 @@ def python_loop_ctm_converge(
                            warm start stops at the first one that returns its
                            layout, a cold(-shaped) one when two consecutive
                            eager sweeps agree (so a value of 1 cannot certify
-                           it, and warns).  If an eager output repeats the
-                           layout two sweeps back (a two-cycle; on a cold
-                           start the first eager output, which can echo the
-                           tiling, does not count), the phase
+                           it, and warns).  If an eager output repeats an
+                           earlier layout (a cycle of any period, #1101; on a
+                           cold start the first eager output, which can echo
+                           the tiling, does not count), the phase
                            stops there, keeps the earlier of the two layouts
                            (the other one if the earlier is the cold-init
                            tiling) and warns.  If the layout is still changing
