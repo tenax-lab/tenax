@@ -252,7 +252,9 @@ def _check_c4v_faces(A: SymmetricTensor) -> None:
 #: most 6e-16 on the two D=3 seeds whose general fixed point breaks C4 (seeds
 #: 7 and 17, at chi 6, 12 and 16), and at least 0.16 on every other case
 #: (four D=3 seeds at chi 6/12/16, six D=2 seeds at chi=8, a near-product
-#: D=2 state at chi=4).
+#: D=2 state at chi=4).  Not at odd chi: there the same two seeds give
+#: 1.3e-4 to 8.0e-4 (chi 11 and 13), so the check is silent; the other cases
+#: give at least 0.24 (D=3 at chi 11/13, D=2 at chi 7).
 _C4_PAIR_TOL = 1e-8
 
 
@@ -345,7 +347,9 @@ def ctm_tensor_c4v(
     state at chi=12).  So, on ``DenseTensor`` input with bosonic indices, the
     function warns, or raises with ``strict=True``, when every eigenvalue pair
     of the returned corner cancels to ``1e-8`` relative.  The returned
-    environment is the C4v one in both cases.  Compare with
+    environment is the C4v one in both cases.  At odd ``chi`` the pairs do not
+    cancel to that precision (1.3e-4 to 8.0e-4 on the two measured states),
+    so the check does not fire there.  Compare with
     :func:`ctm_tensor` on the same ``A``.  Other input (charged, self-dual
     ``SymmetricTensor``, fermionic) is not checked.
 

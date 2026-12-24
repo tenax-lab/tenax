@@ -53,7 +53,9 @@ the charge-distribution divergence entirely.
   with ``strict=True``, when every eigenvalue pair of its corner cancels to
   1e-8 relative. Measured: the pair defect is at most 6e-16 on the two D=3
   seeds that break C4 (chi 6, 12, 16) and at least 0.16 on every other case
-  tried (four D=3 seeds, six D=2 seeds, a near-product state). Charged,
+  tried (four D=3 seeds, six D=2 seeds, a near-product state). **The check
+  does not fire at odd chi:** there the same two seeds give 1.3e-4 to 8.0e-4
+  (chi 11 and 13), against at least 0.24 on the other cases. Charged,
   self-dual ``SymmetricTensor`` and fermionic input is not checked.
 
 **Charged input.** A bosonic ``SymmetricTensor`` is C4v input only when its
