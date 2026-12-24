@@ -658,6 +658,14 @@ as a `SymmetricTensor` with `FermionParity` charges. The simple update uses
 `contract()` (sign-free) and `svd()`, whose matricization carries the
 Koszul signs; see {ref}`fermionic-sign-convention`.
 
+Use `fpeps()`, not `ipeps()`, for a fermionic state. The simple update of
+`ipeps()` is graded, but its energy step makes the pair dense and drops the
+fermionic signs: on a D=2 t-V pair at V=1 it gave −0.1322 where the graded CTM
+gives −0.2113. So `ipeps()` with a fermionic gate or site and
+`compute_energy=True` raises `NotImplementedError`. With
+`compute_energy=False` it returns the simple-update state; measure that with
+`ctm_tensor_2site` and `compute_energy_ctm_tensor_2site`.
+
 The state and environment are **pairs** (#878): the t-V ground state at finite
 `V` is a checkerboard charge-density wave, which is inherently two-site.
 `sublattice_gap` measures that charge order — it is a one-body probe, so a
