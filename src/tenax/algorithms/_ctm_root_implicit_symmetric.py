@@ -1673,7 +1673,9 @@ def root_parametrize_sym(
             if override is None:
                 signature = tuple(p.layout for p in projs)
                 history.append(signature)
-                weights.setdefault(signature, _retained_weight(projs))
+                # The weight in the latest occurrence: the spectra drift as the
+                # environment evolves (Codex P2 on #1282).
+                weights[signature] = _retained_weight(projs)
                 period = _layout_period(history)
                 if period is not None:
                     cycle = history[-period:]

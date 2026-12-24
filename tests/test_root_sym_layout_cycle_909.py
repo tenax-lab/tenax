@@ -76,9 +76,14 @@ def _drive(monkeypatch, sequence, weights, polish_steps):
     monkeypatch.setattr(R, "all_projectors_sym", fake_all_projectors)
     monkeypatch.setattr(R, "sweep_sym", fake_sweep)
     monkeypatch.setattr(R, "_env_matches_layouts", lambda env, projs: False)
-    monkeypatch.setattr(
-        R, "_retained_weight", lambda projs: weights[tuple(p.layout for p in projs)]
-    )
+    if callable(weights):
+        weight_of = weights
+    else:
+
+        def weight_of(projs):
+            return weights[tuple(p.layout for p in projs)]
+
+    monkeypatch.setattr(R, "_retained_weight", weight_of)
     env = R.SymEnv(*[_Leaf() for _ in range(8)])
     with warnings.catch_warnings(record=True) as rec:
         warnings.simplefilter("always")
@@ -98,6 +103,20 @@ def test_a_period_two_cycle_pins_the_heavier_layout(monkeypatch, heavier, lighte
     # polish_steps = 10 sweeps.
     assert overrides == [None] * 3 + [heavier] * 11, overrides
     assert "pinned" in message and "polish_steps=10" in message
+
+
+def test_the_pin_uses_the_weights_of_the_latest_cycle(monkeypatch):
+    """A layout's weight drifts between occurrences (Codex P2 on #1282).
+
+    A, B, A, B with weights 3.99, 3.8, 3.7, 3.9: A was heavier the first
+    time, B is heavier in the cycle that is detected, so B is pinned.
+    """
+    drift = iter([3.99, 3.8, 3.7, 3.9])
+    overrides, hits, _ = _drive(
+        monkeypatch, [SIG_A, SIG_B], lambda projs: next(drift), 10
+    )
+    assert len(hits) == 1
+    assert overrides == [None] * 3 + [SIG_B] * 11, overrides
 
 
 def test_no_cycle_no_pin(monkeypatch):
