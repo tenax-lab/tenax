@@ -40,6 +40,7 @@ _FILE_MARKERS = {
     # The benchmark's state parser and U(1) scan: no CTM.
     "test_ipeps_spectrum_benchmark.py": "core",
     "test_tensor.py": "core",
+    "test_inner_by_label.py": "core",
     "test_dense_svd_gpu_algorithm.py": "core",
     # CPU gesdd -> gesvd fallback: faked failures + one 54x54 matrix.
     "test_cpu_svd_gesdd_fallback.py": "core",
@@ -950,7 +951,6 @@ _FILE_MARKERS = {
     "test_ctm_2x2_projector_backward_983.py": "core",
     "test_projector_backward_default_1028.py": "core",
     "test_flow_slope_check_1111.py": "core",
-    "test_inner_by_label.py": "core",
     # #1116 item 2: the slope-check probe must not recompile the warm
     # forward inside the backward (abstract-mesh cache key).  ~20 s CPU.
     "test_probe_mesh_context_1116.py": "core",
