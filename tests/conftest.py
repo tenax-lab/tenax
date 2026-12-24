@@ -808,6 +808,7 @@ _FILE_MARKERS = {
     "test_gmres_lax.py": "core",
     "test_ipeps_tree_dot.py": "core",
     "test_line_search.py": "core",
+    "test_line_search_unexpected_errors.py": "core",
     "test_lorentzian_eigh_kernel.py": "core",
     "test_projector_backward_dispatch.py": "core",
     "test_svd_adjoint_fd_750.py": "core",
@@ -950,7 +951,6 @@ _FILE_MARKERS = {
     "test_ctm_2x2_projector_backward_983.py": "core",
     "test_projector_backward_default_1028.py": "core",
     "test_flow_slope_check_1111.py": "core",
-    "test_line_search_unexpected_errors.py": "core",
     # #1116 item 2: the slope-check probe must not recompile the warm
     # forward inside the backward (abstract-mesh cache key).  ~20 s CPU.
     "test_probe_mesh_context_1116.py": "core",
