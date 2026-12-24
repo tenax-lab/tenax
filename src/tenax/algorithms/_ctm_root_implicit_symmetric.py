@@ -1563,6 +1563,39 @@ def _env_matches_layouts(env: SymEnv, projs: list[SymProjectors]) -> bool:
     return True
 
 
+#: Longest layout period the polish loop detects (#909).  Measured: period 2.
+_MAX_LAYOUT_PERIOD = 4
+
+
+def _retained_weight(projs: list[SymProjectors]) -> float:
+    """Sum over the four cuts of the retained fraction of ``sum s**2``."""
+    total = 0.0
+    for p in projs:
+        kept = sum(
+            float(jnp.sum(jnp.asarray(p.sectors[q].s[: p.layout.dim_of(q)]) ** 2))
+            for q in p.layout.sectors
+        )
+        whole = sum(float(jnp.sum(jnp.asarray(sv.s) ** 2)) for sv in p.sectors.values())
+        total += kept / whole if whole > 0.0 else 0.0
+    return total
+
+
+def _layout_period(history: list[tuple[BondLayout, ...]]) -> int | None:
+    """The period ``p`` if the last ``2p`` layouts are two equal halves."""
+    for period in range(2, _MAX_LAYOUT_PERIOD + 1):
+        if len(history) >= 2 * period and (
+            history[-period:] == history[-2 * period : -period]
+        ):
+            return period
+    return None
+
+
+def _format_layouts(layouts: tuple[BondLayout, ...]) -> str:
+    return " | ".join(
+        ",".join(f"{q}:{d}" for q, d in layout.dims) for layout in layouts
+    )
+
+
 def root_parametrize_sym(
     env: SymEnv,
     a: SymmetricTensor,
@@ -1602,22 +1635,68 @@ def root_parametrize_sym(
     ``layout_override`` is forwarded to :func:`all_projectors_sym`, including
     to the polish sweeps so the forced truncation is applied consistently, and
     is test-only; see that function.
+
+    **A layout that cycles (#909).**  Usually one sweep makes the bonds carry
+    the layout the cut chooses.  On some states it does not: the retained
+    charge layout of the four cuts repeats with a period (measured: 2, with
+    one cut alternating between a 2+2 and a 3+1 split), so the bonds always
+    carry the previous sweep's layout and no root can be extracted.  When the
+    last ``2p`` mismatched layouts are two equal halves (``p <= 4``), the loop
+    pins the layout of that cycle with the largest retained singular-value
+    weight (summed over the four cuts), warns, and polishes under it for
+    another ``polish_steps`` sweeps. A pinned layout poses a different
+    truncation problem with its own fixed point and root (see
+    ``test_a_wrong_bond_layout_breaks_the_root``), so the energy depends on the
+    choice.  Measured on the #909 state (D=2 Z2, chi=4, optimizer step 6): the
+    two layouts of the cycle are mirror images and give E = -0.242959035 and
+    -0.242806824; under either, the residual falls about 0.76 per sweep, to
+    4.3e-7 after the 40 pinned sweeps of the default budget.
     """
     best: tuple[SymRoot, float] | None = None
-    for _step in range(max(int(polish_steps), 1)):
+    override = layout_override
+    history: list[tuple[BondLayout, ...]] = []
+    weights: dict[tuple[BondLayout, ...], float] = {}
+    pinned: tuple[BondLayout, ...] | None = None
+    limit = max(int(polish_steps), 1)
+    step = 0
+    while step < limit:
+        step += 1
         env = SymEnv(*[t * (1.0 / (jnp.linalg.norm(t._data) + 1e-300)) for t in env])
-        projs = all_projectors_sym(
-            env, a, chi, prev_projs, layout_override=layout_override
-        )
+        projs = all_projectors_sym(env, a, chi, prev_projs, layout_override=override)
         prev_projs = projs
         if not _env_matches_layouts(env, projs):
             # Away from a fixed point the cut can retain a different charge
             # distribution than the bonds the environment was built on.  One
-            # sweep makes them agree by construction, so sweep rather than
-            # extract a root whose ``S`` lives on charges the corners lack.
-            env, prev_projs = sweep_sym(
-                env, a, chi, projs, layout_override=layout_override
-            )
+            # sweep usually makes them agree, so sweep rather than extract a
+            # root whose ``S`` lives on charges the corners lack.  If the
+            # layout cycles instead, pin one layout of the cycle (#909).
+            if override is None:
+                signature = tuple(p.layout for p in projs)
+                history.append(signature)
+                # The weight in the latest occurrence: the spectra drift as the
+                # environment evolves (Codex P2 on #1282).
+                weights[signature] = _retained_weight(projs)
+                period = _layout_period(history)
+                if period is not None:
+                    cycle = history[-period:]
+                    pinned = max(cycle, key=lambda sig: weights[sig])
+                    override = pinned
+                    # The pinned polish gets its own budget: near the cycle
+                    # the pinned map contracts slowly (measured ~0.76 per
+                    # sweep on the #909 state).
+                    limit = step + max(int(polish_steps), 1)
+                    warnings.warn(
+                        "root_parametrize_sym: the retained charge layout of the "
+                        f"four cuts cycles with period {period} "
+                        f"({' -> '.join(_format_layouts(c) for c in cycle)}), so "
+                        "the bonds never carry the layout the cut chooses "
+                        f"(#909). Pinned the layout with the largest retained "
+                        f"weight ({_format_layouts(pinned)}) and polishing under "
+                        "it; the energy depends on that choice.",
+                        UserWarning,
+                        stacklevel=2,
+                    )
+            env, prev_projs = sweep_sym(env, a, chi, projs, layout_override=override)
             continue
         U_star, U_perp, Vh_star, Vh_perp, s_list, s_inv = [], [], [], [], [], []
         u_zero, v_zero = [], []
@@ -1708,15 +1787,26 @@ def root_parametrize_sym(
             best = (root_cov._replace(env=tilde), residual)
         if residual <= polish_tol:
             break
-        env, prev_projs = sweep_sym(env, a, chi, projs, layout_override=layout_override)
+        env, prev_projs = sweep_sym(env, a, chi, projs, layout_override=override)
 
     if best is None:
+        detail = (
+            f" The layout cycled and was pinned to {_format_layouts(pinned)}, "
+            "but the bonds still did not carry it."
+            if pinned is not None
+            else (
+                " Mismatched layouts seen: "
+                + "; ".join(_format_layouts(h) for h in history[-4:])
+                + "."
+                if history
+                else ""
+            )
+        )
         raise ValueError(
-            f"root_parametrize_sym: after {polish_steps} sweeps the environment's "
-            "chi bonds never carried the charge distribution the truncation "
-            "chooses, so no root could be extracted.  That is a state whose CTM "
-            "has not settled — the retained charges are still moving between "
-            "sweeps — not a bug in the equations; converge further first."
+            f"root_parametrize_sym: after {step} polish sweeps (polish_steps="
+            f"{polish_steps}) "
+            "the environment's chi bonds never carried the charge distribution the "
+            "truncation chooses, so no root could be extracted." + detail
         )
     return best
 

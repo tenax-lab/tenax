@@ -623,6 +623,8 @@ _FILE_MARKERS = {
     # carry their own explicit ``@pytest.mark.slow``, which the rule below
     # honours by *withholding* this ``core``; see ``pytest_collection_modifyitems``.
     "test_ctm_root_implicit_symmetric.py": "core",
+    # #909: the symmetric root polish pins a cycling charge layout (mocked loop).
+    "test_root_sym_layout_cycle_909.py": "core",
     "test_ctm_truncation_error.py": "core",
     "test_ctm_paired.py": "algorithm",
     "test_ctm_python_loop.py": "algorithm",
