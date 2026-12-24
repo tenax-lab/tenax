@@ -946,6 +946,9 @@ _FILE_MARKERS = {
     "test_ctm_2x2_projector_backward_983.py": "core",
     "test_projector_backward_default_1028.py": "core",
     "test_flow_slope_check_1111.py": "core",
+    # #1275: a plateaued flowing adjoint is kept after the slope check.
+    "test_flow_plateau_1275.py": "core",
+    "test_flow_plateau_degenerate_1275.py": "slow",
     # #1116 item 2: the slope-check probe must not recompile the warm
     # forward inside the backward (abstract-mesh cache key).  ~20 s CPU.
     "test_probe_mesh_context_1116.py": "core",
