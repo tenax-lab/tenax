@@ -148,9 +148,12 @@ spectrally. Element-wise convergence is critical for two reasons:
 ### 4. Backward methods for implicit differentiation
 
 The implicit differentiation backward pass solves
-$(I - J_x^T)\lambda = \bar{x}$ using one of two methods:
+$(I - J_x^T)\lambda = \bar{x}$.  ``CTMConfig.adjoint_method`` picks the
+solver: ``"fixed_point"`` (default) runs the Neumann loop below and falls back
+to GMRES when it does not converge; ``"gmres"`` goes straight to GMRES.
+(``ad_backward_method`` is deprecated and has no effect.)
 
-#### Iterative VJP (``ad_backward_method="vjp"``, default)
+#### Iterative VJP (``adjoint_method="fixed_point"``, default)
 
 Neumann series accumulation matching YASTN's approach
 (Francuz et al., arXiv:2311.11894):
@@ -164,7 +167,7 @@ step function, the spectral radius of $J_x^T$ is less than 1 in the
 physical subspace, ensuring convergence. However, convergence can be slow
 (many VJP iterations).
 
-#### GMRES (``ad_backward_method="gmres"``)
+#### GMRES (``adjoint_method="gmres"``)
 
 Direct Krylov solve of the linear system. Converges much faster than
 iterative VJP when the system is well-conditioned. **Recommended** when
@@ -210,7 +213,6 @@ config = iPEPSConfig(
         chi=16,
         max_iter=100,
         forward_gauge="sigma",       # stabilize element-wise convergence
-        ad_backward_method="gmres",  # recommended backward method
     ),
     gs_optimizer="cg",
     gs_num_steps=100,

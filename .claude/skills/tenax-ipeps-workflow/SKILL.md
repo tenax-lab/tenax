@@ -374,8 +374,8 @@ prefer `ctmrg_heuristic_increase_chi`.
   converging (`1e-2` stalled the #1004 replay). A step gradient goes
   to stall recovery (`stop_reason="ctm_error_budget"` when the budget is
   spent), and a line-search probe stops the search. `None` turns it off.
-  The Arnoldi precheck (`adjoint_arnoldi_precheck`) does not run under
-  `optimize_gs_ad`; only the legacy `ad_utils` backward reads it.
+  The Arnoldi precheck (`adjoint_arnoldi_precheck`) is deprecated and has
+  no effect: no entry point runs it.
 
 - **First gradient takes hours at D≥3 (symmetric tensors)**: that is XLA
   compiling the implicit-AD backward, not the solve; later steps take

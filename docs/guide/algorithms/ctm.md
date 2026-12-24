@@ -108,7 +108,6 @@ ctm_cfg = CTMConfig(
     conv_tol=1e-10,              # convergence tolerance on corner singular values
     forward_gauge="auto",       # "auto" (default), "phase", "bond_phase", "qr", "sigma", or "none"
     projector_method="svd",     # "svd" (Fishman, default), "eigh", or "qr"
-    ad_backward_method="vjp",   # "vjp" (default) or "gmres" (experimental)
 )
 ```
 
