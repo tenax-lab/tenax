@@ -260,14 +260,13 @@ SymmetricTensor/block-sparse ``"qr"`` path is a later phase.
 
 ### AD backward method
 
-| Value | Description |
-|-------|-------------|
-| ``"vjp"`` (default) | Iterative VJP (Neumann series). Robust; the only implicit-diff backward that is currently regression-covered end-to-end. |
-| ``"gmres"`` | Direct Krylov solve of ``(I - J^T) λ = g``. **Experimental / documented unstable** — the GMRES backward is tracked as an open gap (see issue #292) and its regression test is currently marked ``xfail``. |
-
-For new code prefer the explicit-AD path (``gs_implicit_ad=False``), which
-does not exercise the implicit backward at all and does not require GMRES.
-See {doc}`ipeps_ad_paths` for the complete recommended configuration.
+`CTMConfig.adjoint_method` picks the implicit-AD adjoint solver:
+`"fixed_point"` (default) runs the fused Neumann loop and falls back to GMRES
+when it does not converge; `"gmres"` goes straight to the single-matvec GMRES
+solve.  `ad_backward_method` is deprecated and has no effect: it selected a
+legacy backward (`ad_utils.ctm_tensor_converge`) that no entry point runs
+(#292).  See {doc}`ipeps_ad_paths` for the complete recommended
+configuration.
 
 ## Example — standalone CTM
 
