@@ -18,6 +18,7 @@ that does ship with full kagome support on ``main``.
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable
 
 import jax
@@ -541,6 +542,19 @@ def _validate_convc_cg_gates(cg_gates: CGGates) -> None:
         )
 
 
+#: Emitted on every ``optimize_pess_ad(..., loss_builder="convc")`` call,
+#: the default included (#1002).  The default stays ``"convc"`` so that
+#: callers with Convention-C gates keep working.
+_CONVC_LOSS_WARNING = (
+    "optimize_pess_ad(loss_builder='convc'), the default, optimizes the "
+    "Convention-C loss. On simple-update states its CTM collapses to rank-1 "
+    "corners, so the energy it optimizes is not the kagome energy (spin-1/2 "
+    "D=2: -0.2357 against -0.3862 from the exact blocking) (#1002). For "
+    "physics results pass loss_builder='exact' with gates from "
+    "kagome_xxz_pess_cg_gates_exact."
+)
+
+
 @_with_ctm_warning_scope
 def optimize_pess_ad(
     initial_state: IPESSState,
@@ -599,8 +613,9 @@ def optimize_pess_ad(
             Wolfe conditions, recommended for L-BFGS) or ``"armijo"``
             (legacy backtracker; kept for opt-out and reproducibility).
         loss_builder: ``"convc"`` (default — today's Convention-C loss,
-            unchanged behavior) or ``"exact"`` (the #991 exact supersite
-            loss; ``T_d`` becomes a variational parameter).
+            unchanged behavior; emits a ``UserWarning`` on every call,
+            #1002) or ``"exact"`` (the #991 exact supersite loss; ``T_d``
+            becomes a variational parameter).
 
     Returns:
         ``(optimized_state, final_energy_per_site)``.
@@ -619,6 +634,7 @@ def optimize_pess_ad(
 
     if loss_builder == "convc":
         _validate_convc_cg_gates(cg_gates)
+        warnings.warn(_CONVC_LOSS_WARNING, UserWarning, stacklevel=3)
         loss_fn_state = build_pess_loss(cg_gates, config)
         train_T_d = False
     elif loss_builder == "exact":

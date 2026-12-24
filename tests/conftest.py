@@ -663,6 +663,8 @@ _FILE_MARKERS = {
     "test_ipeps_config.py": "core",
     "test_pess.py": "algorithm",
     "test_pess_ad.py": "algorithm",
+    # #1002: optimize_pess_ad warns on the Convention-C loss; loss stubbed.
+    "test_pess_convc_warning_1002.py": "core",
     # #957 complex-gradient guard for BOTH PESS optimizers: two full
     # phase-gauge optimizations per case (supersite + multisite), ~90s CPU.
     # Not core -- it runs full CTM optimizations -- but the euclidean-grads

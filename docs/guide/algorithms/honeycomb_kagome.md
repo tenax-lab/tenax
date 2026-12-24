@@ -135,7 +135,7 @@ print(f"E/site = {e_per_site:.6f}")  # spin-1 D=2 lands around -1.27
 
 `loss_builder` defaults to `"convc"` — the legacy Convention-C loss
 (`kagome_xxz_pess_cg_gates` gates, `T_d` frozen) kept only for backward
-compatibility. **Do not use it for physics results (#1002):** on
+compatibility; every call with it emits a `UserWarning`. **Do not use it for physics results (#1002):** on
 SU-converged states its CTM collapses to rank-1 corners, so the
 converged readout is backend-dependent and is not the kagome energy
 (the spin-1 D=2 "around -1.0" quoted here before #1002 came through
