@@ -633,6 +633,7 @@ _FILE_MARKERS = {
     "test_ctm_symmetric_layout_adapts_1098.py": "algorithm",
     # #1098: hand-built envs for the eager phase's _chi_layout criterion, ~1 s.
     "test_ctm_chi_layout_1098.py": "core",
+    "test_ctm_layout_cycle_tie_1101.py": "core",
     # Layout re-check between optimizer steps: probe tie margin, config, gates.
     "test_layout_recheck_core.py": "core",
     "test_rsvd.py": "core",
@@ -950,7 +951,6 @@ _FILE_MARKERS = {
     "test_ctm_2x2_projector_backward_983.py": "core",
     "test_projector_backward_default_1028.py": "core",
     "test_flow_slope_check_1111.py": "core",
-    "test_ctm_layout_cycle_tie_1101.py": "core",
     # #1116 item 2: the slope-check probe must not recompile the warm
     # forward inside the backward (abstract-mesh cache key).  ~20 s CPU.
     "test_probe_mesh_context_1116.py": "core",
