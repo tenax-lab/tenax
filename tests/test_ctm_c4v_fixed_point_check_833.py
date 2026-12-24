@@ -121,6 +121,10 @@ def test_the_warned_state_has_a_c4_breaking_general_environment():
         ([1.0, 0.5, -0.5, 0.2], False),
         ([1.0, 1.0, 0.5, 0.5], False),
         ([1.0, -0.9, 0.5, -0.5], False),
+        # An odd count leaves out the smallest eigenvalue, not the worst pair
+        # (Codex P2 on #1281): the leading pair here is 10% off.
+        ([1.0, -0.9, 0.5, -0.5, 0.0], False),
+        ([1.0, -1.0, 0.5, -0.5, 1e-3], True),
     ],
 )
 def test_the_pair_defect_matches_signs_not_neighbours(eigs, paired):

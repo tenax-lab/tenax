@@ -263,22 +263,25 @@ def _corner_pair_defect(C: Tensor) -> float:
     magnitudes of its negative ones, each list sorted in decreasing order and
     the shorter one padded with zeros, and returns ``max |l+_k - |l-_k|| /
     |l_0|``.  Matching by sign, not by adjacency in a magnitude sort, keeps a
-    repeated magnitude (``[-1, -1, 1, 1]``) paired.  An odd count leaves the
-    smallest difference out.  Zero means every pair is exact.
+    repeated magnitude (``[-1, -1, 1, 1]``) paired.  An odd count leaves out
+    the eigenvalue of smallest magnitude, before the matching.  Zero means
+    every pair is exact.
     """
     M = np.asarray(C.todense())
     w = np.linalg.eigvalsh(0.5 * (M + M.conj().T))
     top = float(np.max(np.abs(w))) if w.size else 0.0
     if w.size < 2 or top == 0.0:
         return float("inf")
+    if w.size % 2:
+        # The leftover of an exact pairing is the smallest eigenvalue, not the
+        # largest difference (Codex P2 on #1281).
+        w = np.delete(w, np.argmin(np.abs(w)))
     pos = np.sort(w[w > 0])[::-1]
     neg = np.sort(-w[w < 0])[::-1]
     m = max(len(pos), len(neg))
     pos = np.pad(pos, (0, m - len(pos)))
     neg = np.pad(neg, (0, m - len(neg)))
-    diff = np.sort(np.abs(pos - neg))
-    if w.size % 2:
-        diff = diff[:-1]
+    diff = np.abs(pos - neg)
     return float(np.max(diff)) / top if diff.size else float("inf")
 
 
