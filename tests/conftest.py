@@ -144,6 +144,7 @@ _FILE_MARKERS = {
     "test_ipeps_excitations.py": "algorithm",
     "test_code_review_regressions.py": "core",
     "test_tensor_utils.py": "core",
+    "test_add_charge_order.py": "core",
     "test_split_ctm_tensor.py": "algorithm",
     "test_split_ctm_2site.py": "algorithm",
     # 2-site split-CTM SymmetricTensor (#463 Phase 3): forward/energy-parity
