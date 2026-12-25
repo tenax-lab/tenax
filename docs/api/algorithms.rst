@@ -319,6 +319,10 @@ Fermionic iPEPS (fPEPS)
 
 .. autofunction:: tenax.algorithms.fermionic_ipeps.su_grow_layout
 
+.. autoclass:: tenax.algorithms.fermionic_ipeps.FrozenSU
+   :members:
+   :no-index:
+
 .. autofunction:: tenax.algorithms.fermionic_ipeps.bond_layout
 
 AutoMPO
