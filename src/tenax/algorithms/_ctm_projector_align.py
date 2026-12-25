@@ -97,7 +97,8 @@ def aligns(forward_gauge, recipe) -> bool:
 
 
 # The sweep aligns only where it is needed (#1136 review of the default path):
-# a dense env whose kept corner values hold an exact pair.  Elsewhere the
+# a bosonic env (dense or symmetric, #1274) whose kept corner values hold an
+# exact pair.  Elsewhere the
 # plain bond_phase loop already converges element-wise, and the alignment
 # would only move it: a round-off floor near 1e-14, and on a fermionic SU
 # state (no pairs) a first direction that starts in the wrong sign basin and
@@ -111,12 +112,24 @@ _PAIR_GAP = 1e-9
 _PAIR_FLOOR = 1e-8
 
 
-def dense_envs(envs) -> bool:
-    """Static: every C and T of ``envs`` is a ``DenseTensor``."""
-    from tenax.core.tensor import DenseTensor
+def bosonic_envs(envs) -> bool:
+    """Static: no C or T of ``envs`` is fermionic.
 
-    return all(
-        isinstance(getattr(e, f), DenseTensor)
+    Dense and bosonic ``SymmetricTensor`` envs are aligned; :func:`align_direction`
+    rotates each charge sector by its own polar factor.  Measured (#1274) on
+    a D=3 simple-update Heisenberg state at chi=8, relabelled from U(1) to Z2
+    so that its two exact corner pairs lie inside one charge block: the plain
+    bond_phase loop did not converge element-wise in 300 sweeps (0.35), the
+    aligned one did in 18 (3.7e-13).  The U(1) original, whose pairs are
+    split across the +q and -q blocks, converged in 18 sweeps either way.
+    A fermionic env is not aligned: on a fermionic SU state the first
+    direction starts in the wrong sign basin (0.24 against 1.5e-13 plain;
+    #1274 keeps that open).
+    """
+    from tenax.algorithms._ctm_graded import is_fermionic
+
+    return not any(
+        is_fermionic(getattr(e, f))
         for e in envs.values()
         for f in ("C1", "C2", "C3", "C4", "T1", "T2", "T3", "T4")
     )
