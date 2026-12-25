@@ -174,10 +174,11 @@ default** — `gs_implicit_ad` is `True` in `iPEPSConfig`. Explicit AD (Path 1)
 is opt-in via `gs_implicit_ad=False`. Both paths share the same forward CTM
 stack; they differ only in how gradients are computed.
 
-The stability gap tracked by issue #292 is **specific to
-`ad_backward_method="gmres"`**, not to implicit differentiation as such. The
-default backward is `"vjp"` — the iterative Neumann-series solve — which is
-regression-covered and is what the default configuration runs. These headings
+The stability gap tracked by issue #292 was **specific to the legacy
+`ad_utils` GMRES backward** (`ad_backward_method="gmres"`), not to implicit
+differentiation as such. No entry point runs that backward, and
+`ad_backward_method` is deprecated with no effect. The implicit backward is
+the fused engine; `adjoint_method` picks its solver. These headings
 previously read "Path 1 (Recommended)" / "Path 2 (Experimental)" while the code
 defaulted to Path 2, so the guide recommended against its own default (#808).
 
@@ -318,13 +319,13 @@ Backward: dE/dA via (I - J^T) λ = g  (VJP iteration or GMRES)
 graph in memory).
 
 **Current status**:
-- `ad_backward_method="vjp"` (default) — iterative Neumann-series backward,
-  YASTN-style. This is the regression-covered implicit backward.
-- `ad_backward_method="gmres"` — direct Krylov solve. **Documented unstable
-  without further stabilization**: the `test_gmres_path_agrees_with_vjp`
-  regression is currently marked `xfail` in `tests/test_ad_utils.py`. The
-  GMRES spectral radius exceeds 1 without careful sigma-gauge alignment and
-  a tighter CTM fixed point. Tracked by issue #292.
+- `adjoint_method="fixed_point"` (default) — the fused Neumann loop, with a
+  GMRES fallback when it does not converge.
+- `adjoint_method="gmres"` — straight to the single-matvec GMRES solve.
+- `ad_backward_method` is deprecated and has no effect. Its `"gmres"` value
+  selected the legacy `ad_utils` backward (issue #292, the `xfail`
+  `test_gmres_path_agrees_with_vjp` in `tests/test_ad_utils.py`), which no
+  entry point runs.
 
 **Configuration (for the VJP path only)**:
 - `forward_gauge="auto"` — the `CTMConfig` default, which on this path
@@ -338,7 +339,6 @@ graph in memory).
   accepts; `validate_ctm_for_implicit_ad` (`ipeps_ad_policy.py`) raises
   `ValueError` for anything else, `"sigma"` included; there is no `sigma`
   branch in the check at all.
-- `ad_backward_method="vjp"` — the supported implicit backward.
 - `gs_implicit_ad=True` — use implicit differentiation. This is the
   `iPEPSConfig` default, so Path 2 is what you get without asking.
 
@@ -392,8 +392,9 @@ use this backward.
 
 **Arnoldi spectral-radius precheck** (not run by `optimize_gs_ad`):
 
-`adjoint_arnoldi_precheck` defaults to `True`, but `optimize_gs_ad` does not
-read it. The loss passes `arnoldi_precheck=False` to the fused engine
+`adjoint_arnoldi_precheck` and `adjoint_arnoldi_threshold` are deprecated:
+no entry point reads them, and a non-default value warns.
+`optimize_gs_ad` does not read them. The loss passes `arnoldi_precheck=False` to the fused engine
 (`ipeps_ad_policy.py`), so no optimizer step runs the precheck. Only the
 legacy `ad_utils` implicit backward reads the two settings: it runs 20
 Arnoldi iterations on Jᵀ and raises `CTMRGGradientError` when
@@ -1287,9 +1288,10 @@ the promotion was removed in PR #343 in favor of a static ``"phase"``
 default, which ``"auto"`` replaced once ``"bond_phase"`` (#841) became the
 implicit path's best gauge while other paths cannot take it.
 
-The GMRES backward (``ad_backward_method="gmres"``) is tracked as an open
-gap — see issue #292 and the ``xfail``-marked regression test in
-``tests/test_ad_utils.py``.
+The legacy GMRES backward (``ad_backward_method="gmres"``, now deprecated
+with no effect) is tracked as an open gap — see issue #292 and the
+``xfail``-marked regression test in ``tests/test_ad_utils.py``. No entry
+point runs it.
 
 ## Critical Components
 
@@ -1395,11 +1397,11 @@ optimization stability and speed.
 
 ## Known Limitations
 
-1. **GMRES implicit backward**: ``ad_backward_method="gmres"`` is documented
-   unstable (spectral radius > 1 without tight sigma-gauge alignment) and
-   its regression test is marked ``xfail`` in ``tests/test_ad_utils.py``.
-   Tracked by issue #292. Prefer the explicit-AD path (Path 1) or
-   ``ad_backward_method="vjp"`` until the GMRES path is stabilized.
+1. **Legacy GMRES implicit backward**: the ``ad_utils`` backward that
+   ``ad_backward_method="gmres"`` selected is documented unstable (spectral
+   radius > 1 without tight sigma-gauge alignment), and its regression test
+   is marked ``xfail`` in ``tests/test_ad_utils.py`` (#292). No entry point
+   runs it, and ``ad_backward_method`` is deprecated with no effect.
 
 2. **``forward_gauge="none"``**: The ``"none"`` gauge is honored
    end-to-end as a benchmark / diagnostic mode. It skips all gauge
