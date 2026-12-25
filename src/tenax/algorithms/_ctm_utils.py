@@ -172,33 +172,40 @@ def _select_chi_slots(
 def _record_tie_split(values, slot_charges, keep, floor_kept, taken) -> None:
     """Append a #1101 record if the cut splits a tie across charge sectors.
 
-    A tie: the smallest freely kept value (the floor's slots do not compete)
-    and the largest dropped value differ by at most ``_TIE_SPLIT_RTOL`` times
-    the largest value, and the two slots have different charges.  Then which
-    sector gets the slot is decided by tie-breaking, and a layout that keeps
-    one of a ``+q``/``-q`` pair breaks the pair's symmetry.
+    The tied group is every freely kept slot (the floor's slots do not
+    compete) and every dropped slot whose value lies within
+    ``_TIE_SPLIT_RTOL`` times the largest value of the smallest freely kept
+    value.  The cut splits the tie across sectors when a kept slot and a
+    dropped slot of the group have different charges.  Then tie-breaking
+    picks the sector, and a layout that keeps one of a ``+q``/``-q`` pair
+    breaks the pair's symmetry.  The whole group is checked, not one pair: a
+    same-charge pair at the boundary can hide a dropped slot of another
+    charge with the same value (Codex on #1293).
     """
     free = [j for j in keep if j not in floor_kept]
     dropped = [j for j in range(len(values)) if j not in taken]
     if not free or not dropped:
         return
-    k = min(free, key=lambda j: values[j])
-    d = max(dropped, key=lambda j: values[j])
     s_max = float(np.max(values))
     if not (np.isfinite(s_max) and s_max > 0.0):
         return
-    if int(slot_charges[k]) == int(slot_charges[d]):
+    v = float(values[min(free, key=lambda j: values[j])])
+    if v <= _TIE_SPLIT_FLOOR * s_max:
         return
-    if float(values[k]) <= _TIE_SPLIT_FLOOR * s_max:
-        return
-    if abs(float(values[k]) - float(values[d])) <= _TIE_SPLIT_RTOL * s_max:
-        _TIE_SPLITS.append(
-            {
-                "kept_charge": int(slot_charges[k]),
-                "dropped_charge": int(slot_charges[d]),
-                "value": float(values[k]) / s_max,
-            }
-        )
+    tol = _TIE_SPLIT_RTOL * s_max
+    kept_tied = [j for j in free if abs(float(values[j]) - v) <= tol]
+    dropped_tied = [j for j in dropped if abs(float(values[j]) - v) <= tol]
+    for k in kept_tied:
+        for d in dropped_tied:
+            if int(slot_charges[k]) != int(slot_charges[d]):
+                _TIE_SPLITS.append(
+                    {
+                        "kept_charge": int(slot_charges[k]),
+                        "dropped_charge": int(slot_charges[d]),
+                        "value": v / s_max,
+                    }
+                )
+                return
 
 
 # A labels: (u, d, l, r, phys), flows: (OUT, IN, OUT, IN, IN)

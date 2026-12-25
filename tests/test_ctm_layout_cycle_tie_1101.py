@@ -133,3 +133,16 @@ def test_the_cut_records_nothing_by_default():
         np.array([1.0, 0.5, 0.5]), np.array([0, 1, -1]), base_charges=None, chi=2
     )
     assert len(keep) == 2
+
+
+def test_a_same_charge_pair_at_the_boundary_does_not_hide_the_split():
+    # Codex on #1293: the floor keeps one slot per base charge, the free cut
+    # keeps a -1 slot at 0.5, and two slots at 0.5 are dropped (-1 and +1).
+    # The boundary pair (-1 kept, -1 dropped) shares a charge; the dropped
+    # +1 slot is still a tie split across sectors.
+    values = [1.0, 0.9, 0.8, 0.5, 0.5, 0.5]
+    charges = [0, -1, 1, -1, -1, 1]
+    keep, rec = _cut(values, charges, chi=4, base=np.array([-1, 0, 1]))
+    assert len(keep) == 4 and 5 not in list(keep)  # the regime: +1 at 0.5 dropped
+    assert len(rec) == 1
+    assert {rec[0]["kept_charge"], rec[0]["dropped_charge"]} == {-1, 1}
