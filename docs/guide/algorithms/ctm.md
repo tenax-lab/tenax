@@ -179,7 +179,7 @@ after each CTM sweep. Five modes are supported, plus the ``"auto"`` default:
 |-------|-------------|
 | ``"auto"`` (default) | Resolved per path (``resolve_forward_gauge``): ``"bond_phase"`` on the fused implicit-AD path with no ``chi_ramp`` and ``ctm_ad_mode=None``; ``"phase"`` everywhere else (explicit AD, split CTM, ``chi_ramp``, ``ctm_ad_mode`` engines, legacy ``ad_utils`` paths). Never warns. |
 | ``"phase"`` | variPEPS-style Frobenius normalization + phase fixing. Cheapest gauge fix. Applied by ``ctm_energy_implicit`` (accepted on the implicit path, 1-site and 2-site) and the legacy ``ad_utils`` paths. What ``"auto"`` resolves to off the implicit path, but ``optimize_gs_ad``'s explicit and split energies apply no forward gauge; explicit AD refuses it set explicitly (#1074). |
-| ``"bond_phase"`` | Implicit-AD path only (``ctm_energy_implicit``): ``"phase"`` plus one sign/phase per chi index of every bond family, aligned to the previous environment (#841). An exact gauge transform that pins the per-bond-index signs the projector SVD re-draws each sweep. On the 2x2 recipe, a dense env with exactly degenerate corner values also gets the aligned sweep (see "Degenerate corner values" below, #1136). What ``"auto"`` runs on the implicit path; set explicitly elsewhere, it raises. |
+| ``"bond_phase"`` | Implicit-AD path only (``ctm_energy_implicit``): ``"phase"`` plus one sign/phase per chi index of every bond family, aligned to the previous environment (#841). An exact gauge transform that pins the per-bond-index signs the projector SVD re-draws each sweep. On the 2x2 recipe, a bosonic env (dense or symmetric) with exactly degenerate corner values also gets the aligned sweep (see "Degenerate corner values" below, #1136). What ``"auto"`` runs on the implicit path; set explicitly elsewhere, it raises. |
 | ``"qr"`` | Legacy QR decomposition on corners with sign-fixed diagonal. Fast and stable for simple update and forward-only CTM. |
 | ``"sigma"`` | Transfer-matrix eigenvector alignment via power iteration. Required for element-wise CTM convergence at large chi (1-site path). ``optimize_gs_ad`` refuses it on both AD paths (#808, #1074). |
 | ``"none"`` | No gauge fix. Diagnostic / benchmark mode only — isolates the cost of gauge fixing from the rest of the sweep. Not recommended for production runs. |
@@ -202,8 +202,8 @@ sign-assignment problem. On a D=3 χ=16 simple-update Heisenberg state (16
 kept corner values = 8 exact pairs) the element-wise residual stayed at 0.64
 after 1000 sweeps, while the spectra and the energy were stationary.
 
-With ``forward_gauge="bond_phase"`` on the 2x2 recipe, a dense environment
-whose input corners hold an exact pair of kept values (two values within
+With ``forward_gauge="bond_phase"`` on the 2x2 recipe, a bosonic environment
+(dense, or a non-fermionic ``SymmetricTensor`` one, #1274) whose input corners hold an exact pair of kept values (two values within
 1e-9 of each other relative to the largest, both above 1e-8 of it) gets an
 *aligned* sweep: after each direction's moves, every bond family that the
 direction created is rotated by one unitary ``V`` (``V`` on out-legs,
@@ -221,14 +221,23 @@ residual, no other change:
 | D=3 χ=16 SU (400 steps) | 0.64 after 1000 sweeps | below 1e-13 at sweep 57; at most 1.2e-14 over the last 20 of 200 sweeps |
 | D=3 χ=8 SU (100 steps) | 0.63 after 250 sweeps (best 7e-9) | 1.0e-14 after 250 sweeps |
 
-Every other sweep is the plain one, bit for bit: a dense state without
-pairs, where the plain loop already converges element-wise (the smallest
-gap measured on the non-degenerate test states was 3.1e-5), and every
-``SymmetricTensor`` environment.  On a fermionic simple-update state without
-pairs the aligned loop did not converge (element-wise 0.24, plain 1.5e-13):
-its first direction starts from intermediate corners, and there they are in
-the wrong sign basin.  So a degenerate symmetric state still does not
-converge element-wise.
+A symmetric environment is aligned per charge sector. On a symmetric state an
+exact pair matters only if it lies inside one charge block: the block-sparse
+SVD cannot rotate one sector into another. Measured on the D=3 χ=8 SU state
+above (U(1)-Sz, 100 steps at dt=0.05), cold start, element-wise residual:
+
+| environment | plain bond_phase loop | aligned |
+|---|---|---|
+| U(1): each pair split across the +q and -q blocks | converged, 18 sweeps (3.8e-13) | converged, 18 sweeps (3.7e-13) |
+| the same tensors relabelled to Z2 (q mod 2): each pair inside one block | not converged after 300 sweeps (0.35) | converged, 18 sweeps (3.7e-13) |
+
+Every other sweep is the plain one, bit for bit: a state without pairs, where
+the plain loop already converges element-wise (the smallest gap measured on
+the non-degenerate test states was 3.1e-5), and every fermionic environment.
+On a fermionic simple-update state without pairs the aligned loop did not
+converge (element-wise 0.24, plain 1.5e-13): its first direction starts from
+intermediate corners, and there they are in the wrong sign basin. So a
+degenerate fermionic state still does not converge element-wise (#1274).
 
 ``V`` is a gauge choice: the energy and every RDM are unchanged, and ``V``
 is computed from ``stop_gradient`` inputs and applied as a constant in the
