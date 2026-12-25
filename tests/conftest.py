@@ -371,6 +371,9 @@ _FILE_MARKERS = {
     # permuted state, so the energy check that normally catches everything
     # passes.  Small L=6 DMRG runs, a few seconds.
     "test_dmrg_phys_basis.py": "core",
+    # 1-site DMRG reaches the ground state (the R->L sweep starts at L-1).
+    # L <= 8 Heisenberg runs against exact diagonalization, a few seconds.
+    "test_dmrg_one_site_sweep.py": "core",
     # Knobs the root-implicit path accepted and then ignored (#792).  Mostly
     # config validation and one warning: milliseconds, no CTM.  The masked-
     # gradient convergence-flag test does converge one final D=2/chi=4 env

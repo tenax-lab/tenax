@@ -776,13 +776,20 @@ def dmrg(
         # Rebuild right environments from updated MPS before right-to-left sweep
         right_envs = _build_right_environments_list(mps_tensors, mpo_tensors, L, ops)
 
-        # Right-to-left sweep
-        for i in range(L - 2, -1, -1):
+        # Right-to-left sweep.  2-site DMRG updates the pairs (i, i+1) for
+        # i = L-2 .. 0.  1-site DMRG starts one site further right: the L→R
+        # sweep never optimizes site L-1 and leaves it as the orthogonality
+        # centre (it holds the last R factor), so it is not right-canonical.
+        # Starting at L-2 would build site L-2's right environment from that
+        # non-isometric tensor, and every later update would then solve the
+        # wrong eigenproblem.
+        first = L - 2 if config.two_site else L - 1
+        for i in range(first, -1, -1):
             l_env = left_envs[i]
             assert l_env is not None
-            _r2 = right_envs[i + 2]
-            r2_env = _r2 if _r2 is not None else ops.build_trivial_right_env()
             if config.two_site:
+                _r2 = right_envs[i + 2]
+                r2_env = _r2 if _r2 is not None else ops.build_trivial_right_env()
                 theta, e = ops.two_site_update(
                     mps_tensors[i],
                     mps_tensors[i + 1],
