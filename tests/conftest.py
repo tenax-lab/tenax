@@ -666,6 +666,9 @@ _FILE_MARKERS = {
     # microseconds, so it belongs in the required gate.
     "test_cython_lanczos_block_keys.py": "core",
     "test_dmrg3s.py": "algorithm",
+    # DMRG3S post-expansion and the block-sparse symmetric path (#1297):
+    # L=8 1-site sweeps against exact diagonalization, about a minute.
+    "test_dmrg3s_post_expansion.py": "algorithm",
     "test_dmrg_cython.py": "algorithm",
     "test_ipeps_config.py": "core",
     "test_pess.py": "algorithm",

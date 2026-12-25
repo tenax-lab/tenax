@@ -133,12 +133,19 @@ class DMRGConfig:
                             to escape local minima. Requires ``two_site=False``.
         mixing_factor:      Mixing strength α for DMRG3S expansion (Hubig 2015).
                             Ignored when ``hybrid_mixing=True``.
-        expansion_num_extra: Number of extra expansion states Δ beyond the kept
-                            χ states. Default 0 means Δ = int(0.1 * χ).
-        hybrid_mixing:      If True (default), use adaptive √(ε_trunc) scaling
-                            instead of fixed α. The expansion is weighted by the
-                            truncation error, giving strong mixing when needed
-                            and vanishing mixing at convergence.
+        expansion_num_extra: Number of expansion states Δ that each
+                            ``hybrid_mixing`` step adds. Default 0 means
+                            Δ = max(1, χ // 10).
+        hybrid_mixing:      If True (default), use McCulloch post-expansion
+                            instead of fixed α: after each local solve, keep
+                            the site's largest states and add the Δ strongest
+                            directions of the expansion tensor outside them,
+                            at zero weight, for the next solve to fill.  A
+                            bond holds up to ``max_bond_dim + Δ`` states
+                            during the sweeps; the last sweep adds none, so
+                            the returned MPS is within ``max_bond_dim``.  Dense
+                            and symmetric paths run the same algorithm; the
+                            symmetric one stays block-sparse.
         numpy_blockwise:    Use numpy-only path for symmetric DMRG (no JAX
                             overhead). Default True. Set False to use the
                             original JAX-backed symmetric path.
@@ -642,9 +649,18 @@ def dmrg(
         energies_per_sweep.append(energy)
 
     _current_alpha = config.mixing_factor if config.subspace_expansion else 0.0
+    # Post-expansion lets a bond hold max_bond_dim + Delta states during the
+    # sweeps.  The R->L half visits every bond, so on the last sweep it adds
+    # none and the returned MPS is within max_bond_dim; on early convergence
+    # one closing sweep (adding nothing) does the same.
+    _post = config.subspace_expansion and config.hybrid_mixing and not config.two_site
+    _closing = False
 
     for sweep in range(config.num_sweeps if L > 1 else 0):
         prev_energy = energy
+        _was_closing = _closing
+        _grow_ltr = not _closing
+        _grow_rtl = not _closing and sweep < config.num_sweeps - 1
 
         # Rebuild left environments from updated MPS before left-to-right sweep
         if sweep > 0:
@@ -693,29 +709,23 @@ def dmrg(
 
                 if config.subspace_expansion and i < L - 1:
                     if use_symmetric:
-                        from tenax.algorithms.dmrg3s import (
-                            expand_and_truncate_symmetric,
-                        )
-
-                        mps_tensors[i], mps_tensors[i + 1] = (
-                            expand_and_truncate_symmetric(
-                                new_site,
-                                mps_tensors[i + 1],
-                                l_env,
-                                mpo_tensors[i],
-                                alpha=_current_alpha,
-                                max_bond_dim=config.max_bond_dim,
-                                direction="left_to_right",
-                                svd_trunc_err=config.svd_trunc_err,
-                            )
+                        mps_tensors[i], mps_tensors[i + 1] = _expand_symmetric(
+                            new_site,
+                            mps_tensors[i + 1],
+                            l_env,
+                            mpo_tensors[i],
+                            config,
+                            _current_alpha,
+                            "left_to_right",
+                            _grow_ltr,
                         )
                     else:
                         if config.hybrid_mixing:
                             from tenax.algorithms.dmrg3s import (
-                                expand_and_truncate_hybrid,
+                                post_expand_dense,
                             )
 
-                            A_arr, B_arr = expand_and_truncate_hybrid(
+                            A_arr, B_arr = post_expand_dense(
                                 new_site.todense(),
                                 mps_tensors[i + 1].todense(),
                                 l_env,
@@ -723,8 +733,8 @@ def dmrg(
                                 max_bond_dim=config.max_bond_dim,
                                 direction="left_to_right",
                                 num_extra=config.expansion_num_extra,
-                                hybrid=True,
                                 svd_trunc_err=config.svd_trunc_err,
+                                grow=_grow_ltr,
                             )
                         else:
                             from tenax.algorithms.dmrg3s import (
@@ -823,29 +833,23 @@ def dmrg(
 
                 if config.subspace_expansion and i > 0:
                     if use_symmetric:
-                        from tenax.algorithms.dmrg3s import (
-                            expand_and_truncate_symmetric,
-                        )
-
-                        mps_tensors[i], mps_tensors[i - 1] = (
-                            expand_and_truncate_symmetric(
-                                new_site,
-                                mps_tensors[i - 1],
-                                r1_env,
-                                mpo_tensors[i],
-                                alpha=_current_alpha,
-                                max_bond_dim=config.max_bond_dim,
-                                direction="right_to_left",
-                                svd_trunc_err=config.svd_trunc_err,
-                            )
+                        mps_tensors[i], mps_tensors[i - 1] = _expand_symmetric(
+                            new_site,
+                            mps_tensors[i - 1],
+                            r1_env,
+                            mpo_tensors[i],
+                            config,
+                            _current_alpha,
+                            "right_to_left",
+                            _grow_rtl,
                         )
                     else:
                         if config.hybrid_mixing:
                             from tenax.algorithms.dmrg3s import (
-                                expand_and_truncate_hybrid,
+                                post_expand_dense,
                             )
 
-                            B_arr, A_arr = expand_and_truncate_hybrid(
+                            B_arr, A_arr = post_expand_dense(
                                 new_site.todense(),
                                 mps_tensors[i - 1].todense(),
                                 r1_env,
@@ -853,8 +857,8 @@ def dmrg(
                                 max_bond_dim=config.max_bond_dim,
                                 direction="right_to_left",
                                 num_extra=config.expansion_num_extra,
-                                hybrid=True,
                                 svd_trunc_err=config.svd_trunc_err,
+                                grow=_grow_rtl,
                             )
                         else:
                             from tenax.algorithms.dmrg3s import (
@@ -923,11 +927,17 @@ def dmrg(
                     f"{config.target_charge} (canonical representative {want})."
                 )
 
+        if _was_closing:
+            break
+
         # Check convergence
         if sweep > 0 and abs(energy - prev_energy) < config.convergence_tol:
             converged = True
             if config.verbose:
                 print(f"Converged at sweep {sweep + 1}")
+            if _post and _grow_rtl:
+                _closing = True  # one more sweep, adding no states
+                continue
             break
 
     # Build result MPS as FiniteMPS.
@@ -1299,6 +1309,37 @@ def _one_site_update(
     site_opt_dense = site_opt_flat.reshape(site_shape)
     site_opt = DenseTensor(site_opt_dense, site.indices)
     return site_opt, energy
+
+
+def _expand_symmetric(site, neighbor, env, mpo, config, alpha, direction, grow):
+    """Symmetric DMRG3S step: post-expansion or fixed-alpha, block-sparse."""
+    from tenax.algorithms.dmrg3s import (
+        expand_and_truncate_symmetric,
+        post_expand_symmetric,
+    )
+
+    if config.hybrid_mixing:
+        return post_expand_symmetric(
+            site,
+            neighbor,
+            env,
+            mpo,
+            max_bond_dim=config.max_bond_dim,
+            direction=direction,
+            num_extra=config.expansion_num_extra,
+            svd_trunc_err=config.svd_trunc_err,
+            grow=grow,
+        )
+    return expand_and_truncate_symmetric(
+        site,
+        neighbor,
+        env,
+        mpo,
+        alpha=alpha,
+        max_bond_dim=config.max_bond_dim,
+        direction=direction,
+        svd_trunc_err=config.svd_trunc_err,
+    )
 
 
 def _lanczos_solve(

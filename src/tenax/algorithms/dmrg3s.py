@@ -98,6 +98,11 @@ def expand_and_truncate_dense(
         ``(new_site, new_neighbor)`` as JAX arrays with matching bond dims.
     """
     P = build_expansion_tensor_dense(env, site, mpo, alpha, direction)
+    # The bond cannot usefully exceed what the neighbor carries on its far side.
+    if direction == "left_to_right":
+        max_bond_dim = min(max_bond_dim, neighbor.shape[1] * neighbor.shape[2])
+    else:
+        max_bond_dim = min(max_bond_dim, neighbor.shape[0] * neighbor.shape[1])
 
     if direction == "left_to_right":
         expanded = jnp.concatenate([site, P], axis=-1)
@@ -143,189 +148,6 @@ def expand_and_truncate_dense(
             axis=-1,
         )
         new_A = jnp.einsum("apj,jk->apk", A_padded, remainder)
-        return B, new_A
-
-
-def expand_and_truncate_hybrid(
-    site: jax.Array,
-    neighbor: jax.Array,
-    env: Tensor,
-    mpo: Tensor,
-    max_bond_dim: int,
-    direction: str,
-    num_extra: int = 0,
-    hybrid: bool = True,
-    svd_trunc_err: float | None = None,
-) -> tuple[jax.Array, jax.Array]:
-    """Improved post-expansion: null-space projection + adaptive mixing.
-
-    Based on the MPToolkit algorithm (McCulloch):
-      1. Build expansion P = env·M·W (full strength, no α scaling)
-      2. SVD of site → kept space + null space
-      3. Project P into the null space of the kept left singular vectors
-      4. QR-orthogonalize the null-space projection
-      5. Hybrid mode: scale by √(ε_trunc)/‖P_null‖, concatenate with site,
-         re-SVD → keep χ states (smoothly mixed)
-      6. Direct mode: keep χ + Δ states (extra expansion directions seeded
-         with zero amplitude, optimized in next sweep)
-
-    Args:
-        site:          3D JAX array of the optimized site tensor.
-        neighbor:      3D JAX array of the neighbor site tensor.
-        env:           Left env (L→R) or right env (R→L).
-        mpo:           MPO site tensor.
-        max_bond_dim:  Maximum kept bond dimension χ.
-        direction:     ``"left_to_right"`` or ``"right_to_left"``.
-        num_extra:     Number of extra expansion states Δ. 0 = auto (10% of χ).
-        hybrid:        If True, use √(ε_trunc) scaling + re-SVD (smooth mixing).
-                       If False, keep χ + Δ states (direct expansion).
-        svd_trunc_err: Optional max truncation error threshold.
-
-    Returns:
-        ``(new_site, new_neighbor)`` as JAX arrays with matching bond dims.
-    """
-    # Build expansion tensor at full strength (no α scaling)
-    P = build_expansion_tensor_dense(env, site, mpo, alpha=1.0, direction=direction)
-
-    if num_extra <= 0:
-        num_extra = max(1, max_bond_dim // 10)
-
-    if direction == "left_to_right":
-        return _hybrid_ltr(
-            site, neighbor, P, max_bond_dim, num_extra, hybrid, svd_trunc_err
-        )
-    else:
-        return _hybrid_rtl(
-            site, neighbor, P, max_bond_dim, num_extra, hybrid, svd_trunc_err
-        )
-
-
-def _hybrid_ltr(site, neighbor, P, max_bond_dim, num_extra, hybrid, svd_trunc_err):
-    """L→R hybrid expansion: expand right bond."""
-    chi_l, d, chi_r = site.shape
-    M_mat = site.reshape(chi_l * d, chi_r)
-
-    # Full SVD of site tensor
-    U, S, Vh = _dense_svd(M_mat, full_matrices=False)
-
-    # Truncate to χ, compute truncation error
-    k = _truncation_bond_dim(S, max_bond_dim, svd_trunc_err)
-    total_sq = float(jnp.sum(S**2))
-    trunc_sq = float(jnp.sum(S[k:] ** 2)) if len(S) > k else 0.0
-    trunc_err = trunc_sq / total_sq if total_sq > 0 else 0.0
-
-    # Project expansion into null space of kept left singular vectors
-    UKeep = U[:, :k]
-    P_mat = P.reshape(chi_l * d, -1)
-    P_null = P_mat - UKeep @ (UKeep.conj().T @ P_mat)
-
-    # QR-orthogonalize the null-space projection.
-    # Always keep num_extra directions even if some have zero weight —
-    # they may gain weight in future sweeps and are needed for bond growth.
-    Q_null, _ = jnp.linalg.qr(P_null)
-    n_extra = min(num_extra, Q_null.shape[1])
-    Q_extra = Q_null[:, :n_extra]
-
-    if hybrid:
-        # Scale expansion by sqrt(truncation error) — adaptive mixing
-        norm_extra = float(jnp.linalg.norm(Q_extra))
-        if norm_extra > 1e-15 and trunc_err > 0:
-            Q_scaled = Q_extra * (jnp.sqrt(trunc_err) / norm_extra)
-        else:
-            Q_scaled = Q_extra * 0.0
-
-        # Concatenate [M | Q_scaled] and re-SVD to smoothly mix
-        expanded = jnp.concatenate([M_mat, Q_scaled], axis=1)
-        U2, S2, Vh2 = _dense_svd(expanded, full_matrices=False)
-        k2 = _truncation_bond_dim(S2, max_bond_dim, svd_trunc_err)
-        A = U2[:, :k2].reshape(chi_l, d, k2)
-        remainder = jnp.diag(S2[:k2]) @ Vh2[:k2, :]
-
-        # Zero-pad neighbor to match expanded right bond
-        pad_rows = expanded.shape[1] - chi_r
-        B_padded = jnp.concatenate(
-            [
-                neighbor,
-                jnp.zeros((pad_rows,) + neighbor.shape[1:], dtype=neighbor.dtype),
-            ],
-            axis=0,
-        )
-        new_B = jnp.einsum("ij,jqf->iqf", remainder, B_padded)
-        return A, new_B
-    else:
-        # Direct expansion: keep χ + Δ states
-        # The extra directions are seeded from the null-space projection
-        U_expanded = jnp.concatenate([UKeep, Q_extra], axis=1)
-        total_k = k + n_extra
-        A = U_expanded.reshape(chi_l, d, total_k)
-
-        # Project site into expanded basis → remainder for neighbor
-        # Kept columns: U_Keep.T @ M_mat = diag(S[:k]) @ Vh[:k,:]
-        # Extra columns: Q_extra.T @ M_mat ≈ 0 (null space)
-        remainder = U_expanded.conj().T @ M_mat  # (total_k, chi_r)
-        new_B = jnp.einsum("ij,jqf->iqf", remainder, neighbor)
-        return A, new_B
-
-
-def _hybrid_rtl(site, neighbor, P, max_bond_dim, num_extra, hybrid, svd_trunc_err):
-    """R→L hybrid expansion: expand left bond."""
-    chi_l, d, chi_r = site.shape
-    M_mat = site.reshape(chi_l, d * chi_r)
-
-    # Full SVD of site tensor
-    U, S, Vh = _dense_svd(M_mat, full_matrices=False)
-
-    # Truncate, compute truncation error
-    k = _truncation_bond_dim(S, max_bond_dim, svd_trunc_err)
-    total_sq = float(jnp.sum(S**2))
-    trunc_sq = float(jnp.sum(S[k:] ** 2)) if len(S) > k else 0.0
-    trunc_err = trunc_sq / total_sq if total_sq > 0 else 0.0
-
-    # Project expansion into null space of kept right singular vectors
-    VhKeep = Vh[:k, :]
-    P_mat = P.reshape(-1, d * chi_r)
-    P_null = P_mat - P_mat @ VhKeep.conj().T @ VhKeep
-
-    # QR-orthogonalize (transpose to get row-space orthogonalization).
-    # Always keep num_extra directions even if some have zero weight.
-    Q_null_T, _ = jnp.linalg.qr(P_null.T)
-    Q_null = Q_null_T.T  # rows are orthonormal expansion directions
-    n_extra = min(num_extra, Q_null.shape[0])
-    Q_extra = Q_null[:n_extra, :]
-
-    if hybrid:
-        norm_extra = float(jnp.linalg.norm(Q_extra))
-        if norm_extra > 1e-15 and trunc_err > 0:
-            Q_scaled = Q_extra * (jnp.sqrt(trunc_err) / norm_extra)
-        else:
-            Q_scaled = Q_extra * 0.0
-
-        # Concatenate [Q_scaled; M] along left bond (rows) and re-SVD
-        expanded = jnp.concatenate([Q_scaled, M_mat], axis=0)
-        U2, S2, Vh2 = _dense_svd(expanded, full_matrices=False)
-        k2 = _truncation_bond_dim(S2, max_bond_dim, svd_trunc_err)
-        B = Vh2[:k2, :].reshape(k2, d, chi_r)
-        remainder = U2[:, :k2] @ jnp.diag(S2[:k2])
-
-        # Zero-pad neighbor: [0 | A] along right bond
-        pad_cols = expanded.shape[0] - chi_l
-        A_padded = jnp.concatenate(
-            [
-                jnp.zeros(neighbor.shape[:-1] + (pad_cols,), dtype=neighbor.dtype),
-                neighbor,
-            ],
-            axis=-1,
-        )
-        new_A = jnp.einsum("apj,jk->apk", A_padded, remainder)
-        return B, new_A
-    else:
-        # Direct expansion: keep χ + Δ states
-        Vh_expanded = jnp.concatenate([VhKeep, Q_extra], axis=0)
-        total_k = k + n_extra
-        B = Vh_expanded.reshape(total_k, d, chi_r)
-
-        remainder = M_mat @ Vh_expanded.conj().T  # (chi_l, total_k)
-        new_A = jnp.einsum("apj,jk->apk", neighbor, remainder)
         return B, new_A
 
 
@@ -391,8 +213,260 @@ def _truncation_bond_dim(
 
 
 # ------------------------------------------------------------------ #
-# Symmetric (SymmetricTensor) DMRG3S expansion                        #
+# Post-expansion (``hybrid_mixing=True``), dense                      #
 # ------------------------------------------------------------------ #
+
+
+def default_num_extra(max_bond_dim: int, num_extra: int) -> int:
+    """Number of expansion states Delta for a post-expansion step.
+
+    ``num_extra <= 0`` means auto: 10% of ``max_bond_dim``, at least 1.
+    """
+    if num_extra <= 0:
+        return max(1, max_bond_dim // 10)
+    return num_extra
+
+
+def _kept_dim(s_full, max_bond_dim, svd_trunc_err) -> int:
+    """Kept states: the ``max_bond_dim`` / ``svd_trunc_err`` / rank cut."""
+    s_sorted = np.sort(np.abs(np.asarray(s_full)))[::-1]
+    return _truncation_bond_dim(jnp.asarray(s_sorted), max_bond_dim, svd_trunc_err)
+
+
+def _null_tol(P_norm: float) -> float:
+    """Singular values of the null-space projection below this are dropped."""
+    return 1e-12 * P_norm
+
+
+def post_expand_dense(
+    site: jax.Array,
+    neighbor: jax.Array,
+    env: Tensor | jax.Array,
+    mpo: Tensor | jax.Array,
+    max_bond_dim: int,
+    direction: str,
+    num_extra: int = 0,
+    svd_trunc_err: float | None = None,
+    grow: bool = True,
+) -> tuple[jax.Array, jax.Array]:
+    """McCulloch post-expansion of a 1-site DMRG bond (dense arrays).
+
+    1. SVD the optimized site across the bond being expanded and keep
+       ``k`` states: the usual cut (``max_bond_dim``, ``svd_trunc_err``,
+       numerical rank).
+    2. Build the expansion tensor ``P = env . M . W`` and project it off the
+       whole range of ``M`` (its numerical rank), not only the ``k`` kept
+       states: ``P`` overlaps ``range(M)`` strongly, so at a full bond the
+       strongest directions outside the kept states would be ``M``'s own
+       dropped states, and nothing new would be added.
+    3. Add the ``Delta`` strongest directions of that projection (an SVD,
+       not a QR, so the choice does not depend on column order) to the kept
+       states, at zero weight.  Directions with no weight are not added.
+    4. The site becomes the isometry ``A = [U_k | Q]``; the neighbor absorbs
+       ``A^dagger M``.  The next local solve gives the new states their weight.
+
+    During the sweeps a bond holds up to ``max_bond_dim + Delta`` states;
+    the next SVD across it cuts it back to ``max_bond_dim`` after the local
+    solve has weighted the new states.  ``grow=False`` adds nothing, so a
+    final sweep with it leaves every bond within ``max_bond_dim``.
+
+    Args:
+        site:          3D array, the optimized site ``(chi_l, d, chi_r)``.
+        neighbor:      3D array, the next site in the sweep direction.
+        env:           Left env (L->R) or right env (R->L).
+        mpo:           MPO site tensor.
+        max_bond_dim:  Bond-dimension cap after expansion.
+        direction:     ``"left_to_right"`` or ``"right_to_left"``.
+        num_extra:     Delta; ``<= 0`` means auto (:func:`default_num_extra`).
+        svd_trunc_err: Optional truncation-error cut for the kept states.
+        grow:          ``False`` adds no state (the closing sweep).
+
+    Returns:
+        ``(new_site, new_neighbor)``.
+    """
+    n_extra = default_num_extra(max_bond_dim, num_extra) if grow else 0
+    P = build_expansion_tensor_dense(env, site, mpo, alpha=1.0, direction=direction)
+    chi_l, d, chi_r = site.shape
+    ltr = direction == "left_to_right"
+    # Work on the matrix whose columns span the expanded bond's other side.
+    M_mat = site.reshape(chi_l * d, chi_r) if ltr else site.reshape(chi_l, d * chi_r).T
+    P_mat = P.reshape(chi_l * d, -1) if ltr else P.reshape(-1, d * chi_r).T
+
+    U, S, _ = _dense_svd(M_mat, full_matrices=False)
+    k = _kept_dim(S, max_bond_dim, svd_trunc_err)
+    U_k = U[:, :k]
+    # Project P off the site's whole range, not only the kept states: P
+    # overlaps range(M) strongly, so at a full bond its strongest directions
+    # outside U_k would be M's own dropped states, and nothing new is added.
+    rank = _truncation_bond_dim(S, len(S), None)
+    U_r = U[:, :rank]
+
+    # A bond state the neighbor cannot carry (beyond its other-side
+    # dimension) only adds an empty state, so the room stops there too.
+    other = (
+        neighbor.shape[1] * neighbor.shape[2]
+        if ltr
+        else neighbor.shape[0] * neighbor.shape[1]
+    )
+    room = min(n_extra, other - k)
+    if room > 0:
+        P_null = P_mat - U_r @ (U_r.conj().T @ P_mat)
+        Q, Sq, _ = _dense_svd(P_null, full_matrices=False)
+        tol = _null_tol(float(jnp.linalg.norm(P_mat)))
+        n = int(min(room, int(jnp.sum(Sq > tol))))
+        A = jnp.concatenate([U_k, Q[:, :n]], axis=1) if n > 0 else U_k
+    else:
+        A = U_k
+
+    R = A.conj().T @ M_mat  # (k + n, chi_r) for L->R, (k + n, chi_l) for R->L
+    kk = A.shape[1]
+    if ltr:
+        return A.reshape(chi_l, d, kk), jnp.einsum("ij,jqf->iqf", R, neighbor)
+    return A.T.reshape(kk, d, chi_r), jnp.einsum("apj,kj->apk", neighbor, R)
+
+
+# ------------------------------------------------------------------ #
+# Symmetric (SymmetricTensor) DMRG3S expansion, block-sparse          #
+# ------------------------------------------------------------------ #
+
+
+def _as_symmetric(t):
+    """A ``SymmetricTensor`` view of a numpy-path ``BlockArray``."""
+    from tenax.core._block_array import BlockArray, ba_to_symmetric
+
+    return ba_to_symmetric(t) if isinstance(t, BlockArray) else t
+
+
+def _direct_sum(a: SymmetricTensor, b: SymmetricTensor, axis: int, label):
+    """Direct sum of two tensors along one leg; every other leg must match.
+
+    The new leg lists ``a``'s states, then ``b``'s.  Within each charge sector
+    the j-th state is the j-th occurrence of that charge in the leg's charges,
+    so concatenating the charges and concatenating each sector's blocks
+    describe the same basis.
+    """
+    ia, ib = a.indices[axis], b.indices[axis]
+    if ia.flow != ib.flow:
+        raise ValueError("_direct_sum: the two legs have opposite flows")
+    for j in range(a.ndim):
+        if j == axis:
+            continue
+        ja, jb = a.indices[j], b.indices[j]
+        if ja.flow != jb.flow or not np.array_equal(ja.charges, jb.charges):
+            raise ValueError(f"_direct_sum: leg {j} differs between the two tensors")
+    combined = TensorIndex.from_charges(
+        ia.symmetry,
+        np.concatenate([np.asarray(ia.charges), np.asarray(ib.charges)]),
+        ia.flow,
+        label=label,
+    )
+    dtype = jnp.result_type(a.dtype, b.dtype)
+    ab, bb = a.blocks, b.blocks
+
+    def _shape(t, key):
+        return tuple(int(t.indices[j].multiplicity(key[j])) for j in range(t.ndim))
+
+    blocks = {}
+    for key in list(ab) + [k for k in bb if k not in ab]:
+        xa = ab.get(key)
+        xb = bb.get(key)
+        xa = jnp.zeros(_shape(a, key), dtype) if xa is None else xa.astype(dtype)
+        xb = jnp.zeros(_shape(b, key), dtype) if xb is None else xb.astype(dtype)
+        blocks[key] = jnp.concatenate([xa, xb], axis=axis)
+    indices = a.indices[:axis] + (combined,) + a.indices[axis + 1 :]
+    return SymmetricTensor(blocks, indices)
+
+
+def _svd_rank_capped(T, left, right, label, max_dim, svd_trunc_err):
+    """Block-sparse SVD that keeps ``_kept_dim`` states (drops zero values).
+
+    ``tenax.linalg.svd`` keeps up to ``max_singular_values`` even when they
+    are zero, which grows the bond with empty states (a first bond of 12 at
+    d=2).  The kept count follows the dense rule instead.
+    """
+    from tenax.linalg import svd as _svd
+
+    U, s, Vh, s_full = _svd(T, left, right, new_bond_label=label)
+    k = _kept_dim(s_full, max_dim, svd_trunc_err)
+    if k < len(s):
+        U, s, Vh, _ = _svd(T, left, right, new_bond_label=label, max_singular_values=k)
+    return U, s, Vh
+
+
+def _expansion_tensor_symmetric(site, env, mpo, direction):
+    """``P = env . M . W`` with the expanded bond fused, in the site's basis.
+
+    The 1-site matvec writes ``H_eff v`` back with the site's own indices;
+    ``P`` is the same contraction without the far environment, so its legs
+    are the site's legs plus the MPO bond leg the far environment would have
+    contracted.  That leg takes the opposite flow (it stands where the ket's
+    environment leg would be).  The constructor checks charge conservation,
+    so a wrong assignment raises rather than dropping blocks.  The two free
+    legs are then fused into the expanded bond with the site's bond flow.
+    """
+    from tenax.algorithms._tensor_utils import fuse_indices
+
+    _blockwise_contract = importlib.import_module(
+        "tenax.algorithms.dmrg"
+    )._blockwise_contract
+    if direction == "left_to_right":
+        out = (
+            site.indices[0],
+            site.indices[1],
+            mpo.indices[3].flip_flow(),
+            site.indices[2],
+        )
+        P4 = _blockwise_contract(
+            [env, site, mpo], "abc,apd,bpxe->cxed", output_indices=out
+        )
+        fuse_at, bond = (2, 3), site.indices[2]
+    else:
+        out = (
+            mpo.indices[0].flip_flow(),
+            site.indices[0],
+            site.indices[1],
+            site.indices[2],
+        )
+        P4 = _blockwise_contract(
+            [site, mpo, env], "apd,bpxe,def->baxf", output_indices=out
+        )
+        fuse_at, bond = (0, 1), site.indices[0]
+    P4 = SymmetricTensor(dict(P4.blocks), out)  # validates conservation
+    return fuse_indices(P4, fuse_at[0], fuse_at[1], bond.label, bond.flow)
+
+
+def _absorb(site, neighbor, A, direction):
+    """Neighbor absorbs ``A^dagger M``; relabel the bond to the MPS label.
+
+    ``A`` is an isometry on the expanded bond (labels: site legs, bond).  The
+    contracted pairs follow the environment convention: a ket leg against its
+    ``bar()`` (flipped flow, same charges).
+    """
+    _blockwise_contract = importlib.import_module(
+        "tenax.algorithms.dmrg"
+    )._blockwise_contract
+    Ab = A.bar()
+    if direction == "left_to_right":
+        R = _blockwise_contract(
+            [Ab, site], "lpb,lpr->br", output_indices=(Ab.indices[2], site.indices[2])
+        )
+        new_n = _blockwise_contract(
+            [R, neighbor],
+            "br,rqs->bqs",
+            output_indices=(Ab.indices[2], neighbor.indices[1], neighbor.indices[2]),
+        )
+        A = A.relabel(A.indices[2].label, site.indices[2].label)
+        return A, new_n.relabel(new_n.indices[0].label, neighbor.indices[0].label)
+    R = _blockwise_contract(
+        [site, Ab], "lpr,bpr->lb", output_indices=(site.indices[0], Ab.indices[0])
+    )
+    new_n = _blockwise_contract(
+        [neighbor, R],
+        "aql,lb->aqb",
+        output_indices=(neighbor.indices[0], neighbor.indices[1], Ab.indices[0]),
+    )
+    A = A.relabel(A.indices[0].label, site.indices[0].label)
+    return A, new_n.relabel(new_n.indices[2].label, neighbor.indices[2].label)
 
 
 def expand_and_truncate_symmetric(
@@ -405,269 +479,130 @@ def expand_and_truncate_symmetric(
     direction: str,
     svd_trunc_err: float | None = None,
 ) -> tuple[SymmetricTensor, SymmetricTensor]:
-    """Expand and truncate for SymmetricTensor with charge-preserving SVD.
+    """Fixed-alpha DMRG3S expansion (``hybrid_mixing=False``), block-sparse.
 
-    Pipeline:
-      1. Build 4-leg expansion tensor via ``_blockwise_contract``
-      2. Fuse the two uncontracted legs via ``fuse_indices``
-      3. Concatenate ``[M | P]`` as a SymmetricTensor (dense round-trip on
-         the small site-sized tensors, with correct charge arrays)
-      4. Block-sparse SVD via ``tenax.linalg.svd`` — preserves charge sectors
-      5. Absorb singular values into the neighbor via ``contract``
-
-    The ``todense()`` calls are only on site-sized tensors (bounded by
-    ``max_bond_dim``), not on environments.
+    ``[M | alpha P]`` (L->R) or ``[alpha P ; M]`` (R->L) as a direct sum of
+    block-sparse tensors, a block-sparse SVD that honours ``max_bond_dim``,
+    ``svd_trunc_err`` and the numerical rank, and the neighbor absorbs
+    ``A^dagger M``.  No step makes a tensor dense.
     """
-    from tenax.algorithms._tensor_utils import fuse_indices
-    from tenax.contraction.contractor import contract
-    from tenax.linalg import svd as _linalg_svd
+    site, neighbor = _as_symmetric(site), _as_symmetric(neighbor)
+    env, mpo = _as_symmetric(env), _as_symmetric(mpo)
+    P = _expansion_tensor_symmetric(site, env, mpo, direction) * alpha
+    bond = "_dmrg3s_bond"
+    nd = [ix.dim for ix in neighbor.indices]
+    far = nd[1] * nd[2] if direction == "left_to_right" else nd[0] * nd[1]
+    max_bond_dim = min(max_bond_dim, far)
+    if direction == "left_to_right":
+        lab = site.indices[2].label
+        expanded = _direct_sum(site, P, 2, lab)
+        A, _, _ = _svd_rank_capped(
+            expanded,
+            [site.indices[0].label, site.indices[1].label],
+            [lab],
+            bond,
+            max_bond_dim,
+            svd_trunc_err,
+        )
+    else:
+        lab = site.indices[0].label
+        expanded = _direct_sum(P, site, 0, lab)
+        _, _, A = _svd_rank_capped(
+            expanded,
+            [lab],
+            [site.indices[1].label, site.indices[2].label],
+            bond,
+            max_bond_dim,
+            svd_trunc_err,
+        )
+    # The neighbor absorbs A^dagger M.  The P half of the expanded bond
+    # meets the neighbor's zero padding, so only M contributes.
+    return _absorb(site, neighbor, A, direction)
 
+
+def post_expand_symmetric(
+    site: SymmetricTensor,
+    neighbor: SymmetricTensor,
+    env: SymmetricTensor,
+    mpo: SymmetricTensor,
+    max_bond_dim: int,
+    direction: str,
+    num_extra: int = 0,
+    svd_trunc_err: float | None = None,
+    grow: bool = True,
+) -> tuple[SymmetricTensor, SymmetricTensor]:
+    """McCulloch post-expansion (``hybrid_mixing=True``), block-sparse.
+
+    The algorithm of :func:`post_expand_dense`, with block-sparse SVDs,
+    projections and a direct sum.  The ``Delta`` new states are ranked
+    across charge sectors, so the expansion can open a sector the site did
+    not have.
+    """
     _blockwise_contract = importlib.import_module(
         "tenax.algorithms.dmrg"
     )._blockwise_contract
+    site, neighbor = _as_symmetric(site), _as_symmetric(neighbor)
+    env, mpo = _as_symmetric(env), _as_symmetric(mpo)
+    n_extra = default_num_extra(max_bond_dim, num_extra) if grow else 0
+    P = _expansion_tensor_symmetric(site, env, mpo, direction)
+    ltr = direction == "left_to_right"
+    l0, l1, l2 = (ix.label for ix in site.indices)
+    kb, qb = "_dmrg3s_keep", "_dmrg3s_new"
+    left, right = ([l0, l1], [l2]) if ltr else ([l0], [l1, l2])
+    bond_ax = 2 if ltr else 0
 
-    if direction == "left_to_right":
-        return _expand_truncate_sym_ltr(
-            site,
-            neighbor,
-            env,
-            mpo,
-            alpha,
-            max_bond_dim,
-            svd_trunc_err,
-            fuse_indices,
-            _blockwise_contract,
-            contract,
-            _linalg_svd,
-        )
-    else:
-        return _expand_truncate_sym_rtl(
-            site,
-            neighbor,
-            env,
-            mpo,
-            alpha,
-            max_bond_dim,
-            svd_trunc_err,
-            fuse_indices,
-            _blockwise_contract,
-            contract,
-            _linalg_svd,
-        )
+    def _basis(max_dim, err):
+        U, _, Vh = _svd_rank_capped(site, left, right, kb, max_dim, err)
+        return U if ltr else Vh  # (l, p, kb) or (kb, p, r)
 
+    # The whole numerical range of M, then the kept states inside it.  P is
+    # projected off the whole range (see post_expand_dense).
+    full = _basis(10**9, None)
+    K = _basis(max_bond_dim, svd_trunc_err)
+    if K.indices[bond_ax].dim == full.indices[bond_ax].dim:
+        K = full
+    k = K.indices[bond_ax].dim
+    nd = [ix.dim for ix in neighbor.indices]
+    other = nd[1] * nd[2] if ltr else nd[0] * nd[1]
+    room = min(n_extra, other - k)
+    A = K
+    if room > 0:
+        Fb = full.bar()
+        if ltr:
+            X = _blockwise_contract(
+                [Fb, P], "lpb,lpr->br", output_indices=(Fb.indices[2], P.indices[2])
+            )
+            proj = _blockwise_contract(
+                [full, X], "lpb,br->lpr", output_indices=P.indices
+            )
+        else:
+            X = _blockwise_contract(
+                [P, Fb], "lpr,bpr->lb", output_indices=(P.indices[0], Fb.indices[0])
+            )
+            proj = _blockwise_contract(
+                [X, full], "lb,bpr->lpr", output_indices=P.indices
+            )
+        P_null = P - proj
+        from tenax.linalg import svd as _svd
 
-def _expand_truncate_sym_ltr(
-    site,
-    neighbor,
-    env,
-    mpo,
-    alpha,
-    max_bond_dim,
-    svd_trunc_err,
-    fuse_indices,
-    _blockwise_contract,
-    contract,
-    _linalg_svd,
-):
-    """L→R symmetric expansion: expand right bond of site."""
-    # Step 1: Build 4-leg expansion tensor P[c, x, e, d]
-    # Using the 1-site matvec einsum minus right env:
-    #   L[a,b,c] M[a,p,d] W[b,p,x,e] → P[c,x,e,d]
-    output_indices_4leg = (
-        env.indices[2],  # c: virt_bra from left env
-        mpo.indices[2],  # x: phys_bra from MPO
-        mpo.indices[3],  # e: mpo_right
-        site.indices[2],  # d: virt_right from site
-    )
-    P4 = _blockwise_contract(
-        [env, site, mpo],
-        "abc,apd,bpxe->cxed",
-        output_indices=output_indices_4leg,
-    )
-    P4 = P4 * alpha
-
-    # Step 2: Fuse (e, d) → single expanded right bond
-    bond_label = site.indices[2].label
-    bond_flow = site.indices[2].flow
-    P3 = fuse_indices(P4, 2, 3, bond_label, bond_flow)
-
-    # Step 3: Concatenate [M | P] along right bond as SymmetricTensor
-    M_dense = site.todense()
-    P_dense = P3.todense()
-    expanded_dense = jnp.concatenate([M_dense, P_dense], axis=-1)
-
-    # Build combined right-bond charges
-    orig_charges = np.asarray(site.indices[2].charges)
-    exp_charges = np.asarray(P3.indices[2].charges)
-    combined_charges = np.concatenate([orig_charges, exp_charges])
-    combined_right_idx = TensorIndex.from_charges(
-        symmetry=site.indices[2].symmetry,
-        charges=combined_charges,
-        flow=site.indices[2].flow,
-        label=site.indices[2].label,
-    )
-    expanded_indices = site.indices[:2] + (combined_right_idx,)
-    expanded = SymmetricTensor.from_dense(
-        expanded_dense, expanded_indices, tol=float("inf")
-    )
-
-    # Step 4: Block-sparse SVD
-    left_labels = [site.indices[0].label, site.indices[1].label]
-    right_labels = [combined_right_idx.label]
-    svd_bond = "_dmrg3s_bond"
-    A, s, Vh, _ = _linalg_svd(
-        expanded,
-        left_labels,
-        right_labels,
-        new_bond_label=svd_bond,
-        max_singular_values=max_bond_dim,
-    )
-
-    # Step 5: Absorb s into Vh directly (scale rows by singular values)
-    # Avoid label collision from s_diag by absorbing s into Vh's dense data
-    Vh_data = Vh.todense()
-    sVh_data = (
-        s[:, None] * Vh_data
-        if Vh_data.ndim == 2
-        else jnp.einsum("i,i...->i...", s, Vh_data)
-    )
-    sVh = SymmetricTensor.from_dense(sVh_data, Vh.indices, tol=float("inf"))
-
-    # Zero-pad neighbor's left bond to match expanded right bond,
-    # then contract with sVh
-    neigh_dense = neighbor.todense()
-    chi_r_orig = site.todense().shape[-1]
-    pad_rows = expanded_dense.shape[-1] - chi_r_orig
-    B_padded_dense = jnp.concatenate(
-        [
-            neigh_dense,
-            jnp.zeros((pad_rows,) + neigh_dense.shape[1:], dtype=neigh_dense.dtype),
-        ],
-        axis=0,
-    )
-    # Build SymmetricTensor for padded neighbor
-    padded_left_idx = TensorIndex.from_charges(
-        symmetry=combined_right_idx.symmetry,
-        charges=combined_charges,
-        flow=neighbor.indices[0].flow,
-        label=neighbor.indices[0].label,
-    )
-    padded_neigh_indices = (padded_left_idx,) + neighbor.indices[1:]
-    B_padded = SymmetricTensor.from_dense(
-        B_padded_dense, padded_neigh_indices, tol=float("inf")
-    )
-
-    new_neighbor = contract(sVh, B_padded)
-
-    # Relabel the SVD bond to the original MPS bond label
-    orig_bond_label = site.indices[2].label
-    A = A.relabel(svd_bond, orig_bond_label)
-    new_neighbor = new_neighbor.relabel(svd_bond, neighbor.indices[0].label)
-
-    return A, new_neighbor
-
-
-def _expand_truncate_sym_rtl(
-    site,
-    neighbor,
-    env,
-    mpo,
-    alpha,
-    max_bond_dim,
-    svd_trunc_err,
-    fuse_indices,
-    _blockwise_contract,
-    contract,
-    _linalg_svd,
-):
-    """R→L symmetric expansion: expand left bond of site."""
-    # Step 1: Build 4-leg expansion tensor P[b, a, x, f]
-    #   M[a,p,d] W[b,p,x,e] R[d,e,f] → P[b,a,x,f]
-    output_indices_4leg = (
-        mpo.indices[0],  # b: mpo_left
-        site.indices[0],  # a: virt_left from site
-        mpo.indices[2],  # x: phys_bra from MPO
-        env.indices[2],  # f: virt_bra from right env
-    )
-    P4 = _blockwise_contract(
-        [site, mpo, env],
-        "apd,bpxe,def->baxf",
-        output_indices=output_indices_4leg,
-    )
-    P4 = P4 * alpha
-
-    # Step 2: Fuse (b, a) → single expanded left bond
-    bond_label = site.indices[0].label
-    bond_flow = site.indices[0].flow
-    P3 = fuse_indices(P4, 0, 1, bond_label, bond_flow)
-
-    # Step 3: Concatenate [P; M] along left bond
-    P_dense = P3.todense()
-    M_dense = site.todense()
-    expanded_dense = jnp.concatenate([P_dense, M_dense], axis=0)
-
-    orig_charges = np.asarray(site.indices[0].charges)
-    exp_charges = np.asarray(P3.indices[0].charges)
-    combined_charges = np.concatenate([exp_charges, orig_charges])
-    combined_left_idx = TensorIndex.from_charges(
-        symmetry=site.indices[0].symmetry,
-        charges=combined_charges,
-        flow=site.indices[0].flow,
-        label=site.indices[0].label,
-    )
-    expanded_indices = (combined_left_idx,) + site.indices[1:]
-    expanded = SymmetricTensor.from_dense(
-        expanded_dense, expanded_indices, tol=float("inf")
-    )
-
-    # Step 4: Block-sparse SVD
-    left_labels = [combined_left_idx.label]
-    right_labels = [site.indices[1].label, site.indices[2].label]
-    svd_bond = "_dmrg3s_bond"
-    U, s, B, _ = _linalg_svd(
-        expanded,
-        left_labels,
-        right_labels,
-        new_bond_label=svd_bond,
-        max_singular_values=max_bond_dim,
-    )
-
-    # Step 5: Absorb s into U directly (scale columns by singular values)
-    U_data = U.todense()
-    Us_data = (
-        U_data * s[None, :]
-        if U_data.ndim == 2
-        else jnp.einsum("...i,i->...i", U_data, s)
-    )
-    Us = SymmetricTensor.from_dense(Us_data, U.indices, tol=float("inf"))
-
-    # Zero-pad neighbor's right bond: [0 | A]
-    neigh_dense = neighbor.todense()
-    chi_l_orig = site.todense().shape[0]
-    pad_cols = expanded_dense.shape[0] - chi_l_orig
-    A_padded_dense = jnp.concatenate(
-        [
-            jnp.zeros(neigh_dense.shape[:-1] + (pad_cols,), dtype=neigh_dense.dtype),
-            neigh_dense,
-        ],
-        axis=-1,
-    )
-    padded_right_idx = TensorIndex.from_charges(
-        symmetry=combined_left_idx.symmetry,
-        charges=combined_charges,
-        flow=neighbor.indices[-1].flow,
-        label=neighbor.indices[-1].label,
-    )
-    padded_neigh_indices = neighbor.indices[:-1] + (padded_right_idx,)
-    A_padded = SymmetricTensor.from_dense(
-        A_padded_dense, padded_neigh_indices, tol=float("inf")
-    )
-
-    new_neighbor = contract(A_padded, Us)
-
-    # Relabel
-    orig_bond_label = site.indices[0].label
-    B = B.relabel(svd_bond, orig_bond_label)
-    new_neighbor = new_neighbor.relabel(svd_bond, neighbor.indices[-1].label)
-
-    return B, new_neighbor
+        p_norm = float(P.norm())
+        if ltr:
+            Q, sq, _, _ = _svd(P_null, [l0, l1], [l2], new_bond_label=qb)
+        else:
+            _, sq, Q, _ = _svd(P_null, [l0], [l1, l2], new_bond_label=qb)
+        n = int(min(room, int(np.sum(np.asarray(sq) > _null_tol(p_norm)))))
+        if n > 0:
+            if n < len(sq):
+                if ltr:
+                    Q, _, _, _ = _svd(
+                        P_null, [l0, l1], [l2], new_bond_label=qb, max_singular_values=n
+                    )
+                else:
+                    _, _, Q, _ = _svd(
+                        P_null, [l0], [l1, l2], new_bond_label=qb, max_singular_values=n
+                    )
+            if ltr:
+                A = _direct_sum(K, Q.relabel(qb, kb), 2, kb)
+            else:
+                A = _direct_sum(K, Q.relabel(qb, kb), 0, kb)
+    return _absorb(site, neighbor, A, direction)

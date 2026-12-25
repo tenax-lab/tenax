@@ -64,6 +64,51 @@ print(f"Converged: {result.converged}")
 print(f"Sweeps:    {len(result.energies_per_sweep)}")
 ```
 
+## 1-site DMRG and subspace expansion (DMRG3S)
+
+`two_site=False` runs 1-site DMRG.  It cannot grow a bond or open a charge
+sector on its own, so pair it with `subspace_expansion=True` (DMRG3S) to grow
+`chi` from a small start.  Both dense and symmetric (`SymmetricTensor`) MPS run
+the same algorithm; the symmetric path stays block-sparse (no `todense()`).
+
+```python
+config = DMRGConfig(
+    max_bond_dim=64,
+    num_sweeps=20,
+    two_site=False,
+    subspace_expansion=True,
+    hybrid_mixing=True,       # McCulloch post-expansion (default)
+    expansion_num_extra=0,    # Delta per step; 0 = max(1, chi // 10)
+    svd_trunc_err=None,       # optional truncation-error cut
+)
+```
+
+- **`hybrid_mixing=True` (default): post-expansion.**  After each local
+  solve, the site keeps its largest states and adds the `Delta` strongest
+  directions of the expansion tensor `P = env . M . W` from outside the
+  site's whole range, at zero weight.  The next local solve gives them their
+  weight.  During the sweeps a bond holds up to `max_bond_dim + Delta`
+  states, and the next SVD across it cuts it back to `max_bond_dim`.  The
+  R->L half of the last sweep adds no state, so the returned MPS is within
+  `max_bond_dim`; on early convergence one closing sweep does the same (it
+  shows as one more entry in `energies_per_sweep`).  No state is added that
+  the neighbor cannot carry.
+- **`hybrid_mixing=False`: fixed alpha.**  `[M | alpha P]` is truncated by
+  SVD (Hubig et al., PRB 91, 155115); `mixing_factor` sets alpha.
+
+Measured on the L=10 Heisenberg chain from a `chi=2` start, `max_bond_dim=16`,
+8 sweeps, energy minus the 2-site DMRG energy: dense post-expansion 2e-11,
+symmetric post-expansion 1e-6 (its centre bonds reach 14-16 of 16 in that
+budget), fixed alpha (both paths) below 2e-11; every bond within its
+physical limit.  Keeping each bond within `max_bond_dim` at every step
+instead (dropping `Delta` optimized states for the new ones) ended 4.4e-4
+above plain 1-site DMRG at L=8, `chi=8`, which is why a bond may hold
+`max_bond_dim + Delta` mid-sweep.  Before #1297, `hybrid_mixing=True` scaled the
+expansion by a truncation error that is always 0, so the dense default never
+grew a bond, and the symmetric path ignored `hybrid_mixing`,
+`expansion_num_extra` and `svd_trunc_err`.  Before #1299, 1-site sweeps never
+optimized the last site and stopped at a state that is not an eigenstate.
+
 ## Result object
 
 `dmrg()` returns a `DMRGResult` named tuple:
