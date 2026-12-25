@@ -274,6 +274,18 @@ constants (#983). `"standard"` and `"lorentzian"` freeze them. `"auto"`
   non-finite) the backward is redone with frozen projectors.
   `get_last_implicit_ad_diagnostics()["projector_backward_used"]` reports
   `"flow"` or `"frozen_fallback"`.
+- An unsolved flowing adjoint is not always a bad one (#1275). On a state with
+  exactly degenerate corner values the flowing residual stops falling,
+  whatever the Krylov budget: on the #1136 D=3 SU Heisenberg state, 1.2e-8 at
+  chi=8 and 1.14e-4 at chi=16. That part of `dE/denv` lies in a near-null
+  space of the flowing `(I − Jᵀ)` that the gradient does not see. Kept at the
+  plateau, the flowing gradient agreed with finite differences to 1e-8
+  (chi=8) and 2.6e-6 (chi=16); the frozen fallback was 3.7% and 5.0% off. So
+  a flowing adjoint that misses `gmres_tol` but stops at a relative residual
+  of at most 1e-3 is kept if its gradient passes the slope check below, which
+  then runs on any forward. The diagnostics report that residual as
+  `flow_plateau_residual`. Above 1e-3, or if the check fails, the step falls
+  back to frozen as before.
 - The eager CTM forward is bit-identical either way — only the VJP changes.
 
 On a forward that is not a fixed point, a solved flowing adjoint can still
