@@ -371,6 +371,9 @@ _FILE_MARKERS = {
     # permuted state, so the energy check that normally catches everything
     # passes.  Small L=6 DMRG runs, a few seconds.
     "test_dmrg_phys_basis.py": "core",
+    # target_charge is checked on the JIT executors too (#1297).  Two L=6
+    # symmetric runs with accelerator="jit", a few seconds.
+    "test_dmrg_jit_sector_check.py": "core",
     # Knobs the root-implicit path accepted and then ignored (#792).  Mostly
     # config validation and one warning: milliseconds, no CTM.  The masked-
     # gradient convergence-flag test does converge one final D=2/chi=4 env
