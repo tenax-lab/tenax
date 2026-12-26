@@ -439,6 +439,17 @@ def _run_symmetric_jit_executor(
         num_sweeps=config.num_sweeps,
         lanczos_max_iter=config.lanczos_max_iter,
     )
+    # The Python loop checks the sector after every sweep; the jitted sweep
+    # cannot raise mid-scan, so check the returned state once.
+    if config.target_charge is not None:
+        sector = compute_mps_sector(mps_out)
+        want = _canonical_target_charge(mps_out, config.target_charge)
+        if sector != want:
+            raise RuntimeError(
+                f"Sector drift detected after the JIT sweeps: MPS sector={sector}, "
+                f"expected target_charge={config.target_charge} "
+                f"(canonical representative {want})."
+            )
     result_mps = FiniteMPS.from_tensors(mps_out)
     converged = (
         len(energies) >= 2 and abs(energies[-1] - energies[-2]) < config.convergence_tol
@@ -577,6 +588,12 @@ def dmrg(
 
     use_jit = _resolve_jit_dispatch(config, use_symmetric=use_symmetric)
 
+    # Validate the initial MPS sector before any executor runs.  The JIT
+    # executors return early, so a check placed after them let a wrong-sector
+    # MPS run unchecked on the default GPU path and on accelerator="jit".
+    if config.target_charge is not None and use_symmetric:
+        validate_mps_sector(mps_tensors, config.target_charge)
+
     if config.accelerator == "sharded" and config.two_site and not use_symmetric:
         return _run_sharded_dense_executor(
             mps_tensors=mps_tensors,
@@ -598,10 +615,6 @@ def dmrg(
 
     # (If use_jit is True but conditions not met, fall through silently
     #  to the Python sweep loop below.)
-
-    # Validate initial MPS sector if target_charge is specified
-    if config.target_charge is not None and use_symmetric:
-        validate_mps_sector(mps_tensors, config.target_charge)
 
     # Right-canonicalize MPS before building environments (1-site mode).
     # The L→R sweep needs right environments built from right-canonical MPS.
