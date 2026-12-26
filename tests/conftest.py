@@ -371,6 +371,9 @@ _FILE_MARKERS = {
     # permuted state, so the energy check that normally catches everything
     # passes.  Small L=6 DMRG runs, a few seconds.
     "test_dmrg_phys_basis.py": "core",
+    # The honeycomb CTM refuses a forward_gauge it does not implement
+    # (#1297).  D=1, chi=2, two sweeps: a few seconds.
+    "test_ctm_honeycomb_forward_gauge.py": "core",
     # Knobs the root-implicit path accepted and then ignored (#792).  Mostly
     # config validation and one warning: milliseconds, no CTM.  The masked-
     # gradient convergence-flag test does converge one final D=2/chi=4 env
