@@ -47,6 +47,34 @@ def resolve_forward_gauge(
     return "bond_phase" if bond_phase_ok else "phase"
 
 
+# Options that no optimizer or CTM entry point reads (found by an
+# independent review of main, 2026-12-24).  ``ad_regularize_svd``,
+# ``gmres_precondition`` and ``adjoint_degen_tol`` have no reader at all; the
+# other three are read only by ``ad_utils.ctm_tensor_converge``, which no
+# entry point calls.  A non-default value warns; the fields stay, so code that
+# sets them keeps running.  Value: the default.
+_NO_EFFECT_CTM_OPTIONS = {
+    "ad_regularize_svd": True,
+    "gmres_precondition": False,
+    "adjoint_degen_tol": 1e-10,
+    "ad_backward_method": "vjp",
+    "adjoint_arnoldi_precheck": True,
+    "adjoint_arnoldi_threshold": 5.0,
+}
+
+
+def _warn_no_effect(owner: str, name: str) -> None:
+    import warnings
+
+    warnings.warn(
+        f"{owner}.{name} is deprecated and has no effect: no optimizer or CTM "
+        f"entry point reads it, so the run is the same with any value. "
+        f"Remove the argument.",
+        DeprecationWarning,
+        stacklevel=4,
+    )
+
+
 @dataclass
 class CTMConfig:
     """Configuration for CTM environment computation.
@@ -63,10 +91,9 @@ class CTMConfig:
                             ``ValueError``, when the config is built.
         renormalize:        Whether to renormalize environment tensors at each step
                             to prevent exponential growth (always recommended).
-        ad_regularize_svd:  Use Lorentzian-regularized SVD backward pass in AD
-                            optimization.  When True, the SVD custom VJP uses
-                            broadening to prevent NaN from degenerate singular
-                            values (Francuz et al., PRR 7, 013237).
+        ad_regularize_svd:  **Deprecated, no effect** (warns when set to
+                            ``False``).  No path reads it.  The SVD backward
+                            is chosen by ``projector_backward``.
         forward_gauge:      Gauge fix applied after each CTM sweep.  One of
                             ``"auto"`` (default), ``"phase"``,
                             ``"bond_phase"`` (implicit-AD path only:
@@ -83,15 +110,15 @@ class CTMConfig:
                             still raises.  See
                             ``docs/guide/algorithms/ipeps_ad_paths.md`` for
                             the full mode matrix and benchmarks.
-        ad_backward_method: Backward method for the implicit-diff path.
-                            ``"vjp"`` (default) is the regression-covered
-                            Neumann-series backward.  ``"gmres"`` is
-                            currently documented unstable (spectral radius
-                            > 1 without tight sigma-gauge alignment) and
-                            its regression test is marked ``xfail`` —
-                            tracked by issue #292.  Prefer
-                            ``ad_backward_method="vjp"`` (the default)
-                            until GMRES is stabilized.
+        ad_backward_method: **Deprecated, no effect** (warns when set to
+                            a value other than ``"vjp"``).  Only
+                            ``ad_utils.ctm_tensor_converge`` reads it, and
+                            no entry point calls that.  The implicit-AD
+                            adjoint solver is ``adjoint_method``.
+                            ``gmres_precondition``, ``adjoint_degen_tol``,
+                            ``adjoint_arnoldi_precheck`` and
+                            ``adjoint_arnoldi_threshold`` are deprecated
+                            and have no effect for the same reasons.
         adjoint_method:     Solver for the implicit-AD adjoint system.
                             ``"fixed_point"`` (default) runs the fused
                             Neumann loop and falls back to GMRES when it
@@ -257,11 +284,9 @@ class CTMConfig:
     # and 2-site checkerboard (unit_cell="2site"); other lattices still raise
     # NotImplementedError.  Dense-only and experimental (frozen by design):
     # SymmetricTensor input is refused.
-    ad_regularize_svd: bool = True  # use Lorentzian-regularized SVD backward in AD
-    gmres_precondition: bool = (
-        False  # diagonal scaling preconditioner for GMRES backward (experimental)
-    )
-    ad_backward_method: str = "vjp"  # "vjp" (iterative VJP) or "gmres" (xfail — #292)
+    ad_regularize_svd: bool = True  # deprecated, no effect (_NO_EFFECT_CTM_OPTIONS)
+    gmres_precondition: bool = False  # deprecated, no effect (_NO_EFFECT_CTM_OPTIONS)
+    ad_backward_method: str = "vjp"  # deprecated, no effect (_NO_EFFECT_CTM_OPTIONS)
     gmres_tol: float = 1e-6  # tolerance for GMRES backward solve
     gmres_restart: int = 20  # Krylov dimension for GMRES (no outer restarts)
     gmres_maxiter: int = 200  # max total GMRES iterations (outer budget)
@@ -616,6 +641,9 @@ class CTMConfig:
         return self.projector_backward
 
     def __post_init__(self):
+        for name, default in _NO_EFFECT_CTM_OPTIONS.items():
+            if getattr(self, name) != default:
+                _warn_no_effect("CTMConfig", name)
         # Many CTM loops read ``min_iter`` from the config and only two check
         # it, so check it here, for every entry point that takes a config.
         from tenax.algorithms._ctm_tensor_convergence import _check_min_iter
@@ -852,7 +880,10 @@ class iPEPSConfig:
         dt:                    Imaginary time step size.
         ctm:                   CTM configuration for environment computation.
         svd_trunc_err:         SVD truncation error for simple update.
-        gate_order:            Order of bond updates: "sequential" or "random".
+        gate_order:            **Deprecated, no effect** (warns when set to
+                               a value other than ``"sequential"``).  The
+                               simple update always runs its fixed
+                               checkerboard sweep.
         su_init:               If True, ``optimize_gs_ad`` initializes the site
                                tensor via simple update (``ipeps()``) instead of
                                random initialization.  Ignored when ``A_init``
@@ -1292,6 +1323,8 @@ class iPEPSConfig:
     def __post_init__(self):
         import warnings
 
+        if self.gate_order != "sequential":
+            _warn_no_effect("iPEPSConfig", "gate_order")
         if self.gs_explicit_ad is not None:
             warnings.warn(
                 "gs_explicit_ad is deprecated; use gs_implicit_ad instead "
