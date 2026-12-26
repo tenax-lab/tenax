@@ -209,8 +209,9 @@ def _covariant_tangent(U, s, Vh, dM, k):
 
     The #1136 alignment ``V``, differentiated implicitly, absorbs any unitary
     rotation of the bond, so the kept-kept ``Sigma`` is replaced by the part
-    that gives ``r``: ``(K_ij + K_ji) / (4 s_j)`` on ``U`` and ``-(K_ij +
-    K_ji) / (4 s_i)`` on ``V``.  Kept/discarded entries keep the exact
+    that gives ``r`` on both projectors: ``-(K_ij + K_ji) / (4 s_i)`` on both
+    ``U`` and ``V`` (``U`` enters the projector transposed, so this entry gives
+    ``S^{-1/2} Omega_U^T S^{1/2} = r``).  Kept/discarded entries keep the exact
     ``Sigma``.  Only the kept columns are returned (the rest are zero).
     """
     n = s.shape[0]
@@ -229,7 +230,7 @@ def _covariant_tangent(U, s, Vh, dM, k):
 
     Delta = jnp.where(off, safe_div(Km, 2 * (si + sj)), 0.0)
     Sig_exact = jnp.where(off & ~both, safe_div(Kp, 2 * (sj - si)), 0.0)
-    Sig_U = Sig_exact + jnp.where(off & both, safe_div(Kp, 4 * sj), 0.0)
+    Sig_U = Sig_exact - jnp.where(off & both, safe_div(Kp, 4 * si), 0.0)
     Sig_V = Sig_exact - jnp.where(off & both, safe_div(Kp, 4 * si), 0.0)
     col = kept[None, :]
     Om_U = jnp.where(col, Sig_U + Delta, 0.0)
