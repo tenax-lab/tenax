@@ -470,6 +470,33 @@ def _validate_initial_bond_dim(t: Tensor, name: str, D: int) -> None:
         )
 
 
+def _refuse_fermionic_energy(hamiltonian_gate, initial_peps) -> None:
+    """Refuse a fermionic energy that ``ipeps()`` would compute sign-free.
+
+    The simple update of ``ipeps()`` is graded for fermionic tensors
+    (``_graded_bond_update``), but its energy step makes the pair dense and
+    runs the dense 2x2 CTM and ``compute_energy_ctm_2site``, which carry no
+    fermionic signs.  So the energy is the hard-core-boson energy of the
+    state, with no warning.  Measured on a D=2 t-V pair (80 SU steps,
+    chi=12): -0.1322 against -0.2113 from the graded CTM at V=1, mu=2;
+    +0.1546 against -0.2194 at V=0.  ``optimize_gs_ad`` refuses the same class
+    (``_refuse_sign_free_fermionic``, #1059).
+    """
+    from tenax.algorithms._ctm_graded import is_fermionic
+
+    sites = initial_peps if isinstance(initial_peps, tuple) else ()
+    if not (is_fermionic(hamiltonian_gate) or any(is_fermionic(t) for t in sites)):
+        return
+    raise NotImplementedError(
+        "ipeps() cannot compute the energy of a fermionic state: its CTM "
+        "energy step makes the tensors dense, which drops the fermionic signs "
+        "and gives the hard-core-boson energy. Use fpeps() for a fermionic "
+        "ground state and its energy, or pass compute_energy=False to get the "
+        "(graded) simple-update state and measure it with ctm_tensor_2site "
+        "and compute_energy_ctm_tensor_2site."
+    )
+
+
 def ipeps(
     hamiltonian_gate: Tensor | jax.Array,
     initial_peps: tuple[Tensor, Tensor] | tuple[jax.Array, jax.Array] | None,
@@ -523,6 +550,10 @@ def ipeps(
 
     Raises:
         TypeError: If ``initial_peps`` is neither a tuple nor ``None``.
+        NotImplementedError: With ``compute_energy=True``, if the gate or a
+            site of ``initial_peps`` is fermionic: the energy step is dense and
+            would drop the fermionic signs.  Use :func:`fpeps`, or pass
+            ``compute_energy=False`` (the simple update is graded).
         ValueError: If a site of ``initial_peps`` has virtual bonds other than
             ``config.max_bond_dim`` on the default simple-update path (#890).
             Also on CPU with ``compute_energy=True``, before the simple
@@ -538,6 +569,8 @@ def ipeps(
             f"ipeps() requires initial_peps to be a tuple of two tensors "
             f"or None, got {type(initial_peps).__name__}"
         )
+    if compute_energy:
+        _refuse_fermionic_energy(hamiltonian_gate, initial_peps)
 
     # Convert gate to dense JAX array for CTM energy evaluation
     gate_dense = (
