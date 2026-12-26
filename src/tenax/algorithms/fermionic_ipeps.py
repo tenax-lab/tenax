@@ -66,7 +66,7 @@ from tenax.algorithms.ipeps_simple_update import (
 from tenax.core import EPS
 from tenax.core.index import FlowDirection, TensorIndex
 from tenax.core.symmetry import FermionParity
-from tenax.core.tensor import DenseTensor, SymmetricTensor, Tensor
+from tenax.core.tensor import SymmetricTensor
 
 #: PSD-arm tolerance for fpeps()'s #879 RDM-validity gate (negativity relative to
 #: the RDM's spectral radius).  Deliberately looser than the strict #854 gate
@@ -603,104 +603,6 @@ def sublattice_gap(
     diff = rho_A - rho_B
     diff = 0.5 * (diff + diff.conj().T)
     return float(0.5 * np.sum(np.abs(np.linalg.eigvalsh(diff))))
-
-
-# ------------------------------------------------------------------ #
-# CTM energy evaluation                                                #
-# ------------------------------------------------------------------ #
-#
-# Fermionic signs are handled by the graded tensor formalism (Koszul
-# signs in transpose, contraction, and SVD).  After simple update,
-# the resulting SymmetricTensor site tensor can be contracted with
-# a standard CTM — no explicit swap gates are needed.
-# ------------------------------------------------------------------ #
-
-
-def fermionic_ctm(A, config):
-    """Run CTM to convergence for a fermionic PEPS site tensor.
-
-    Fermionic signs are handled by the graded tensor formalism (Koszul
-    signs), so CTM contraction uses the standard double-layer procedure.
-
-    When *A* is a ``Tensor`` (DenseTensor or SymmetricTensor), uses the
-    Tensor-protocol CTM (``ctm_tensor``) which avoids densification.
-    Otherwise the raw array runs the same 2x2 recipe through
-    ``_ctm_via_2x2`` (what ``ctm()`` runs, without its ``DeprecationWarning``)
-    and comes back as a raw-array ``CTMEnvironment``.
-
-    Args:
-        A:      fPEPS site tensor with lambdas absorbed: a ``Tensor`` (usually a
-                ``SymmetricTensor``), or a raw array with 5 legs
-                ``(u, d, l, r, s)`` and four virtual legs of one dimension.  A
-                raw array of any other shape raises ``ValueError``.
-        config: FPEPSConfig.
-
-    Returns:
-        A ``CTMTensorEnv`` for a ``Tensor``, a ``CTMEnvironment`` for a raw
-        array.  Not necessarily converged, and nothing warns: the convergence
-        information is dropped.  To check it, call
-        ``ctm_tensor(..., return_meta=True)`` on a ``Tensor`` site.
-    """
-    if isinstance(A, Tensor):
-        from tenax.algorithms._ctm_tensor_convergence import ctm_tensor
-
-        env, _ = ctm_tensor(
-            A,
-            chi=config.ctm_chi,
-            max_iter=config.ctm_max_iter,
-            conv_tol=config.ctm_conv_tol,
-        )
-        return env
-
-    from tenax.algorithms.ipeps_config import CTMConfig
-    from tenax.algorithms.ipeps_ctm_convergence import _ctm_via_2x2
-
-    ctm_cfg = CTMConfig(
-        chi=config.ctm_chi,
-        max_iter=config.ctm_max_iter,
-        conv_tol=config.ctm_conv_tol,
-    )
-    return _ctm_via_2x2(A, ctm_cfg)
-
-
-def compute_energy_fermionic_ctm(A, env, hamiltonian_gate):
-    """Compute energy per site using a CTM environment.
-
-    Supports ``CTMTensorEnv`` (from ``ctm_tensor``) and legacy
-    ``CTMEnvironment`` (from dense CTM).
-
-    Args:
-        A:                fPEPS site tensor (SymmetricTensor or dense).
-        env:              Converged environment from :func:`fermionic_ctm`.
-        hamiltonian_gate: 2-site Hamiltonian (SymmetricTensor or dense array).
-
-    Returns:
-        Energy per site (float).
-    """
-    from tenax.algorithms._ctm_tensor_energy import compute_energy_ctm_tensor
-    from tenax.algorithms._ctm_tensor_init import CTMTensorEnv
-
-    if isinstance(env, CTMTensorEnv):
-        # If env tensors are DenseTensor (fermionic fallback), densify A and gate
-        if isinstance(env.C1, DenseTensor) and isinstance(A, SymmetricTensor):
-            A = DenseTensor(A.todense(), A.indices)
-        if isinstance(env.C1, DenseTensor) and isinstance(
-            hamiltonian_gate, SymmetricTensor
-        ):
-            hamiltonian_gate = DenseTensor(
-                hamiltonian_gate.todense(), hamiltonian_gate.indices
-            )
-        return float(compute_energy_ctm_tensor(A, env, hamiltonian_gate))
-
-    from tenax.algorithms.ipeps_rdm import compute_energy_ctm
-
-    A_dense = A.todense() if isinstance(A, Tensor) else A
-    d = A_dense.shape[-1]
-    if isinstance(hamiltonian_gate, SymmetricTensor):
-        H = hamiltonian_gate.todense().reshape(d, d, d, d)
-    else:
-        H = hamiltonian_gate.reshape(d, d, d, d)
-    return float(compute_energy_ctm(A_dense, env, H, d))
 
 
 def fpeps(
