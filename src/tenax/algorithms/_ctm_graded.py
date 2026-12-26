@@ -21,6 +21,7 @@ from tenax.core._graded import (
     graded_reorder,
     graded_svd,
 )
+from tenax.core.index import FlowDirection
 from tenax.core.tensor import SymmetricTensor
 
 __all__ = ["bar", "contract", "dense_rdm", "is_fermionic", "svd"]
@@ -93,8 +94,21 @@ def dense_rdm(rdm_t, bra_labels):
     1-site RDM reads ``diag(q0, -q1)`` and the pairing elements come out
     antisymmetric.  Checked against the finite-patch reference in
     ``tests/test_graded_ctm.py``.  Non-fermionic tensors are read as is.
+
+    The sign holds for bra legs that flow OUT, which is what every caller
+    in ``_ctm_tensor_energy.py`` builds.  A bra leg that flows IN pairs with
+    the basis operator the other way under rule 2, and no reference checks
+    that case, so it is refused instead of read with a sign that may be
+    wrong (#1297).
     """
     if is_fermionic(rdm_t):
+        flows = dict(zip(rdm_t.labels(), (i.flow for i in rdm_t.indices)))
+        wrong = [lab for lab in bra_labels if flows[lab] != FlowDirection.OUT]
+        if wrong:
+            raise ValueError(
+                f"dense_rdm: bra legs {wrong} flow IN; the fermionic sign "
+                "is defined only for bra legs that flow OUT"
+            )
         axes = [rdm_t.labels().index(lab) for lab in bra_labels]
         rdm_t = _scale_blocks(
             rdm_t,

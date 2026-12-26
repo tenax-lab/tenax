@@ -371,6 +371,9 @@ _FILE_MARKERS = {
     # permuted state, so the energy check that normally catches everything
     # passes.  Small L=6 DMRG runs, a few seconds.
     "test_dmrg_phys_basis.py": "core",
+    # dense_rdm refuses a fermionic bra leg that flows IN (#1297).  Tiny
+    # rank-2 and rank-4 tensors, well under a second.
+    "test_dense_rdm_flow.py": "core",
     # Knobs the root-implicit path accepted and then ignored (#792).  Mostly
     # config validation and one warning: milliseconds, no CTM.  The masked-
     # gradient convergence-flag test does converge one final D=2/chi=4 env
