@@ -931,6 +931,7 @@ _FILE_MARKERS = {
     # (a known gauge plus tensor signs must be undone; what may and may not
     # pin a family), D=2 chi=6 envs and single sweeps, ~35s CPU.
     "test_ctm_projector_align_1136.py": "core",
+    "test_ctm_projector_align_implicit_1275.py": "core",
     # The degenerate D=3 state end to end: SU, 2 x 250 sweeps, a converged
     # loop, an implicit-AD forward and one gradient, ~2 min CPU.
     "test_ctm_projector_align_degenerate_1136.py": "algorithm",

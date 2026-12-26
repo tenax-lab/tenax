@@ -199,8 +199,8 @@ def align_direction(envs_new, envs_old, neighbors, direction):
 
     tensors = {key: getattr(envs_new[key[0]], key[1]) for key in touched}
     blocks = {key: _bond_blocks(t) for key, t in tensors.items()}
-    refs = {
-        key: _bond_ref_blocks(t, getattr(envs_old[key[0]], key[1]))
+    refs_live = {
+        key: _bond_ref_blocks(t, getattr(envs_old[key[0]], key[1]), stop=False)
         for key, t in tensors.items()
     }
 
@@ -243,15 +243,19 @@ def align_direction(envs_new, envs_old, neighbors, direction):
             out.append(g)
         return out
 
-    def leg_overlaps(key, blks, fi_only=None):
+    # Static block layout per touched tensor (no arrays: the solver below is a
+    # ``custom_vjp`` and must not close over traced values).
+    meta = {key: [(bk, pos) for bk, _b, pos in blocks[key]] for key in touched}
+
+    def leg_overlaps(key, blks, rs, fi_only=None):
         """``{fi: P}`` with ``new x_leg M ~ old`` for ``M = polar(P)``, in V form."""
         out = {}
         for fi, ax, is_out in geo[key]:
             if fi_only is not None and fi != fi_only:
                 continue
             P = jnp.zeros((dims[fi], dims[fi]), dtype=blks[0].dtype)
-            for (bk, _b, pos), blk in zip(blocks[key], blks):
-                rblk = refs[key].get(bk)
+            for (bk, pos), blk in zip(meta[key], blks):
+                rblk = rs[key].get(bk)
                 if rblk is None:
                     continue
                 nb = blk.shape[ax]
@@ -261,90 +265,122 @@ def align_direction(envs_new, envs_old, neighbors, direction):
             out[fi] = P if is_out else jnp.conj(P)
         return out
 
-    def global_phase(key, blks):
+    def global_phase(key, blks, rs):
         """``conj(<ref, new>) / |.|``: turns ``new`` to the reference's phase."""
         ov = jnp.zeros((), dtype=blks[0].dtype)
-        for (bk, _b, _pos), blk in zip(blocks[key], blks):
-            rblk = refs[key].get(bk)
+        for (bk, _pos), blk in zip(meta[key], blks):
+            rblk = rs[key].get(bk)
             if rblk is not None:
                 ov = ov + jnp.sum(jnp.conj(rblk) * blk)
         return jnp.conj(_unit(ov))
 
-    frozen = {
-        key: [jax.lax.stop_gradient(b) for _bk, b, _pos in blocks[key]]
-        for key in touched
-    }
-
     final = [key for key in touched if key[1] in _FINAL_FIELDS[direction]]
     final_corners = [key for key in final if key[1].startswith("C")]
-    # A family with a leg on a final corner starts from that corner: its
-    # other leg was aligned by an earlier direction, so one polar factor is
-    # exact where the corner has full rank.  The rest (the first
-    # direction's, which has no final corner) start from the intermediate
-    # corners.
-    pinned = {fi for key in final_corners for fi, _ax, _o in geo[key]}
-
-    # Stage 1: corner overlaps, each corner turned to the first one's phase.
-    acc = [None] * len(families)
-    for key in touched:
-        if not key[1].startswith("C"):
-            continue
-        for fi, P in leg_overlaps(key, frozen[key]).items():
-            if fi in pinned and key not in final_corners:
-                continue
-            if acc[fi] is None:
-                acc[fi] = (P, _polar(P))
-            else:
-                W, ref_dir = acc[fi]
-                ph = _unit(jnp.trace(jnp.conj(ref_dir.T) @ _polar(P)))
-                acc[fi] = (W + P * jnp.conj(ph), ref_dir)
-    Vs0 = [
-        jnp.eye(d, dtype=frozen[touched[0]][0].dtype)
-        if a is None
-        else sector_polar(fi, a[0])
-        for fi, (a, d) in enumerate(zip(acc, dims))
-    ]
-
-    # Stage 2: alternating polar factors on all final tensors.  A final
-    # corner alone pins its family only where it has full rank: in a null
-    # direction of the corner its polar factor is arbitrary, and only the
-    # edges see that.  Where it has full rank the start is exact and the
-    # first round's increment is the identity.
     refine = list(range(len(families)))
     edges = final
 
-    def one_round(Vs):
-        delta = jnp.zeros((), dtype=jnp.real(Vs[0]).dtype)
-        Vs = list(Vs)
-        for fi in refine:
+    def solve_Vs(xs, rs):
+        """Stage 1 and Stage 2 below, from the blocks ``xs`` and reference ``rs``."""
+        # A family with a leg on a final corner starts from that corner: its
+        # other leg was aligned by an earlier direction, so one polar factor is
+        # exact where the corner has full rank.  The rest (the first
+        # direction's, which has no final corner) start from the intermediate
+        # corners.
+        pinned = {fi for key in final_corners for fi, _ax, _o in geo[key]}
+
+        # Stage 1: corner overlaps, each corner turned to the first one's phase.
+        acc = [None] * len(families)
+        for key in touched:
+            if not key[1].startswith("C"):
+                continue
+            for fi, P in leg_overlaps(key, xs[key], rs).items():
+                if fi in pinned and key not in final_corners:
+                    continue
+                if acc[fi] is None:
+                    acc[fi] = (P, _polar(P))
+                else:
+                    W, ref_dir = acc[fi]
+                    ph = _unit(jnp.trace(jnp.conj(ref_dir.T) @ _polar(P)))
+                    acc[fi] = (W + P * jnp.conj(ph), ref_dir)
+        Vs0 = [
+            jnp.eye(d, dtype=xs[touched[0]][0].dtype)
+            if a is None
+            else sector_polar(fi, a[0])
+            for fi, (a, d) in enumerate(zip(acc, dims))
+        ]
+
+        # Stage 2: alternating polar factors on all final tensors.  A final
+        # corner alone pins its family only where it has full rank: in a null
+        # direction of the corner its polar factor is arbitrary, and only the
+        # edges see that.  Where it has full rank the start is exact and the
+        # first round's increment is the identity.
+        def one_round(Vs):
+            delta = jnp.zeros((), dtype=jnp.real(Vs[0]).dtype)
+            Vs = list(Vs)
+            for fi in refine:
+                W = jnp.zeros((dims[fi], dims[fi]), dtype=Vs[fi].dtype)
+                for key in edges:
+                    cur = transform(key, xs[key], Vs)
+                    ph = global_phase(key, cur, rs)
+                    for _f, P in leg_overlaps(
+                        key, [b * ph for b in cur], rs, fi
+                    ).items():
+                        W = W + P
+                inc = sector_polar(fi, W)
+                delta = jnp.maximum(
+                    delta, jnp.linalg.norm(inc - jnp.eye(dims[fi], dtype=inc.dtype))
+                )
+                Vs[fi] = Vs[fi] @ inc
+            return Vs, delta
+
+        def cond(state):
+            k, _Vs, delta = state
+            return (k < _REFINE_MAX_ROUNDS) & (delta > _REFINE_TOL)
+
+        def body(state):
+            k, Vs, _delta = state
+            Vs, delta = one_round(Vs)
+            return k + 1, Vs, delta
+
+        if refine and edges:
+            init = (0, Vs0, jnp.asarray(jnp.inf, dtype=jnp.real(Vs0[0]).dtype))
+            _k, Vs, _delta = jax.lax.while_loop(cond, body, init)
+        else:
+            Vs = Vs0
+        return Vs
+
+    def stationarity_W(Vs, xs, rs):
+        """Every family's overlap ``W`` at ``Vs`` (all families at once)."""
+        Ws = []
+        for fi in range(len(families)):
             W = jnp.zeros((dims[fi], dims[fi]), dtype=Vs[fi].dtype)
             for key in edges:
-                cur = transform(key, frozen[key], Vs)
-                ph = global_phase(key, cur)
-                for _f, P in leg_overlaps(key, [b * ph for b in cur], fi).items():
+                cur = transform(key, xs[key], Vs)
+                ph = global_phase(key, cur, rs)
+                for _f, P in leg_overlaps(key, [b * ph for b in cur], rs, fi).items():
                     W = W + P
-            inc = sector_polar(fi, W)
-            delta = jnp.maximum(
-                delta, jnp.linalg.norm(inc - jnp.eye(dims[fi], dtype=inc.dtype))
-            )
-            Vs[fi] = Vs[fi] @ inc
-        return Vs, delta
+            Ws.append(W)
+        return Ws
 
-    def cond(state):
-        k, _Vs, delta = state
-        return (k < _REFINE_MAX_ROUNDS) & (delta > _REFINE_TOL)
-
-    def body(state):
-        k, Vs, _delta = state
-        Vs, delta = one_round(Vs)
-        return k + 1, Vs, delta
-
-    if refine and edges:
-        init = (0, Vs0, jnp.asarray(jnp.inf, dtype=jnp.real(Vs0[0]).dtype))
-        _k, Vs, _delta = jax.lax.while_loop(cond, body, init)
+    # ``V`` is a function of the new tensors and of the reference.  Its
+    # derivative is the implicit one of the refinement's stationarity
+    # condition (#1275): at the converged ``V`` every family's overlap ``W``
+    # (the one ``one_round`` builds) is Hermitian on each charge sector, so
+    # ``skew(W) = 0``.  Holding ``V`` constant instead differentiates the
+    # projector SVD's in-pair rotation without the rotation that undoes it.
+    xs = {key: [b for _bk, b, _pos in blocks[key]] for key in touched}
+    rs = refs_live
+    # Families that a final tensor sees: only their ``V`` solves the
+    # stationarity condition.  Any other family keeps its Stage 1 polar
+    # factor, differentiated as a constant.
+    seen = sorted({fi for key in edges for fi, _ax, _o in geo[key]})
+    is_complex = jnp.iscomplexobj(xs[touched[0]][0])
+    if is_complex or not seen:
+        # The complex case needs anti-Hermitian generators; not done yet.
+        Vs = solve_Vs(jax.lax.stop_gradient(xs), jax.lax.stop_gradient(rs))
+        Vs = [jax.lax.stop_gradient(V) for V in Vs]
     else:
-        Vs = Vs0
-    Vs = [jax.lax.stop_gradient(V) for V in Vs]
+        Vs = _implicit_aligned_Vs(solve_Vs, stationarity_W, sectors, seen, xs, rs)
 
     out = {c: envs_new[c] for c in coords}
     for key in touched:
@@ -353,3 +389,81 @@ def align_direction(envs_new, envs_old, neighbors, direction):
         new_t = _phase_fix_normalize_tensor(_bond_rebuild(tensors[key], rotated))
         out[c] = out[c]._replace(**{f: new_t})
     return out
+
+
+#: The implicit derivative of ``V`` is used only where the refinement reached
+#: its stationary point: ``max |skew(W)|`` below this fraction of ``max |W|``.
+#: Elsewhere ``V`` is differentiated as a constant (the pre-#1275 behaviour).
+_STATIONARY_TOL = 1e-8
+
+
+def _implicit_aligned_Vs(solve, overlaps, sectors, seen, xs, rs):
+    """``solve(xs, rs)`` with the implicit derivative of its stationarity.
+
+    ``solve`` returns one orthogonal ``V`` per bond family (real case).  At
+    its output, ``overlaps(V, xs, rs)[f]`` is symmetric on every charge
+    sector of each family ``f`` in ``seen``.  Write ``V_f(theta) = V_f (rows +
+    omega_f(theta))`` with ``omega_f`` skew on each sector, and ``rho`` for
+    the skew parts of the overlaps; ``rho(theta, xs, rs) = 0`` at ``theta =
+    0`` defines ``V`` as a function of ``xs`` and ``rs``, and
+
+        d theta = -J_theta^{-1} (J_xs d xs + J_rs d rs).
+
+    ``J_theta`` is small (one entry per skew generator, ``chi (chi - 1) / 2``
+    per family and sector) and is built densely with ``jacfwd``.  Families
+    outside ``seen`` and a ``V`` that is not stationary (see
+    ``_STATIONARY_TOL``) are differentiated as constants.
+    """
+    gens = []
+    for fi in seen:
+        rows, cols = [], []
+        for sel in sectors[fi]:
+            a, b = np.triu_indices(len(sel), k=1)
+            rows.extend(np.asarray(sel)[a].tolist())
+            cols.extend(np.asarray(sel)[b].tolist())
+        gens.append((fi, np.asarray(rows, np.int64), np.asarray(cols, np.int64)))
+    n_theta = sum(len(rows) for _fi, rows, _J in gens)
+
+    def rho(theta, Vs, xs, rs):
+        Vth, k = list(Vs), 0
+        for fi, rows, cols in gens:
+            th = theta[k : k + len(rows)]
+            k += len(rows)
+            om = jnp.zeros_like(Vs[fi]).at[rows, cols].set(th).at[cols, rows].set(-th)
+            Vth[fi] = Vs[fi] + Vs[fi] @ om
+        Ws = overlaps(Vth, xs, rs)
+        return jnp.concatenate(
+            [Ws[fi][rows, cols] - Ws[fi][cols, rows] for fi, rows, cols in gens]
+        )
+
+    @jax.custom_vjp
+    def aligned(xs, rs):
+        return solve(xs, rs)
+
+    def fwd(xs, rs):
+        Vs = solve(xs, rs)
+        return Vs, (Vs, xs, rs)
+
+    def bwd(res, Vbar):
+        Vs, xs, rs = res
+        dtype = Vs[0].dtype
+        theta0 = jnp.zeros((n_theta,), dtype)
+        theta_bar = jnp.concatenate(
+            [
+                (Vs[fi].T @ Vbar[fi])[rows, cols] - (Vs[fi].T @ Vbar[fi])[cols, rows]
+                for fi, rows, cols in gens
+            ]
+        )
+        J_theta = jax.jacfwd(rho)(theta0, Vs, xs, rs)
+        lam = jnp.linalg.solve(J_theta.T, -theta_bar)
+        r0, vjp = jax.vjp(lambda x, r: rho(theta0, Vs, x, r), xs, rs)
+        scale = max(jnp.max(jnp.abs(W)) for W in overlaps(Vs, xs, rs))
+        ok = (jnp.max(jnp.abs(r0)) <= _STATIONARY_TOL * scale) & jnp.all(
+            jnp.isfinite(lam)
+        )
+        lam = jnp.where(ok, lam, 0.0)
+        xs_bar, rs_bar = vjp(lam)
+        return xs_bar, rs_bar
+
+    aligned.defvjp(fwd, bwd)
+    return aligned(xs, rs)

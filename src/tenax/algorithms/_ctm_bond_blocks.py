@@ -189,13 +189,18 @@ def _bond_rebuild(tensor, blocks):
     return type(tensor)(blocks[0], tensor.indices)
 
 
-def _bond_ref_blocks(t_new, t_ref):
-    """The reference's blocks in ``t_new``'s leg order, keyed like ``t_new``."""
+def _bond_ref_blocks(t_new, t_ref, stop=True):
+    """The reference's blocks in ``t_new``'s leg order, keyed like ``t_new``.
+
+    ``stop=False`` keeps the reference differentiable (the #1136 alignment,
+    whose ``V`` depends on it, #1275); every other caller stops it.
+    """
     new_labels = tuple(i.label for i in t_new.indices)
     ref_labels = tuple(i.label for i in t_ref.indices)
     perm = tuple(ref_labels.index(lab) for lab in new_labels)
     out = {}
     for key, blk, _pos in _bond_blocks(t_ref):
         new_key = None if key is None else tuple(key[p] for p in perm)
-        out[new_key] = jax.lax.stop_gradient(jnp.transpose(blk, perm))
+        blk = jnp.transpose(blk, perm)
+        out[new_key] = jax.lax.stop_gradient(blk) if stop else blk
     return out
