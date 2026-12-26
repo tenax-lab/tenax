@@ -2986,7 +2986,7 @@ def build_mpo_heisenberg(
     if not terms:
         # L=1 with hz=0: add a zero on-site term so AutoMPO has at least one term
         terms.append((0.0, "Sz", 0))
-    return build_auto_mpo(terms, L=L, symmetric=True)
+    return build_auto_mpo(terms, L=L, symmetric=True, dtype=dtype)
 
 
 def build_random_symmetric_mps(

@@ -144,6 +144,7 @@ _FILE_MARKERS = {
     "test_ipeps_excitations.py": "algorithm",
     "test_code_review_regressions.py": "core",
     "test_tensor_utils.py": "core",
+    "test_add_charge_order.py": "core",
     "test_split_ctm_tensor.py": "algorithm",
     "test_split_ctm_2site.py": "algorithm",
     # 2-site split-CTM SymmetricTensor (#463 Phase 3): forward/energy-parity
@@ -374,6 +375,7 @@ _FILE_MARKERS = {
     # 1-site DMRG reaches the ground state (the R->L sweep starts at L-1).
     # L <= 8 Heisenberg runs against exact diagonalization, a few seconds.
     "test_dmrg_one_site_sweep.py": "core",
+    "test_mpo_heisenberg_dtype.py": "core",
     # Knobs the root-implicit path accepted and then ignored (#792).  Mostly
     # config validation and one warning: milliseconds, no CTM.  The masked-
     # gradient convergence-flag test does converge one final D=2/chi=4 env
@@ -668,6 +670,7 @@ _FILE_MARKERS = {
     "test_dmrg3s.py": "algorithm",
     "test_dmrg_cython.py": "algorithm",
     "test_ipeps_config.py": "core",
+    "test_no_effect_options_deprecated.py": "core",
     "test_pess.py": "algorithm",
     "test_pess_ad.py": "algorithm",
     # #1002: optimize_pess_ad warns on the Convention-C loss; loss stubbed.
@@ -955,6 +958,9 @@ _FILE_MARKERS = {
     "test_ctm_2x2_projector_backward_983.py": "core",
     "test_projector_backward_default_1028.py": "core",
     "test_flow_slope_check_1111.py": "core",
+    # #1275: a plateaued flowing adjoint is kept after the slope check.
+    "test_flow_plateau_1275.py": "core",
+    "test_flow_plateau_degenerate_1275.py": "slow",
     # #1116 item 2: the slope-check probe must not recompile the warm
     # forward inside the backward (abstract-mesh cache key).  ~20 s CPU.
     "test_probe_mesh_context_1116.py": "core",

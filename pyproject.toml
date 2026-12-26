@@ -149,6 +149,10 @@ filterwarnings = [
     # ``pytest.warns`` to verify both still fire.
     "ignore:chi_ramp is deprecated:DeprecationWarning",
     "ignore:chi_auto_bump .* is deprecated:DeprecationWarning",
+    # Six CTMConfig options and iPEPSConfig.gate_order have no effect and warn
+    # when set (_NO_EFFECT_CTM_OPTIONS).  The legacy ad_utils tests set them on
+    # purpose; tests/test_no_effect_options_deprecated.py un-suppresses them.
+    "ignore:(CTMConfig|iPEPSConfig)\\.\\w+ is deprecated and has no effect:DeprecationWarning",
     # compute_excitations is deprecated in favour of compute_spectrum (#1052).
     # test_compute_excitations_is_deprecated un-suppresses it via ``pytest.warns``.
     "ignore:compute_excitations is deprecated:DeprecationWarning",
