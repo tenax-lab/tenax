@@ -239,6 +239,58 @@ def _covariant_tangent(U, s, Vh, dM, k):
     return U @ Om_U, ds, (V @ Om_V).T
 
 
+@jax.custom_vjp
+def _quarter_roots(M: jax.Array):
+    """``((M M^T)^{1/4}, (M^T M)^{1/4}) = (U sqrt(S) U^T, V sqrt(S) V^T)`` of a
+    real square ``M``, with ``S`` Fishman-truncated (#1275, design D3).
+
+    The 2x2 projector reads its halves only through a square-root factor whose
+    rotation cancels in ``P``.  These roots are that factor times an
+    orthogonal matrix, so ``P`` is unchanged, but they are functions of ``M``
+    alone.  Their Daleckii-Krein backward has the divided difference
+
+        Gamma_ij = (r_i - r_j) / (s_i^2 - s_j^2) = 1 / ((r_i + r_j)(s_i + s_j)),
+
+    ``r = sqrt(s)``, which is finite at a pair.  ``s`` is floored at the
+    truncation threshold in ``Gamma``, and two truncated values give 0.
+    """
+    return _quarter_roots_fwd(M)[0]
+
+
+def _quarter_roots_parts(M):
+    U, s, Vh = _dense_svd(M, full_matrices=False)
+    s_t = _fishman_truncate_S(s, 1e-12)
+    return U, s_t, Vh
+
+
+def _quarter_roots_fwd(M):
+    U, s, Vh = _quarter_roots_parts(M)
+    r = jnp.sqrt(s)
+    out = ((U * r[None, :]) @ U.T, (Vh.T * r[None, :]) @ Vh)
+    return out, (M, U, s, Vh)
+
+
+def _quarter_roots_bwd(res, g):
+    M, U, s, Vh = res
+    gL, gR = g
+    V = Vh.T
+    floor = 1e-12 * jnp.max(s)
+    s_f = jnp.maximum(s, floor)
+    r_f = jnp.sqrt(s_f)
+    den = (r_f[:, None] + r_f[None, :]) * (s_f[:, None] + s_f[None, :])
+    both_cut = (s[:, None] == 0) & (s[None, :] == 0)
+    Gam = jnp.where(both_cut, 0.0, 1.0 / den)
+    symL = 0.5 * (gL + gL.T)
+    symR = 0.5 * (gR + gR.T)
+    AL = U @ (Gam * (U.T @ symL @ U)) @ U.T
+    AR = V @ (Gam * (V.T @ symR @ V)) @ V.T
+    # (M M^T)^{1/4} = f(M M^T): d = 2 sym(AL) M dM^T ... -> M-cotangent 2 AL M.
+    return (2.0 * AL @ M + 2.0 * M @ AR,)
+
+
+_quarter_roots.defvjp(_quarter_roots_fwd, _quarter_roots_bwd)
+
+
 @partial(jax.custom_vjp, nondiff_argnums=(2,))
 def _covariant_dense_svd(M: jax.Array, covariant: jax.Array, k: int):
     """``_dense_svd`` of a square real ``M``; the backward is the shipped
@@ -1039,6 +1091,31 @@ def _compute_2x2_projector(
         first_chi_idx, first_D2_idx = chi_M1_col_idx, D2_M1_col_idx
         second_chi_idx, second_D2_idx = chi_M2_row_idx, D2_M2_row_idx
         prime_order = "first_second"  # M_prime = first_half @ second_half
+
+    # #1275 (D3): on an aligned sweep, read the halves through the roots
+    # ``(M M^T)^{1/4}`` / ``(M^T M)^{1/4}``.  They are the factor above times
+    # an orthogonal matrix, so ``P`` is unchanged, and their backward is finite
+    # at the halves' pairs (see ``_quarter_roots``).  Real square halves only.
+    if (
+        covariant_pairs is not None
+        and _reg
+        and not jnp.iscomplexobj(M1)
+        and not jnp.iscomplexobj(M2)
+        and M1.shape[0] == M1.shape[1]
+        and M2.shape[0] == M2.shape[1]
+    ):
+        L1, R1 = _quarter_roots(M1)
+        L2, R2 = _quarter_roots(M2)
+        if direction in ("left", "bottom"):
+            first_root, second_root = L1, R2
+        else:
+            first_root, second_root = R1, L2
+        if (
+            first_root.shape == first_half.shape
+            and second_root.shape == second_half.shape
+        ):
+            first_half = jnp.where(covariant_pairs, first_root, first_half)
+            second_half = jnp.where(covariant_pairs, second_root, second_half)
 
     # variPEPS-style normalization for stability.
     first_norm = jnp.linalg.norm(first_half) + 1e-30
