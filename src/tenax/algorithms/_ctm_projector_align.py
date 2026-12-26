@@ -457,7 +457,7 @@ def _implicit_aligned_Vs(solve, overlaps, sectors, seen, xs, rs):
         J_theta = jax.jacfwd(rho)(theta0, Vs, xs, rs)
         lam = jnp.linalg.solve(J_theta.T, -theta_bar)
         r0, vjp = jax.vjp(lambda x, r: rho(theta0, Vs, x, r), xs, rs)
-        scale = max(jnp.max(jnp.abs(W)) for W in overlaps(Vs, xs, rs))
+        scale = jnp.max(jnp.stack([jnp.max(jnp.abs(W)) for W in overlaps(Vs, xs, rs)]))
         ok = (jnp.max(jnp.abs(r0)) <= _STATIONARY_TOL * scale) & jnp.all(
             jnp.isfinite(lam)
         )

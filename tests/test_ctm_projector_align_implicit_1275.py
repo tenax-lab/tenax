@@ -163,3 +163,16 @@ def test_a_non_stationary_v_is_differentiated_as_a_constant(dense_2site, monkeyp
     g_const = vjp_c(u)
     for a, b in zip(jax.tree.leaves(g_guard), jax.tree.leaves(g_const)):
         np.testing.assert_allclose(np.asarray(a), np.asarray(b), atol=1e-12)
+
+
+def test_the_backward_traces_under_jit(dense_2site):
+    """The sweep runs the alignment inside ``jit`` and ``lax.cond``: the
+    backward must not branch on a traced value."""
+    ref, new, keys, xn, xo, rng = _setup(dense_2site, "top")
+    f = _aligned(ref, new, keys, "top")
+    y, vjp = jax.vjp(f, xn, xo)
+    u = _tangent(jnp.asarray(rng.normal(size=y.shape)), y, keys, xn)
+    eager = vjp(u)
+    jitted = jax.jit(lambda c: vjp(c))(u)
+    for a, b in zip(jax.tree.leaves(eager), jax.tree.leaves(jitted)):
+        np.testing.assert_allclose(np.asarray(a), np.asarray(b), rtol=1e-10, atol=1e-12)
