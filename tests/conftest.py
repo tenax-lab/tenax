@@ -810,6 +810,7 @@ _FILE_MARKERS = {
     "test_gmres_lax.py": "core",
     "test_ipeps_tree_dot.py": "core",
     "test_line_search.py": "core",
+    "test_line_search_unexpected_errors.py": "core",
     "test_lorentzian_eigh_kernel.py": "core",
     "test_projector_backward_dispatch.py": "core",
     "test_svd_adjoint_fd_750.py": "core",
