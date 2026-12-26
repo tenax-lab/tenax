@@ -47,10 +47,18 @@ from tenax.core.tensor import SymmetricTensor
 class ExcitationConfig:
     """Configuration for iPEPS excitation calculation.
 
+    :func:`compute_excitations` takes the CTM environment from the caller, so
+    it reads only ``num_excitations`` and ``null_space_tol``.  ``chi``,
+    ``ctm_max_iter`` and ``ctm_conv_tol`` are not read: the environment's own
+    bond dimension and convergence apply.  They are kept so that existing
+    code still constructs, and a value other than the default gives a
+    ``UserWarning`` (#1297).  :func:`compute_spectrum` with
+    :class:`SpectrumConfig` is the replacement for this path.
+
     Attributes:
-        chi:              CTM bond dimension.
-        ctm_max_iter:     Maximum CTM iterations.
-        ctm_conv_tol:     CTM convergence tolerance.
+        chi:              Not read (see above).
+        ctm_max_iter:     Not read (see above).
+        ctm_conv_tol:     Not read (see above).
         num_excitations:  Number of lowest excitation energies to return.
         null_space_tol:   Threshold for filtering null-space of the norm
                           matrix (eigenvalues below this fraction of the
@@ -62,6 +70,19 @@ class ExcitationConfig:
     ctm_conv_tol: float = 1e-8
     num_excitations: int = 3
     null_space_tol: float = 1e-2
+
+    def __post_init__(self) -> None:
+        unread = {"chi": 20, "ctm_max_iter": 100, "ctm_conv_tol": 1e-8}
+        changed = [k for k, v in unread.items() if getattr(self, k) != v]
+        if changed:
+            warnings.warn(
+                f"ExcitationConfig: {', '.join(changed)} "
+                f"{'is' if len(changed) == 1 else 'are'} not read. "
+                "compute_excitations uses the CTM environment it is given, "
+                "with that environment's own bond dimension and convergence.",
+                UserWarning,
+                stacklevel=3,
+            )
 
 
 @dataclass
