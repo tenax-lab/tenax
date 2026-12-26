@@ -385,9 +385,7 @@ def align_direction(envs_new, envs_old, neighbors, direction):
         Vs = solve_Vs(jax.lax.stop_gradient(xs), jax.lax.stop_gradient(rs))
         Vs = [jax.lax.stop_gradient(V) for V in Vs]
     else:
-        Vs = _implicit_aligned_Vs(
-            solve_Vs, stationarity_W, sectors, seen, xs, rs, stage1=stage1_Vs
-        )
+        Vs = _implicit_aligned_Vs(solve_Vs, stationarity_W, sectors, seen, xs, rs)
 
     out = {c: envs_new[c] for c in coords}
     for key in touched:
@@ -403,11 +401,11 @@ def align_direction(envs_new, envs_old, neighbors, direction):
 #: Elsewhere ``V`` is differentiated as a constant (the pre-#1275 behaviour).
 _STATIONARY_TOL = 1e-8
 # A singular value of ``J_theta`` at or below this fraction of the largest
-# spans its null space (#1275; measured 4e-17 against a next value of 0.17).
+# spans its null space (#1275; measured 2e-17 against a next value of 0.10).
 _NULL_RTOL = 1e-10
 
 
-def _implicit_aligned_Vs(solve, overlaps, sectors, seen, xs, rs, stage1=None):
+def _implicit_aligned_Vs(solve, overlaps, sectors, seen, xs, rs):
     """``solve(xs, rs)`` with the implicit derivative of its stationarity.
 
     ``solve`` returns one orthogonal ``V`` per bond family (real case).  At
@@ -427,15 +425,11 @@ def _implicit_aligned_Vs(solve, overlaps, sectors, seen, xs, rs, stage1=None):
     **A singular ``J_theta`` (#1275).**  The first direction of a sweep has no
     final corner, and its stationarity can leave a joint rotation of its
     families free: ``J_theta`` then has a null space ``N`` (measured: one
-    direction, singular value 4e-17, next 0.17).  Stage 2 does not move ``V``
-    along ``N``, so there ``V`` is the Stage 1 start carried to the solution:
-    with ``R_f = V0_f^T V_f``, a Stage 1 step ``V0_f (1 + omega')`` moves ``V_f``
-    by ``V_f (1 + R_f^T omega' R_f)``.  So
-
-        d theta = -J_theta^+ (J_xs d xs + J_rs d rs) + N N^T t_1,
-
-    where ``t_1`` is that Stage 1 step in ``theta`` coordinates.  ``stage1``
-    returns ``V0``; without it the ``N`` part is held constant.
+    direction, singular value 2e-17, next 0.10).  The output does not depend
+    on ``V`` along ``N``, so the cotangent ``theta_bar`` has no part there
+    (measured: 0 to 2e-9 of 7), and the adjoint is solved on the range of
+    ``J_theta`` only.  A plain solve there returned ``|lam|`` = 3e15 along the
+    left null space and an error of 10 in ``u^T J v``.
     """
     gens = []
     for fi in seen:
@@ -490,26 +484,7 @@ def _implicit_aligned_Vs(solve, overlaps, sectors, seen, xs, rs, stage1=None):
         )
         lam = jnp.where(ok, lam, 0.0)
         xs_bar, rs_bar = vjp(lam)
-        if stage1 is None:
-            return xs_bar, rs_bar
-        # The null part: theta_bar on N, pulled back through Stage 1.
-        N = jnp.where(null[:, None], Vt_j, 0.0)
-        tb_null = jnp.where(ok, N.T @ (N @ theta_bar), 0.0)
-        Vs0 = stage1(xs, rs)
-        Rs = {fi: Vs0[fi].T @ Vs[fi] for fi, _r, _c in gens}
-
-        def t1(x, r):
-            S1 = stage1(x, r)
-            out = []
-            for fi, rows, cols in gens:
-                om = Rs[fi].T @ (Vs0[fi].T @ S1[fi]) @ Rs[fi]
-                out.append(om[rows, cols])
-            return jnp.concatenate(out)
-
-        _t, vjp1 = jax.vjp(t1, xs, rs)
-        xs_n, rs_n = vjp1(tb_null)
-        add = lambda a, b: jax.tree.map(jnp.add, a, b)  # noqa: E731
-        return add(xs_bar, xs_n), add(rs_bar, rs_n)
+        return xs_bar, rs_bar
 
     aligned.defvjp(fwd, bwd)
     return aligned(xs, rs)

@@ -8,12 +8,13 @@ was 1e8 off there.  This test holds the four pieces of the fix together:
 
 * D1, the covariant M' backward (``_covariant_dense_svd``);
 * D2, the implicit alignment ``V`` (``_implicit_aligned_Vs``);
-* the Stage 1 derivative on the null space of ``J_theta``;
+* the adjoint solved on the range of ``J_theta``, which is singular in the
+  first move;
 * D3, the quarter roots for the halves (``_quarter_roots``).
 
 Measured: u^T J v from the VJP matches the central difference of the sweep
-to 8e-9; without the null-space derivative the error is 3e-2, and without D3
-it is also about 3e-2.
+to 8e-9; a plain solve on ``J_theta`` gives an error of 10, and without D3
+the error is about 3e-2.
 """
 
 import warnings
