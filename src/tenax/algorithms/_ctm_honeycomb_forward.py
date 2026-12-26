@@ -85,9 +85,9 @@ def honeycomb_ctm_run(
         conv_tol: Convergence tolerance — see ``conv_method``.
         projector_method: ``"biorthogonal"`` (default), ``"eigh"``, or
             ``"svd"`` (the latter two are isometric A=B opt-in paths).
-        forward_gauge: ``"phase"`` (default — phase fix per sublattice
-            update inside the projector build) or ``"sigma"`` /
-            ``"none"`` reserved for the isometric path.
+        forward_gauge: ``"phase"`` (default), the only value implemented:
+            the biorthogonal projector absorbs the gauge.  Any other value
+            raises ``ValueError``.
         renormalize: Inf-norm normalize all 9 fields after each sweep.
         conv_method: ``"elementwise"`` (max-abs leaf diff, default) or
             ``"svd"`` (per-corner singular-value diff). The two map onto
