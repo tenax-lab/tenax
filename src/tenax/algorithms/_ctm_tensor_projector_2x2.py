@@ -11,6 +11,8 @@ Used by ``_ctm_tensor_move_*_2x2`` in ``_ctm_tensor_moves.py``.
 
 from __future__ import annotations
 
+from functools import partial
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -191,6 +193,82 @@ _GAUGE_REF_STEP = (np.sqrt(5.0) - 1.0) / 2.0
 _GAUGE_REF_FLOOR = 1e-8
 
 
+def _covariant_tangent(U, s, Vh, dM, k):
+    """First-order ``(dU, ds, dVh)`` of ``M = U diag(s) Vh`` with the kept
+    bond's unitary rotation dropped (#1275, design D1).
+
+    Square real ``M``.  Write ``K = U^T dM V``.  For ``i != j`` the common
+    rotation ``Sigma = (Omega_U + Omega_V)/2`` is ``(K_ij + K_ji) / (2 (s_j -
+    s_i))`` (singular at a pair) and the opposite one ``Delta = (Omega_U -
+    Omega_V)/2`` is ``(K_ij - K_ji) / (2 (s_i + s_j))`` (finite).  The
+    projectors use ``V`` as ``V S^{-1/2}`` and ``U`` as ``S^{-1/2} U^T``, so on
+    the kept bond ``Sigma`` acts as ``g + r``: a skew ``g`` (a unitary bond
+    rotation, carrying the whole ``1/gap``) plus the finite remainder
+
+        r_ij = -(K_ij + K_ji) / (4 sqrt(s_i s_j)).
+
+    The #1136 alignment ``V``, differentiated implicitly, absorbs any unitary
+    rotation of the bond, so the kept-kept ``Sigma`` is replaced by the part
+    that gives ``r``: ``(K_ij + K_ji) / (4 s_j)`` on ``U`` and ``-(K_ij +
+    K_ji) / (4 s_i)`` on ``V``.  Kept/discarded entries keep the exact
+    ``Sigma``.  Only the kept columns are returned (the rest are zero).
+    """
+    n = s.shape[0]
+    V = Vh.T
+    K = U.T @ dM @ V
+    Kp, Km = K + K.T, K - K.T
+    si, sj = s[:, None], s[None, :]
+    tiny = jnp.finfo(s.dtype).tiny
+    kept = jnp.arange(n) < k
+    both = kept[:, None] & kept[None, :]
+    off = ~jnp.eye(n, dtype=bool)
+
+    def safe_div(a, b):
+        ok = jnp.abs(b) > tiny
+        return jnp.where(ok, a / jnp.where(ok, b, 1.0), 0.0)
+
+    Delta = jnp.where(off, safe_div(Km, 2 * (si + sj)), 0.0)
+    Sig_exact = jnp.where(off & ~both, safe_div(Kp, 2 * (sj - si)), 0.0)
+    Sig_U = Sig_exact + jnp.where(off & both, safe_div(Kp, 4 * sj), 0.0)
+    Sig_V = Sig_exact - jnp.where(off & both, safe_div(Kp, 4 * si), 0.0)
+    col = kept[None, :]
+    Om_U = jnp.where(col, Sig_U + Delta, 0.0)
+    Om_V = jnp.where(col, Sig_V - Delta, 0.0)
+    ds = jnp.where(kept, jnp.diag(K), 0.0)
+    return U @ Om_U, ds, (V @ Om_V).T
+
+
+@partial(jax.custom_vjp, nondiff_argnums=(2,))
+def _covariant_dense_svd(M: jax.Array, covariant: jax.Array, k: int):
+    """``_dense_svd`` of a square real ``M``; the backward is the shipped
+    Lorentzian one, or, where ``covariant`` is true, the transpose of
+    :func:`_covariant_tangent` (#1275).  ``covariant`` is a traced flag: the
+    sweep's ``has_exact_pair`` decision, which also gates the alignment."""
+    U, s, Vh = _dense_svd(M, full_matrices=False)
+    return U, s, Vh
+
+
+def _covariant_dense_svd_fwd(M, covariant, k):
+    U, s, Vh = _dense_svd(M, full_matrices=False)
+    return (U, s, Vh), (U, s, Vh, covariant)
+
+
+def _covariant_dense_svd_bwd(k, residuals, g):
+    from tenax.algorithms._ad_primitives import _svd_sector_backward
+
+    U, s, Vh, covariant = residuals
+    dU, ds, dVh = g
+    shipped = _svd_sector_backward(U, s, Vh, dU, ds, dVh)
+    _, transpose = jax.vjp(
+        lambda dM: _covariant_tangent(U, s, Vh, dM, k), jnp.zeros_like(U)
+    )
+    (cov,) = transpose((dU, ds, dVh))
+    return jnp.where(covariant, cov, shipped), None
+
+
+_covariant_dense_svd.defvjp(_covariant_dense_svd_fwd, _covariant_dense_svd_bwd)
+
+
 def _gauge_reference_vector(n_rows: int) -> np.ndarray:
     """Fixed, generic reference weights ``w`` for the swap-robust gauge (#841).
 
@@ -285,6 +363,7 @@ def _gauge_fixed_svd(
     regularized: bool = False,
     split: bool = False,
     swap_block: int | None = None,
+    covariant: tuple | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Reconstruction-preserving gauge-fixed SVD for the 2x2 projector.
 
@@ -316,6 +395,8 @@ def _gauge_fixed_svd(
             differentiated (#983), since the Fishman halves are routinely
             rank deficient.
         split: Route the *backward* through :func:`_split_dense_svd` instead.
+        covariant: ``(flag, k)`` with ``regularized``: route the backward through
+            :func:`_covariant_dense_svd` (traced ``flag``, ``k`` kept values; #1275).
         swap_block: Rows of ``M`` are ``(chi, D^2)`` row-major with
             ``swap_block = D^2``: the ket<->bra swap permutes rows within each
             consecutive block of this many rows.  Pass it for the double
@@ -325,6 +406,8 @@ def _gauge_fixed_svd(
     """
     if split:
         U, s, Vh = _split_dense_svd(M)
+    elif regularized and covariant is not None:
+        U, s, Vh = _covariant_dense_svd(M, covariant[0], covariant[1])
     elif regularized:
         U, s, Vh = _regularized_dense_svd(M)
     else:
@@ -695,6 +778,7 @@ def _compute_2x2_projector(
     base_charges: np.ndarray | None = None,
     projector_backward: str = "auto",
     incoming_chi_charges: np.ndarray | None = None,
+    covariant_pairs: jax.Array | None = None,
 ) -> tuple[Tensor, Tensor, jax.Array]:
     r"""Fishman 2x2 plaquette cross-projector for the multisite CTM move.
 
@@ -975,7 +1059,20 @@ def _compute_2x2_projector(
         # P_second ~ second @ V_M S^-1/2 (row side -> chi_new)
         M_prime = first_half @ second_half
 
-    U_M, S_M, V_M_h = _gauge_fixed_svd(M_prime, regularized=_reg, split=_split)
+    # ``covariant_pairs`` (#1275): the sweep aligns this bond and
+    # differentiates the alignment, so the backward may drop the bond's
+    # unitary rotation (see ``_covariant_tangent``).  Real square M' only.
+    _cov = None
+    if (
+        covariant_pairs is not None
+        and _reg
+        and not jnp.iscomplexobj(M_prime)
+        and M_prime.shape[0] == M_prime.shape[1]
+    ):
+        _cov = (covariant_pairs, min(chi, M_prime.shape[0]))
+    U_M, S_M, V_M_h = _gauge_fixed_svd(
+        M_prime, regularized=_reg, split=_split, covariant=_cov
+    )
     k = min(chi, S_M.shape[0])
     # ε_T from the FULL spectrum (before truncation) — variPEPS §2.8.2
     # indicator that drives ``chi_auto_bump``.  Issue #474.

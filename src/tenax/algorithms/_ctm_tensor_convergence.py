@@ -540,6 +540,10 @@ def _ctm_tensor_sweep_multisite(
                         incoming_chi_charges=_seam_chi_charges(
                             envs_old, neighbors, s_anchor, direction, chi
                         ),
+                        # An aligned sweep differentiates the alignment, so
+                        # the projector backward drops the new bond's
+                        # unitary rotation (#1275).
+                        covariant_pairs=pair if align_now else None,
                     )
                 )
                 projectors[s_anchor] = (P_top, P_bot)
