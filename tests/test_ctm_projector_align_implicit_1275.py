@@ -133,7 +133,7 @@ def test_the_aligned_output_differentiates_v(direction, dense_2site):
 def test_a_constant_v_fails_the_same_check(direction, dense_2site, monkeypatch):
     """The pre-#1275 backward (``V`` as a constant) is not the derivative."""
 
-    def frozen(solve, _overlaps, _sectors, _seen, xs, rs):
+    def frozen(solve, _overlaps, _sectors, _seen, xs, rs, stage1=None):
         Vs = solve(jax.lax.stop_gradient(xs), jax.lax.stop_gradient(rs))
         return [jax.lax.stop_gradient(V) for V in Vs]
 
@@ -154,7 +154,7 @@ def test_a_non_stationary_v_is_differentiated_as_a_constant(dense_2site, monkeyp
     u = jnp.asarray(rng.normal(size=y.shape))
     g_guard = vjp(u)
 
-    def frozen(solve, _overlaps, _sectors, _seen, xs, rs):
+    def frozen(solve, _overlaps, _sectors, _seen, xs, rs, stage1=None):
         Vs = solve(jax.lax.stop_gradient(xs), jax.lax.stop_gradient(rs))
         return [jax.lax.stop_gradient(V) for V in Vs]
 

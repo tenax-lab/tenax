@@ -279,8 +279,8 @@ def align_direction(envs_new, envs_old, neighbors, direction):
     refine = list(range(len(families)))
     edges = final
 
-    def solve_Vs(xs, rs):
-        """Stage 1 and Stage 2 below, from the blocks ``xs`` and reference ``rs``."""
+    def stage1_Vs(xs, rs):
+        """Stage 1 below: the start ``Vs0`` from the corner overlaps."""
         # A family with a leg on a final corner starts from that corner: its
         # other leg was aligned by an earlier direction, so one polar factor is
         # exact where the corner has full rank.  The rest (the first
@@ -308,6 +308,11 @@ def align_direction(envs_new, envs_old, neighbors, direction):
             else sector_polar(fi, a[0])
             for fi, (a, d) in enumerate(zip(acc, dims))
         ]
+        return Vs0
+
+    def solve_Vs(xs, rs):
+        """Stage 1 and Stage 2 below, from the blocks ``xs`` and reference ``rs``."""
+        Vs0 = stage1_Vs(xs, rs)
 
         # Stage 2: alternating polar factors on all final tensors.  A final
         # corner alone pins its family only where it has full rank: in a null
@@ -380,7 +385,9 @@ def align_direction(envs_new, envs_old, neighbors, direction):
         Vs = solve_Vs(jax.lax.stop_gradient(xs), jax.lax.stop_gradient(rs))
         Vs = [jax.lax.stop_gradient(V) for V in Vs]
     else:
-        Vs = _implicit_aligned_Vs(solve_Vs, stationarity_W, sectors, seen, xs, rs)
+        Vs = _implicit_aligned_Vs(
+            solve_Vs, stationarity_W, sectors, seen, xs, rs, stage1=stage1_Vs
+        )
 
     out = {c: envs_new[c] for c in coords}
     for key in touched:
@@ -395,9 +402,12 @@ def align_direction(envs_new, envs_old, neighbors, direction):
 #: its stationary point: ``max |skew(W)|`` below this fraction of ``max |W|``.
 #: Elsewhere ``V`` is differentiated as a constant (the pre-#1275 behaviour).
 _STATIONARY_TOL = 1e-8
+# A singular value of ``J_theta`` at or below this fraction of the largest
+# spans its null space (#1275; measured 4e-17 against a next value of 0.17).
+_NULL_RTOL = 1e-10
 
 
-def _implicit_aligned_Vs(solve, overlaps, sectors, seen, xs, rs):
+def _implicit_aligned_Vs(solve, overlaps, sectors, seen, xs, rs, stage1=None):
     """``solve(xs, rs)`` with the implicit derivative of its stationarity.
 
     ``solve`` returns one orthogonal ``V`` per bond family (real case).  At
@@ -413,6 +423,19 @@ def _implicit_aligned_Vs(solve, overlaps, sectors, seen, xs, rs):
     per family and sector) and is built densely with ``jacfwd``.  Families
     outside ``seen`` and a ``V`` that is not stationary (see
     ``_STATIONARY_TOL``) are differentiated as constants.
+
+    **A singular ``J_theta`` (#1275).**  The first direction of a sweep has no
+    final corner, and its stationarity can leave a joint rotation of its
+    families free: ``J_theta`` then has a null space ``N`` (measured: one
+    direction, singular value 4e-17, next 0.17).  Stage 2 does not move ``V``
+    along ``N``, so there ``V`` is the Stage 1 start carried to the solution:
+    with ``R_f = V0_f^T V_f``, a Stage 1 step ``V0_f (1 + omega')`` moves ``V_f``
+    by ``V_f (1 + R_f^T omega' R_f)``.  So
+
+        d theta = -J_theta^+ (J_xs d xs + J_rs d rs) + N N^T t_1,
+
+    where ``t_1`` is that Stage 1 step in ``theta`` coordinates.  ``stage1``
+    returns ``V0``; without it the ``N`` part is held constant.
     """
     gens = []
     for fi in seen:
@@ -455,7 +478,11 @@ def _implicit_aligned_Vs(solve, overlaps, sectors, seen, xs, rs):
             ]
         )
         J_theta = jax.jacfwd(rho)(theta0, Vs, xs, rs)
-        lam = jnp.linalg.solve(J_theta.T, -theta_bar)
+        # J = U diag(s) Vt; the adjoint of -J^+ is -(U s^+ Vt) on theta_bar.
+        U_j, s_j, Vt_j = jnp.linalg.svd(J_theta)
+        null = s_j <= _NULL_RTOL * s_j[0]
+        s_inv = jnp.where(null, 0.0, 1.0 / jnp.where(null, 1.0, s_j))
+        lam = -(U_j * s_inv[None, :]) @ (Vt_j @ theta_bar)
         r0, vjp = jax.vjp(lambda x, r: rho(theta0, Vs, x, r), xs, rs)
         scale = jnp.max(jnp.stack([jnp.max(jnp.abs(W)) for W in overlaps(Vs, xs, rs)]))
         ok = (jnp.max(jnp.abs(r0)) <= _STATIONARY_TOL * scale) & jnp.all(
@@ -463,7 +490,26 @@ def _implicit_aligned_Vs(solve, overlaps, sectors, seen, xs, rs):
         )
         lam = jnp.where(ok, lam, 0.0)
         xs_bar, rs_bar = vjp(lam)
-        return xs_bar, rs_bar
+        if stage1 is None:
+            return xs_bar, rs_bar
+        # The null part: theta_bar on N, pulled back through Stage 1.
+        N = jnp.where(null[:, None], Vt_j, 0.0)
+        tb_null = jnp.where(ok, N.T @ (N @ theta_bar), 0.0)
+        Vs0 = stage1(xs, rs)
+        Rs = {fi: Vs0[fi].T @ Vs[fi] for fi, _r, _c in gens}
+
+        def t1(x, r):
+            S1 = stage1(x, r)
+            out = []
+            for fi, rows, cols in gens:
+                om = Rs[fi].T @ (Vs0[fi].T @ S1[fi]) @ Rs[fi]
+                out.append(om[rows, cols])
+            return jnp.concatenate(out)
+
+        _t, vjp1 = jax.vjp(t1, xs, rs)
+        xs_n, rs_n = vjp1(tb_null)
+        add = lambda a, b: jax.tree.map(jnp.add, a, b)  # noqa: E731
+        return add(xs_bar, xs_n), add(rs_bar, rs_n)
 
     aligned.defvjp(fwd, bwd)
     return aligned(xs, rs)
