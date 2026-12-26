@@ -429,7 +429,8 @@ def _implicit_aligned_Vs(solve, overlaps, sectors, seen, xs, rs):
     on ``V`` along ``N``, so the cotangent ``theta_bar`` has no part there
     (measured: 0 to 2e-9 of 7), and the adjoint is solved on the range of
     ``J_theta`` only.  A plain solve there returned ``|lam|`` = 3e15 along the
-    left null space and an error of 10 in ``u^T J v``.
+    left null space and an error of 10 in ``u^T J v`` (measured before
+    the quarter roots of #1275 D3; it still fails the sweep-Jacobian test).
     """
     gens = []
     for fi in seen:

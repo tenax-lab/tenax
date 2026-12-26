@@ -13,8 +13,8 @@ was 1e8 off there.  This test holds the four pieces of the fix together:
 * D3, the quarter roots for the halves (``_quarter_roots``).
 
 Measured: u^T J v from the VJP matches the central difference of the sweep
-to 8e-9; a plain solve on ``J_theta`` gives an error of 10, and without D3
-the error is about 3e-2.
+to 8e-9.  A plain solve on ``J_theta`` fails it (error 10, measured before D3),
+and so does the fix without D1 or without D3 (about 3e-2 without D3).
 """
 
 import warnings
