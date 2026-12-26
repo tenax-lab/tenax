@@ -294,6 +294,12 @@ result = compute_excitations(A_opt, env, H_bond, E_gs, momenta, config)
 # result.momenta   -- shape (num_k, 2)
 ```
 
+`ExcitationConfig` is read only for `num_excitations` and `null_space_tol`.
+`compute_excitations` uses the CTM environment you pass, with its own bond
+dimension and convergence, so `chi`, `ctm_max_iter` and `ctm_conv_tol` are
+not read. Setting one of them to a value other than its default gives a
+`UserWarning` (#1297).
+
 ### Mixed double-layer tensors
 
 The norm and energy functionals require contracting CTM networks with $B$
