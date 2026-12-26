@@ -42,6 +42,10 @@ def fixed_point():
     mp = pytest.MonkeyPatch()
     # The aligned branch only: the forward gate is not what this tests.
     mp.setattr(ctc, "has_exact_pair", lambda envs: jnp.asarray(True))
+    # The jitted CTM step is memoised: a trace from an earlier test would keep
+    # the real gate.  Trace afresh, and leave no patched trace behind.
+    ead._VJP_CACHE.clear()
+    jax.clear_caches()
     cap = {}
     orig = ead._make_jit_ctm_step
 
@@ -80,6 +84,8 @@ def fixed_point():
     )
     yield cap, residual
     mp.undo()
+    ead._VJP_CACHE.clear()
+    jax.clear_caches()
 
 
 def test_the_backward_is_the_jacobian_of_the_aligned_sweep(fixed_point):

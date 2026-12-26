@@ -523,29 +523,46 @@ def _ctm_tensor_sweep_multisite(
                 s_TR = neighbors[s_anchor]["right"]
                 s_BL = neighbors[s_anchor]["bottom"]
                 s_BR = neighbors[s_TR]["bottom"]
-                P_top, P_bot, eps_T_plaq, smallest_S_plaq = (
-                    _compute_plaquette_projector_pair(
-                        envs_old[s_anchor],
-                        envs_old[s_TR],
-                        envs_old[s_BL],
-                        envs_old[s_BR],
-                        double_layers[s_anchor],
-                        double_layers[s_TR],
-                        double_layers[s_BL],
-                        double_layers[s_BR],
-                        chi,
-                        direction,
-                        base_charges=base_charges,
-                        projector_backward=projector_backward,
-                        incoming_chi_charges=_seam_chi_charges(
-                            envs_old, neighbors, s_anchor, direction, chi
-                        ),
-                        # An aligned sweep differentiates the alignment, so
-                        # the projector backward drops the new bond's
-                        # unitary rotation (#1275).
-                        covariant_pairs=pair if align_now else None,
-                    )
+                plaq_args = (
+                    envs_old[s_anchor],
+                    envs_old[s_TR],
+                    envs_old[s_BL],
+                    envs_old[s_BR],
+                    double_layers[s_anchor],
+                    double_layers[s_TR],
+                    double_layers[s_BL],
+                    double_layers[s_BR],
+                    chi,
+                    direction,
                 )
+                plaq_kw = dict(
+                    base_charges=base_charges,
+                    projector_backward=projector_backward,
+                    incoming_chi_charges=_seam_chi_charges(
+                        envs_old, neighbors, s_anchor, direction, chi
+                    ),
+                )
+
+                def _plaq(covariant, args=plaq_args, kw=plaq_kw):
+                    return _compute_plaquette_projector_pair(
+                        *args, covariant_pairs=covariant, **kw
+                    )
+
+                if align_now:
+                    # An aligned sweep differentiates the alignment, so its
+                    # projector reads the halves through the roots and
+                    # drops the new bond's rotation from the backward
+                    # (#1275).  The branch sits around the whole call: a
+                    # sweep without pairs must stay bit-identical to the
+                    # plain one (#1136), and a branch inside the projector
+                    # moved it by 2.6e-14.
+                    P_top, P_bot, eps_T_plaq, smallest_S_plaq = jax.lax.cond(
+                        pair,
+                        lambda: _plaq(True),
+                        lambda: _plaq(None),
+                    )
+                else:
+                    P_top, P_bot, eps_T_plaq, smallest_S_plaq = _plaq(None)
                 projectors[s_anchor] = (P_top, P_bot)
                 max_eps = jnp.maximum(max_eps, jnp.asarray(eps_T_plaq))
                 max_smallest_S = jnp.maximum(

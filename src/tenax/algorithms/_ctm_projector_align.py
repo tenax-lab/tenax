@@ -473,11 +473,14 @@ def _implicit_aligned_Vs(solve, overlaps, sectors, seen, xs, rs):
             ]
         )
         J_theta = jax.jacfwd(rho)(theta0, Vs, xs, rs)
-        # J = U diag(s) Vt; the adjoint of -J^+ is -(U s^+ Vt) on theta_bar.
-        U_j, s_j, Vt_j = jnp.linalg.svd(J_theta)
-        null = s_j <= _NULL_RTOL * s_j[0]
-        s_inv = jnp.where(null, 0.0, 1.0 / jnp.where(null, 1.0, s_j))
-        lam = -(U_j * s_inv[None, :]) @ (Vt_j @ theta_bar)
+        # lam = -(J^T)^+ theta_bar = -(J J^T)^+ J theta_bar, through ``eigh``
+        # (the adjoint carries no SVD; see test_linearize_once_adjoint).  The
+        # squared condition is harmless: off its null space J is well
+        # conditioned (singular values 0.1 to 3).
+        ev, Q = jnp.linalg.eigh(J_theta @ J_theta.T)
+        null = ev <= (_NULL_RTOL * jnp.max(ev) ** 0.5) ** 2
+        ev_inv = jnp.where(null, 0.0, 1.0 / jnp.where(null, 1.0, ev))
+        lam = -(Q * ev_inv[None, :]) @ (Q.T @ (J_theta @ theta_bar))
         r0, vjp = jax.vjp(lambda x, r: rho(theta0, Vs, x, r), xs, rs)
         scale = jnp.max(jnp.stack([jnp.max(jnp.abs(W)) for W in overlaps(Vs, xs, rs)]))
         ok = (jnp.max(jnp.abs(r0)) <= _STATIONARY_TOL * scale) & jnp.all(

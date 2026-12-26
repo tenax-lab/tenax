@@ -831,7 +831,7 @@ def _compute_2x2_projector(
     base_charges: np.ndarray | None = None,
     projector_backward: str = "auto",
     incoming_chi_charges: np.ndarray | None = None,
-    covariant_pairs: jax.Array | None = None,
+    covariant_pairs: bool | None = None,
 ) -> tuple[Tensor, Tensor, jax.Array]:
     r"""Fishman 2x2 plaquette cross-projector for the multisite CTM move.
 
@@ -1096,26 +1096,28 @@ def _compute_2x2_projector(
     # ``(M M^T)^{1/4}`` / ``(M^T M)^{1/4}``.  They are the factor above times
     # an orthogonal matrix, so ``P`` is unchanged, and their backward is finite
     # at the halves' pairs (see ``_quarter_roots``).  Real square halves only.
+    # The forward must not depend on ``projector_backward``: the roots follow
+    # the aligned branch alone, for every backward mode.
     if (
         covariant_pairs is not None
-        and _reg
         and not jnp.iscomplexobj(M1)
         and not jnp.iscomplexobj(M2)
         and M1.shape[0] == M1.shape[1]
         and M2.shape[0] == M2.shape[1]
     ):
-        L1, R1 = _quarter_roots(M1)
-        L2, R2 = _quarter_roots(M2)
-        if direction in ("left", "bottom"):
-            first_root, second_root = L1, R2
-        else:
-            first_root, second_root = R1, L2
-        if (
-            first_root.shape == first_half.shape
-            and second_root.shape == second_half.shape
-        ):
-            first_half = jnp.where(covariant_pairs, first_root, first_half)
-            second_half = jnp.where(covariant_pairs, second_root, second_half)
+        left_side = direction in ("left", "bottom")
+
+        def _roots(halves):
+            L1, R1 = _quarter_roots(M1)
+            L2, R2 = _quarter_roots(M2)
+            return (L1, R2) if left_side else (R1, L2)
+
+        shapes_match = (M1.shape[0], M1.shape[0]) == first_half.shape and (
+            M2.shape[1],
+            M2.shape[1],
+        ) == second_half.shape
+        if shapes_match:
+            first_half, second_half = _roots((first_half, second_half))
 
     # variPEPS-style normalization for stability.
     first_norm = jnp.linalg.norm(first_half) + 1e-30
