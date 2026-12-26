@@ -56,7 +56,6 @@ config = iPEPSConfig(
     num_imaginary_steps=100,   # imaginary time evolution steps
     dt=0.05,                   # time step size
     ctm=ctm_config,
-    gate_order="sequential",
 )
 ```
 
@@ -564,19 +563,21 @@ per stage.
 #### Backward method selection
 
 The backward pass for CTM implicit differentiation (``gs_implicit_ad=True``)
-has two options:
+solves ``(I - J^T) λ = g``; ``CTMConfig.adjoint_method`` picks the solver:
 
 | Method | Setting | Description |
 |--------|---------|-------------|
-| Iterative VJP | ``ad_backward_method="vjp"`` (default) | Neumann series accumulation of VJP (YASTN-style). The regression-covered backward for the implicit path. |
-| GMRES | ``ad_backward_method="gmres"`` | Direct linear solve of ``(I - J^T) λ = g``. **Experimental / documented unstable** — the GMRES backward is currently tracked as an open gap and its regression test is marked ``xfail`` (see issue #292). |
+| Fixed point | ``adjoint_method="fixed_point"`` (default) | Neumann loop on the fused engine, with a GMRES fallback when it does not converge. |
+| GMRES | ``adjoint_method="gmres"`` | Straight to the single-matvec GMRES solve. |
+
+``ad_backward_method`` is deprecated and has no effect: it selected a legacy
+backward that no entry point runs (#292).
 
 **To avoid the implicit-diff linear solve entirely**: set
 ``gs_implicit_ad=False`` (explicit AD is opt-in; the default
 ``gs_implicit_ad=True`` uses implicit diff). Explicit AD does not use the
 ``(I - J^T)`` solve at all and is the fastest path on the 1-site C4v
-workflow. If you use the implicit path, prefer ``ad_backward_method="vjp"``
-(the default) until the GMRES backward is stabilized.
+workflow.
 
 ```python
 # Explicit-AD configuration — explicit AD + QR projectors (forward gauge not applied, #1074)
