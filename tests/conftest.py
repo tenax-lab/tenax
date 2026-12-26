@@ -371,6 +371,9 @@ _FILE_MARKERS = {
     # permuted state, so the energy check that normally catches everything
     # passes.  Small L=6 DMRG runs, a few seconds.
     "test_dmrg_phys_basis.py": "core",
+    # The DMRG JIT sweeps do not drop svd_trunc_err / lanczos_tol without a
+    # word (#1297).  Mocked dispatch plus two L=6 dense sweeps, seconds.
+    "test_dmrg_jit_dropped_options.py": "core",
     # Knobs the root-implicit path accepted and then ignored (#792).  Mostly
     # config validation and one warning: milliseconds, no CTM.  The masked-
     # gradient convergence-flag test does converge one final D=2/chi=4 env
