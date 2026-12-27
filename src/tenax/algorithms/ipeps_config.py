@@ -1098,8 +1098,8 @@ class iPEPSConfig:
     # (see project_v9_collapse_findings.md).  On rejection the
     # optimizer rolls back to ``best_params``, clears L-BFGS history,
     # and reinits the optimizer state.  ``None`` (default) disables
-    # the guard.  Currently honoured only on the 2-site Tensor AD
-    # path.
+    # the guard.  Honoured by the 1-site (``_optimize_gs_ad_tensor``)
+    # and 2-site (``_optimize_gs_ad_tensor_2site``) Tensor AD loops.
     gs_grad_spike_ratio: float | None = None
     gs_grad_spike_window: int = 5
     gs_line_search: bool | None = None  # None = auto (True for lbfgs/cg)

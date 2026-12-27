@@ -622,6 +622,34 @@ are fixed by the site tensors; filter on the chi legs if you need only those.
 
 Dense input is accepted; its chi legs carry one sector each.
 
+### Ties across sectors and layout cycles (#1101)
+
+The eager cut keeps the global top chi values over all sectors.  When the
+cut falls inside a group of tied values in different sectors, tie-breaking
+picks the sector.  On a model with a `+q`/`-q` symmetry (XXZ) the `+q` and
+`-q` spectra tie exactly at a symmetric layout, and a chi that splits such a
+pair breaks the symmetry.  Measured (U(1) XXZ Δ=0.3, D=3, 2-site, cold
+`python_loop_ctm_converge`, 300 sweeps):
+
+| chi | layout | converged | E |
+|---|---|---|---|
+| 8 | symmetric | yes (55 sweeps) | -0.5563475465 |
+| 10 | split | no | -0.5547380056 |
+| 12 | split | no | -0.5565468655 |
+| 16 | symmetric | yes (193 sweeps) | -0.5567418025 |
+
+At the symmetric layouts the `±q` values agree to 3e-15 of `s_max`.  After a
+split they do not: the environment itself breaks the symmetry (at chi=12,
+`q=+6` drops 9.7e-3 while `q=-6` keeps 2.2e-2).  So the split is visible only
+at the cut where it happens.
+
+The layout phase therefore warns once (`UserWarning`, naming #1101) when an
+eager cut splits values tied within 1e-10 of `s_max` across sectors.  Ties
+below 1e-8 of `s_max` (the zeros of a rank-deficient spectrum) do not count.
+Pick a chi that keeps tied groups whole.  The phase also stops on a layout
+cycle of any period (it detected only two-cycles before; a re-entered phase
+cycled with period 3 and ran to the cap).  The cut itself does not change.
+
 During the run, the optimizer re-checks the layout at every step boundary
 (`gs_layout_recheck`); see {doc}`ipeps_ad_paths`.
 
