@@ -46,6 +46,7 @@ from tenax.algorithms._ctm_hold import (
     hold_test,
 )
 from tenax.algorithms._ctm_projector_align import (
+    _PAIR_GAP,
     SWEEP_ORDER,
     align_direction,
     dense_envs,
@@ -368,6 +369,7 @@ def _ctm_tensor_sweep_multisite(
     device_mesh=None,
     chunk_size: int | None = None,
     align_projectors: bool = False,
+    pair_gap: float | None = None,
 ) -> tuple[dict[Coord, CTMTensorEnv], jax.Array, jax.Array]:
     """One full multisite CTM sweep over all sites and directions.
 
@@ -402,6 +404,10 @@ def _ctm_tensor_sweep_multisite(
                         on a dense env whose input corners hold an exact
                         pair of kept values; any other sweep is the plain
                         one, bit for bit.
+        pair_gap:       Relative gap below which two corner values are an
+                        exact pair; the forward passes
+                        ``pair_gap_for(conv_tol)`` (#1275).  ``None`` means
+                        the fixed ``_PAIR_GAP``.
 
     Returns:
         ``(envs, max_eps, max_smallest_S)`` — updated per-coord env dict,
@@ -502,11 +508,14 @@ def _ctm_tensor_sweep_multisite(
         # only after its second move, and must match the input then.
         envs_start = dict(envs)
         # Only a dense env with an exact corner pair is aligned; every other
-        # state runs the plain sweep (see ``_PAIR_GAP``).  One decision per
-        # sweep, from its input.
+        # state runs the plain sweep.  "Exact" is relative to the forward's
+        # tolerance (``pair_gap_for(conv_tol)``).  One decision per sweep,
+        # from its input.
         align_now = align_projectors and dense_envs(envs)
         if align_now:
-            pair = has_exact_pair(envs_start)
+            pair = has_exact_pair(
+                envs_start, _PAIR_GAP if pair_gap is None else pair_gap
+            )
         # ``SWEEP_ORDER`` is the order ``align_direction`` relies on.
         for direction in SWEEP_ORDER:
             envs_old = dict(envs)

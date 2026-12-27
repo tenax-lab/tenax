@@ -109,6 +109,32 @@ _PAIR_GAP = 1e-9
 #: Values below this fraction of the largest are a rank-deficient tail
 #: (pairs of 1e-16 there are round-off, not a degenerate block).
 _PAIR_FLOOR = 1e-8
+#: Largest gate gap: below the smallest gap between distinct values that the
+#: test states showed (3.1e-5, a transient).  A false pair runs the aligned
+#: sweep on a pair-free state, which can stop it converging (see above).
+_PAIR_GAP_CAP = 1e-5
+
+
+def pair_gap_for(conv_tol: float) -> float:
+    """The gate's pair gap for a forward that converges to ``conv_tol``.
+
+    A fixed point resolves an exact pair only to its tolerance.  Measured on
+    the D=3 Heisenberg SU state (#1275; chi 8 and 16, conv_tol 1e-5 to
+    1e-12): the widest in-pair gap is 4 to 12 times ``conv_tol``.  So the gap
+    is ``100 * conv_tol``, kept between ``_PAIR_GAP`` (a tight run gates as
+    before) and ``_PAIR_GAP_CAP``.
+    """
+    return float(min(max(100.0 * float(conv_tol), _PAIR_GAP), _PAIR_GAP_CAP))
+
+
+def align_kwargs(forward_gauge: str | None, recipe: str, conv_tol: float) -> dict:
+    """The jitted step's static alignment arguments for one forward.
+
+    ``pair_gap`` is ``None`` when the sweep does not align, so a run that
+    never aligns does not trace once per ``conv_tol``.
+    """
+    on = aligns(forward_gauge, recipe)
+    return {"align_projectors": on, "pair_gap": pair_gap_for(conv_tol) if on else None}
 
 
 def dense_envs(envs) -> bool:
@@ -122,17 +148,18 @@ def dense_envs(envs) -> bool:
     )
 
 
-def has_exact_pair(envs):
+def has_exact_pair(envs, gap: float = _PAIR_GAP):
     """Traced bool: some corner of ``envs`` has two kept values within
-    ``_PAIR_GAP`` of each other (relative to its largest), both above
-    ``_PAIR_FLOOR``.  Read under ``stop_gradient``: a gauge decision."""
+    ``gap`` of each other (relative to its largest), both above
+    ``_PAIR_FLOOR``.  Read under ``stop_gradient``: a gauge decision.
+    The sweep passes ``gap = pair_gap_for(conv_tol)``."""
     flags = []
     for e in envs.values():
         for f in ("C1", "C2", "C3", "C4"):
             m = jax.lax.stop_gradient(getattr(e, f).todense())
             s = jnp.linalg.svd(m, compute_uv=False)
             s = s / jnp.maximum(s[0], jnp.finfo(s.dtype).tiny)
-            pair = (s[:-1] - s[1:] < _PAIR_GAP) & (s[1:] > _PAIR_FLOOR)
+            pair = (s[:-1] - s[1:] < gap) & (s[1:] > _PAIR_FLOOR)
             flags.append(jnp.any(pair))
     return jnp.any(jnp.stack(flags))
 

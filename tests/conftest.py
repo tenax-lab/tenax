@@ -937,6 +937,7 @@ _FILE_MARKERS = {
     "test_ctm_projector_align_implicit_1275.py": "core",
     "test_ctm_projector_covariant_1275.py": "core",
     "test_ctm_aligned_sweep_jacobian_1275.py": "slow",
+    "test_ctm_pair_gap_conv_tol_1275.py": "algorithm",
     # The degenerate D=3 state end to end: SU, 2 x 250 sweeps, a converged
     # loop, an implicit-AD forward and one gradient, ~2 min CPU.
     "test_ctm_projector_align_degenerate_1136.py": "algorithm",
