@@ -180,6 +180,15 @@ def _check_add_indices(a: tuple[TensorIndex, ...], b: tuple[TensorIndex, ...]) -
                 f"sectors {ai.sectors} vs {bi.sectors}, "
                 f"mults {ai.multiplicities} vs {bi.multiplicities}."
             )
+        # Same sectors can still order the basis differently: the j-th state of
+        # sector q is the j-th q in the charges array.  Block-wise addition
+        # then sums different states, and todense() is silently wrong.
+        if not np.array_equal(ai.charges, bi.charges):
+            raise ValueError(
+                f"Index {i} ({ai.label!r}) charge order mismatch: "
+                f"{ai.charges.tolist()} vs {bi.charges.tolist()}. The legs have "
+                f"the same sectors but order the basis differently."
+            )
 
 
 def _compute_valid_blocks(
