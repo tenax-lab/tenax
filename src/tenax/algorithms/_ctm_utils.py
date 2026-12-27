@@ -75,6 +75,22 @@ def _sector_floor(base_charges: np.ndarray | None, *, floor: int = 1) -> dict[in
     return {int(q): floor for q in np.asarray(base_charges)}
 
 
+# #1101: while this is a list, every eager cut that splits a tie across charge
+# sectors appends one record (see :func:`_select_chi_slots`).  ``None`` (the
+# default) records nothing.  ``_ctm_python_loop._adapt_symmetric_layout`` sets
+# it for its eager sweeps and warns once if any cut split a tie.
+_TIE_SPLITS: list | None = None
+# A kept and a dropped value closer than this times the cut's largest value
+# count as tied.  Measured (#1101, U(1) XXZ D=3 at a symmetric layout): the
+# +q and -q spectra agree to 3e-15 and 6e-15 of s_max.
+_TIE_SPLIT_RTOL = 1e-10
+# Ties below this fraction of the largest value do not count: a rank-deficient
+# spectrum has exact zeros in several sectors, and which sector keeps a zero
+# changes nothing (seen on the D=2 fixture of test_ctm_eager_sweep_jit).  The
+# same tail floor as the #1273 pair test.  The #1101 split values are 1e-2.
+_TIE_SPLIT_FLOOR = 1e-8
+
+
 def _select_chi_slots(
     values: np.ndarray,
     slot_charges: np.ndarray,
@@ -141,13 +157,55 @@ def _select_chi_slots(
             if j not in taken and len(keep) < chi:
                 keep.append(j)
                 taken.add(j)
+    floor_kept = set(taken)
     for j in order:
         if len(keep) >= chi:
             break
         if j not in taken:
             keep.append(j)
             taken.add(j)
+    if _TIE_SPLITS is not None:
+        _record_tie_split(values, slot_charges, keep, floor_kept, taken)
     return sorted(keep)
+
+
+def _record_tie_split(values, slot_charges, keep, floor_kept, taken) -> None:
+    """Append a #1101 record if the cut splits a tie across charge sectors.
+
+    The tied group is every freely kept slot (the floor's slots do not
+    compete) and every dropped slot whose value lies within
+    ``_TIE_SPLIT_RTOL`` times the largest value of the smallest freely kept
+    value.  The cut splits the tie across sectors when a kept slot and a
+    dropped slot of the group have different charges.  Then tie-breaking
+    picks the sector, and a layout that keeps one of a ``+q``/``-q`` pair
+    breaks the pair's symmetry.  The whole group is checked, not one pair: a
+    same-charge pair at the boundary can hide a dropped slot of another
+    charge with the same value (Codex on #1293).
+    """
+    free = [j for j in keep if j not in floor_kept]
+    dropped = [j for j in range(len(values)) if j not in taken]
+    if not free or not dropped:
+        return
+    s_max = float(np.max(values))
+    if not (np.isfinite(s_max) and s_max > 0.0):
+        return
+    v = float(values[min(free, key=lambda j: values[j])])
+    if v <= _TIE_SPLIT_FLOOR * s_max:
+        return
+    tol = _TIE_SPLIT_RTOL * s_max
+    kept_tied = [j for j in free if abs(float(values[j]) - v) <= tol]
+    dropped_tied = [j for j in dropped if abs(float(values[j]) - v) <= tol]
+    for k in kept_tied:
+        for d in dropped_tied:
+            if int(slot_charges[k]) != int(slot_charges[d]):
+                _TIE_SPLITS.append(
+                    {
+                        "kept_charge": int(slot_charges[k]),
+                        "dropped_charge": int(slot_charges[d]),
+                        "value": v / s_max,
+                    }
+                )
+                return
 
 
 # A labels: (u, d, l, r, phys), flows: (OUT, IN, OUT, IN, IN)
