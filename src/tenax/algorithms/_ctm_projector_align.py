@@ -481,6 +481,13 @@ def _implicit_aligned_Vs(solve, overlaps, sectors, seen, xs, rs):
             cols.extend(np.asarray(sel)[b].tolist())
         gens.append((fi, np.asarray(rows, np.int64), np.asarray(cols, np.int64)))
     n_theta = sum(len(rows) for _fi, rows, _J in gens)
+    if n_theta == 0:
+        # Every sector of every family seen has dimension one (``chi = 1``, or
+        # a symmetric env with one state per sector): ``V`` is a sign per
+        # sector, with no continuous rotation to differentiate.  It is a
+        # constant, as on main; the solve below would reduce an empty array.
+        Vs = solve(jax.lax.stop_gradient(xs), jax.lax.stop_gradient(rs))
+        return [jax.lax.stop_gradient(V) for V in Vs]
 
     def rho(theta, Vs, xs, rs):
         Vth, k = list(Vs), 0
