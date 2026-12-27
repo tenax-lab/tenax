@@ -137,3 +137,32 @@ def test_the_plateau_bail_names_itself():
 
     out = _run(stuck, plateau_patience=3)
     assert out.stop_reason == "plateau"
+
+
+def test_a_slow_alternating_contraction_is_not_a_cycle():
+    # lam = -0.995: outputs two sweeps apart differ by 1% of consecutive ones,
+    # far above conv_tol.  Not an orbit that repeats to the tolerance.
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        out = _run(_linear_step(-0.995), max_iter=40)
+    assert out.stop_reason == "max_iter"
+    assert not _cycle_warnings(w)
+
+
+def test_isolated_cycle_like_sweeps_do_not_add_up():
+    # Scripted outputs: a two-state flip plus a drift that steps every third
+    # sweep, so n and n-2 agree on one sweep in three, never twice in a row.
+    calls = []
+
+    def scripted(site_tensors, envs, **_):
+        k = len(calls)
+        calls.append(k)
+        shift = 0.1 * (-1) ** k + 1e-3 * (k // 3)
+        new = {c: jax.tree.map(lambda s: s + shift, X_STAR[c]) for c in envs}
+        return new, jnp.asarray(0.0), jnp.asarray(0.0)
+
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        out = _run(scripted, max_iter=30)
+    assert out.stop_reason == "max_iter"
+    assert not _cycle_warnings(w)
