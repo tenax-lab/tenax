@@ -9,6 +9,8 @@ all three forward CTM paths (#514).
 from __future__ import annotations
 
 import math
+import warnings
+from collections.abc import Callable
 
 import jax
 import jax.numpy as jnp
@@ -142,6 +144,55 @@ class CTMLoopResult(NamedTuple):
     anderson_restarts: int = 0
     # True when Anderson stalled and the loop finished with plain steps.
     anderson_stalled: bool = False
+    # Why the loop stopped: "converged", "max_iter", "plateau" (the
+    # ``plateau_patience`` bail) or "cycle" (a period-2 orbit, #1306).
+    stop_reason: str = "max_iter"
+
+
+# Period-2 orbit (#1306).  The element-wise loop stops when, on
+# ``_CYCLE_CONFIRM`` consecutive sweeps, the output agrees with the output of
+# two sweeps before to ``conv_tol`` while consecutive outputs still differ by
+# at least ``conv_tol`` and by more than ``1 / _CYCLE_RATIO`` times that
+# agreement.  The orbit then repeats to the convergence tolerance, and more
+# sweeps cannot reach a fixed point.  Measured on the #1306 fermionic t-V
+# state at chi=8: consecutive outputs differ by 0.42 on every sweep, and
+# outputs two sweeps apart reach 1e-10 after 166 sweeps and 3.5e-13 after 295.
+_CYCLE_CONFIRM = 3
+_CYCLE_RATIO = 1e-2
+
+
+def _same_leaf_shapes(a: dict, b: dict) -> bool:
+    la, lb = _env_leaf_data(a), _env_leaf_data(b)
+    return len(la) == len(lb) and all(
+        jnp.shape(x) == jnp.shape(y) for x, y in zip(la, lb)
+    )
+
+
+def _warn_cycle(
+    *, sweeps: int, d1: float, d2: float, conv_tol: float, multiplier: float, margin
+) -> None:
+    if margin is None:
+        cut = (
+            "The cut margin of the projector spectrum was not measured (it is "
+            "measured on symmetric environments that the layout probe can read)."
+        )
+    else:
+        cut = (
+            "At the chi cut, the smallest kept projector singular value exceeds "
+            f"the largest dropped one by {margin:.1e} of the largest value; a "
+            "cut inside a near-tied tail of the spectrum gives this cycle."
+        )
+    warnings.warn(
+        "CTM: the element-wise iteration is in a period-2 cycle (#1306).  "
+        f"After {sweeps} sweeps, each output equals the output two sweeps "
+        f"before to {d2:.1e} (conv_tol={conv_tol:.1e}), while consecutive "
+        f"outputs differ by {d1:.1e} (step multiplier {multiplier:.6f}).  The "
+        "loop stops (stop_reason='cycle') without a fixed point: the returned "
+        f"environment is one of the two states of the cycle.  {cut}  A "
+        "different chi can converge.",
+        RuntimeWarning,
+        stacklevel=3,
+    )
 
 
 def _env_leaf_data(envs: dict) -> list:
@@ -376,6 +427,7 @@ def _run_ctm_loop_with_bump(
     plateau_patience: int | None,
     mixing: float = 0.0,
     anderson_depth: int = 0,
+    cycle_margin_fn: Callable[[dict, int], float | None] | None = None,
 ) -> CTMLoopResult:
     """Run CTM sweeps with optional variPEPS-style in-CTM chi-bump.
 
@@ -408,6 +460,14 @@ def _run_ctm_loop_with_bump(
         undamped convergence test as ``mixing``; ``step_multiplier`` is NaN
         under Anderson, since successive residuals no longer come from one
         linear map.
+
+    cycle_margin_fn:
+        ``(envs, chi) -> float | None``, called once when the loop stops on a
+        period-2 orbit (#1306, see ``_CYCLE_CONFIRM``): the cut margin of the
+        projector spectrum, relative to its largest value, for the warning.
+        ``None`` (default) or a ``None`` return says it was not measured.
+        The orbit is checked under ``conv_method="elementwise"`` without
+        ``mixing`` or Anderson, whose iterates are not the plain step's.
     """
     if not 0.0 <= mixing < 1.0:
         raise ValueError(f"mixing must be in [0, 1), got {mixing!r}")
@@ -469,6 +529,11 @@ def _run_ctm_loop_with_bump(
 
     prev_svs: dict = {}
     prev_envs: dict | None = None
+    # The output two sweeps back, and the sweeps in a row that look like a
+    # period-2 orbit (#1306).
+    prev2_envs: dict | None = None
+    cycle_hits = 0
+    d2 = float("inf")
     final_diff = float("inf")
     last_max_eps = 0.0
     last_max_smallest_S = 0.0
@@ -541,6 +606,8 @@ def _run_ctm_loop_with_bump(
                 envs = gauge_fix_fn(envs, envs_at_iter_start)
             prev_svs = {}
             prev_envs = None
+            prev2_envs = None
+            cycle_hits = 0
             best_diff = float("inf")
             best_envs = None
             iters_since_best = 0
@@ -606,6 +673,18 @@ def _run_ctm_loop_with_bump(
                 )
             converged = max_diff < conv_tol
             final_diff = max_diff
+            if not accel and not converged:
+                if prev2_envs is not None and _same_leaf_shapes(prev2_envs, envs):
+                    d2 = 0.0
+                    for c in sorted(envs):
+                        d2 = _nan_safe_max(
+                            d2, _max_env_leaf_diff(prev2_envs[c], envs[c])
+                        )
+                    is_cycle = d2 < conv_tol and d2 < _CYCLE_RATIO * max_diff
+                    cycle_hits = cycle_hits + 1 if is_cycle else 0
+                else:
+                    cycle_hits = 0
+            prev2_envs = prev_envs
             prev_envs = {c: envs[c] for c in envs}
             # Same rule on the elementwise metric: a NaN leaf makes ``max_diff``
             # non-finite, and ``inf < best_diff`` is False just as
@@ -674,6 +753,38 @@ def _run_ctm_loop_with_bump(
                 step_multiplier=_multiplier(),
                 anderson_restarts=_restarts(),
                 anderson_stalled=_stalled(),
+                stop_reason="converged",
+            )
+
+        if cycle_hits >= _CYCLE_CONFIRM:
+            mu = _multiplier()
+            margin = (
+                cycle_margin_fn(envs, chi_current)
+                if cycle_margin_fn is not None
+                else None
+            )
+            _warn_cycle(
+                sweeps=total_iter,
+                d1=final_diff,
+                d2=d2,
+                conv_tol=conv_tol,
+                multiplier=mu,
+                margin=margin,
+            )
+            return CTMLoopResult(
+                envs=envs,
+                converged=False,
+                iterations=total_iter,
+                sv_diff=final_diff,
+                max_truncation_error=last_max_eps,
+                max_smallest_S=last_max_smallest_S,
+                final_chi=chi_current,
+                bump_extra_sweeps=bump_extra_sweeps,
+                best_iteration=total_iter,
+                step_multiplier=mu,
+                anderson_restarts=_restarts(),
+                anderson_stalled=_stalled(),
+                stop_reason="cycle",
             )
 
         if plateau_patience is not None and plateau_metric_valid:
@@ -702,6 +813,7 @@ def _run_ctm_loop_with_bump(
                         step_multiplier=_multiplier(),
                         anderson_restarts=_restarts(),
                         anderson_stalled=_stalled(),
+                        stop_reason="plateau",
                     )
 
         if accel:

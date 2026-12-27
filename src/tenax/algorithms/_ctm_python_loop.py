@@ -382,26 +382,91 @@ def _probe_says_layout_is_eager(records, rtol: float = _PROBE_TIE_RTOL) -> bool:
     if not records:
         return False
     for rec in records:
-        alloc = np.asarray(rec["alloc"])
-        floor = np.asarray(rec["floor"])
-        spectra = [np.asarray(s) for s in rec["s"]]
-        s_max = max((float(sp[0]) for sp in spectra if sp.size), default=0.0)
-        if not np.isfinite(s_max) or s_max <= 0.0:
+        cut = _record_cut(rec)
+        if cut is None:
             return False
-        kept_min = np.inf
-        dropped_max = -np.inf
-        for k, f, sp in zip(alloc, floor, spectra):
-            n = sp.size
-            f_eff = min(int(f), n)
-            if k > n or k < f_eff:
-                return False
-            if k > f_eff:
-                kept_min = min(kept_min, float(sp[k - 1]))
-            if k < n:
-                dropped_max = max(dropped_max, float(sp[k]))
+        s_max, kept_min, dropped_max = cut
         if dropped_max > kept_min + rtol * s_max:
             return False
     return True
+
+
+def _record_cut(rec):
+    """``(s_max, kept_min, dropped_max)`` of one probe record, or ``None``.
+
+    ``kept_min`` is the smallest freely kept value (slots above the eager
+    floor; ``inf`` if there are none) and ``dropped_max`` the largest dropped
+    one (``-inf`` if none).  ``None`` when the record cannot be read as a cut:
+    a non-finite or zero spectrum, or an allocation outside ``[floor, n]``.
+    """
+    alloc = np.asarray(rec["alloc"])
+    floor = np.asarray(rec["floor"])
+    spectra = [np.asarray(s) for s in rec["s"]]
+    s_max = max((float(sp[0]) for sp in spectra if sp.size), default=0.0)
+    if not np.isfinite(s_max) or s_max <= 0.0:
+        return None
+    kept_min = np.inf
+    dropped_max = -np.inf
+    for k, f, sp in zip(alloc, floor, spectra):
+        n = sp.size
+        f_eff = min(int(f), n)
+        if k > n or k < f_eff:
+            return None
+        if k > f_eff:
+            kept_min = min(kept_min, float(sp[k - 1]))
+        if k < n:
+            dropped_max = max(dropped_max, float(sp[k]))
+    return s_max, kept_min, dropped_max
+
+
+def _probe_cut_margin(records) -> float | None:
+    """Smallest ``(kept_min - dropped_max) / s_max`` over the probe records.
+
+    The margin of the chi cut (#1306): negative when a dropped value exceeds
+    a kept one.  ``None`` when no record can be read as a cut, or no record
+    both keeps and drops a value.
+    """
+    margins = []
+    for rec in records or ():
+        cut = _record_cut(rec)
+        if cut is None:
+            continue
+        s_max, kept_min, dropped_max = cut
+        if np.isfinite(kept_min) and np.isfinite(dropped_max):
+            margins.append((kept_min - dropped_max) / s_max)
+    return min(margins) if margins else None
+
+
+def _cycle_margin_fn(
+    site_tensors,
+    *,
+    jit_step,
+    recipe: str,
+    projector_method: str,
+    renormalize: bool,
+    projector_backward: str,
+):
+    """The ``cycle_margin_fn`` of :func:`_run_ctm_loop_with_bump` (#1306).
+
+    One jitted probe sweep on the cycling environment, where the probe can
+    read the cut (:func:`_probe_can_certify`); ``None`` elsewhere.
+    """
+    if not _probe_can_certify(site_tensors, recipe):
+        return None
+
+    def margin(envs, chi):
+        *_, records = jit_step(
+            site_tensors,
+            envs,
+            chi=chi,
+            projector_method=projector_method,
+            renormalize=renormalize,
+            projector_backward=projector_backward,
+            probe=True,
+        )
+        return _probe_cut_margin(records)
+
+    return margin
 
 
 def _adapt_symmetric_layout(
@@ -1116,6 +1181,14 @@ def python_loop_ctm_converge(
             plateau_patience=plateau_patience,
             mixing=mixing,
             anderson_depth=anderson_depth,
+            cycle_margin_fn=_cycle_margin_fn(
+                site_tensors,
+                jit_step=jit_step,
+                recipe=recipe,
+                projector_method=projector_method,
+                renormalize=renormalize,
+                projector_backward=projector_backward,
+            ),
         )
 
     # Run the bump-aware loop via shared helper.
@@ -1201,6 +1274,7 @@ def python_loop_ctm_converge(
         layout_certified=layout_certified,
         anderson_restarts=result.anderson_restarts,
         anderson_stalled=result.anderson_stalled,
+        stop_reason=result.stop_reason,
     )
 
 
