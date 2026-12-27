@@ -668,6 +668,9 @@ _FILE_MARKERS = {
     # microseconds, so it belongs in the required gate.
     "test_cython_lanczos_block_keys.py": "core",
     "test_dmrg3s.py": "algorithm",
+    # The DMRG JIT sweeps do not drop svd_trunc_err / lanczos_tol without a
+    # word (#1297).  Mocked dispatch plus two L=6 dense sweeps, seconds.
+    "test_dmrg_jit_dropped_options.py": "core",
     "test_dmrg_cython.py": "algorithm",
     "test_ipeps_config.py": "core",
     "test_no_effect_options_deprecated.py": "core",

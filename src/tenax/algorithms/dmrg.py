@@ -25,6 +25,7 @@ Label conventions::
 from __future__ import annotations
 
 import os as _os
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -153,6 +154,13 @@ class DMRGConfig:
                             dimension across all available devices via GSPMD.
                             Falls back to ``"jit"`` if only one device is present.
                             ``"off"`` — always use the existing Python sweep loop.
+                            The JIT sweeps read only ``max_bond_dim``,
+                            ``num_sweeps`` and ``lanczos_max_iter``.  So
+                            ``"auto"`` uses the Python loop when
+                            ``svd_trunc_err`` is set, and ``"jit"`` /
+                            ``"sharded"`` warn when ``svd_trunc_err`` or a
+                            non-default ``lanczos_tol`` would be ignored
+                            (#1297).
         verbose:            Print energy at each sweep.
     """
 
@@ -222,11 +230,47 @@ def _dense_ops() -> SweepOps:
     )
 
 
+def _jit_ignored_options(config: DMRGConfig) -> list[str]:
+    """Options set away from their default that the JIT executors do not read.
+
+    The jitted sweeps take only ``max_bond_dim``, ``num_sweeps`` and
+    ``lanczos_max_iter``: they keep a fixed ``max_bond_dim`` states at every
+    bond and run a fixed number of Lanczos steps (#1297).
+    """
+    ignored = []
+    if config.svd_trunc_err is not None:
+        ignored.append(f"svd_trunc_err={config.svd_trunc_err!r}")
+    if config.lanczos_tol != DMRGConfig.lanczos_tol:
+        ignored.append(f"lanczos_tol={config.lanczos_tol!r}")
+    return ignored
+
+
 def _resolve_jit_dispatch(config: DMRGConfig, *, use_symmetric: bool) -> bool:
     """Return whether DMRG should use a JIT executor for this configuration."""
-    if config.accelerator == "jit":
-        return True
+    if config.accelerator in ("jit", "sharded"):
+        ignored = _jit_ignored_options(config)
+        # "sharded" runs a jitted sweep only for dense tensors; on symmetric
+        # tensors it falls back to the Python loop, which reads every option.
+        jitted = config.two_site and not (
+            config.accelerator == "sharded" and use_symmetric
+        )
+        if ignored and jitted:
+            warnings.warn(
+                f"DMRG accelerator={config.accelerator!r}: the JIT sweep does "
+                f"not read {', '.join(ignored)}. It keeps max_bond_dim states "
+                "at every bond and runs lanczos_max_iter Lanczos steps. Use "
+                "accelerator='off' (or 'auto') to apply these options.",
+                UserWarning,
+                stacklevel=3,
+            )
+        return config.accelerator == "jit"
     if config.accelerator != "auto":
+        return False
+    # A truncation-error target changes the state: the JIT sweep would keep
+    # max_bond_dim states regardless, so use the Python loop that applies it.
+    # (lanczos_tol only stops Lanczos early; a fixed lanczos_max_iter steps is
+    # no less accurate, so it does not reroute.)
+    if config.svd_trunc_err is not None:
         return False
     device = jax.devices()[0].platform
     if device in ("gpu", "tpu"):
