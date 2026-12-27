@@ -512,6 +512,19 @@ def _ctm_tensor_sweep_multisite(
         # relative to the forward's tolerance (``pair_gap_for(conv_tol)``).
         # One decision per sweep, from its input.
         align_now = align_projectors and bosonic_envs(envs)
+        # The covariant projector (D1/D3) exists for dense envs only: a
+        # SymmetricTensor plaquette dispatches to the block-sparse projector,
+        # which takes no ``covariant_pairs``.  There both branches of the
+        # ``lax.cond`` below would be the plain projector, and the #1098
+        # layout probe, which records the symmetric cut from inside the
+        # projector, would leak its record out of the cond's trace.  So a
+        # symmetric env is aligned (D2 differentiates its V) with the plain
+        # projector, as on main.
+        covariant_now = align_now and not any(
+            isinstance(getattr(e, f), SymmetricTensor)
+            for e in envs.values()
+            for f in ("C1", "C2", "C3", "C4", "T1", "T2", "T3", "T4")
+        )
         if align_now:
             pair = has_exact_pair(
                 envs_start, _PAIR_GAP if pair_gap is None else pair_gap
@@ -557,7 +570,7 @@ def _ctm_tensor_sweep_multisite(
                         *args, covariant_pairs=covariant, **kw
                     )
 
-                if align_now:
+                if covariant_now:
                     # An aligned sweep differentiates the alignment, so its
                     # projector reads the halves through the roots and
                     # drops the new bond's rotation from the backward

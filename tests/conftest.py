@@ -942,6 +942,9 @@ _FILE_MARKERS = {
     # fail it and nothing else).  ``core`` by decision despite ~2 min CPU.
     "test_ctm_aligned_sweep_jacobian_1275.py": "core",
     "test_ctm_pair_gap_conv_tol_1275.py": "algorithm",
+    # #1275 after #1286: an aligned probe sweep on symmetric envs; one D=2
+    # chi=4 jitted sweep, a few seconds.
+    "test_ctm_align_symmetric_probe_1275.py": "core",
     # The degenerate D=3 state end to end: SU, 2 x 250 sweeps, a converged
     # loop, an implicit-AD forward and one gradient, ~2 min CPU.
     "test_ctm_projector_align_degenerate_1136.py": "algorithm",
