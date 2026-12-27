@@ -49,7 +49,7 @@ from tenax.algorithms._ctm_projector_align import (
     _PAIR_GAP,
     SWEEP_ORDER,
     align_direction,
-    dense_envs,
+    bosonic_envs,
     has_exact_pair,
 )
 from tenax.algorithms._ctm_tensor_init import (
@@ -507,11 +507,11 @@ def _ctm_tensor_sweep_multisite(
         # The alignment reference is the sweep's input: a corner is final
         # only after its second move, and must match the input then.
         envs_start = dict(envs)
-        # Only a dense env with an exact corner pair is aligned; every other
-        # state runs the plain sweep.  "Exact" is relative to the forward's
-        # tolerance (``pair_gap_for(conv_tol)``).  One decision per sweep,
-        # from its input.
-        align_now = align_projectors and dense_envs(envs)
+        # Only a bosonic env (dense or symmetric, #1274) with an exact corner
+        # pair is aligned; every other state runs the plain sweep.  "Exact" is
+        # relative to the forward's tolerance (``pair_gap_for(conv_tol)``).
+        # One decision per sweep, from its input.
+        align_now = align_projectors and bosonic_envs(envs)
         if align_now:
             pair = has_exact_pair(
                 envs_start, _PAIR_GAP if pair_gap is None else pair_gap

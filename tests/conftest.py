@@ -637,6 +637,7 @@ _FILE_MARKERS = {
     "test_ctm_symmetric_layout_adapts_1098.py": "algorithm",
     # #1098: hand-built envs for the eager phase's _chi_layout criterion, ~1 s.
     "test_ctm_chi_layout_1098.py": "core",
+    "test_ctm_layout_cycle_tie_1101.py": "core",
     # Layout re-check between optimizer steps: probe tie margin, config, gates.
     "test_layout_recheck_core.py": "core",
     "test_rsvd.py": "core",
@@ -944,6 +945,8 @@ _FILE_MARKERS = {
     # The degenerate D=3 state end to end: SU, 2 x 250 sweeps, a converged
     # loop, an implicit-AD forward and one gradient, ~2 min CPU.
     "test_ctm_projector_align_degenerate_1136.py": "algorithm",
+    # #1274: a bosonic symmetric env with in-block corner pairs is aligned.
+    "test_ctm_projector_align_symmetric_1274.py": "algorithm",
     # PESS losses hand ctm_mixing to ctm_energy_implicit (#1060, Codex on
     # #1069).  Spy on the energy entry point; no CTM runs, ~3s for the file.
     "test_pess_loss_threads_mixing.py": "core",
