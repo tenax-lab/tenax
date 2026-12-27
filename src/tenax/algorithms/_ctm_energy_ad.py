@@ -384,6 +384,18 @@ _FLOW_SLOPE_RATIO_MIN = 0.5
 _FLOW_SLOPE_RATIO_MAX = 2.0
 _FLOW_SLOPE_STEP = 1e-4  # h = _FLOW_SLOPE_STEP * ||x||
 
+# #1275: a flowing adjoint that misses ``gmres_tol`` but ends at or below this
+# relative residual is not discarded at once: its gradient must pass the slope
+# check above (on any forward, stationary or not).  On a state with exactly
+# degenerate corner values the flowing residual stops falling, whatever the
+# Krylov budget: measured on the #1136 D=3 SU state, 1.2e-8 at chi=8 and
+# 1.14e-4 at chi=16.  That part of dE/denv lies in a near-null space of the
+# flowing (I - J^T) (8 singular values 1e-11..4e-9 at chi=8, b's projection
+# on them ~2e-9), which the gradient does not see: kept at the plateau, the
+# flowing gradient agreed with finite differences to 1e-8 (chi=8) and 2.6e-6
+# (chi=16), where the frozen fallback was 3.7% and 5.0% off.
+_FLOW_PLATEAU_RESIDUAL_MAX = 1e-3
+
 
 # #1116 item 2: the probe below runs inside a custom_vjp backward, and JAX
 # runs each backward equation under the context recorded at trace time
@@ -1505,6 +1517,10 @@ def get_last_implicit_ad_diagnostics() -> dict:
       the discarded flowing solve's relative residual and
       ``flow_fallback_reason`` says which safeguard fired (unsolved adjoint,
       spectral precheck, or non-finite gradient).
+    * ``flow_plateau_residual`` -- #1275: present when a flowing adjoint that
+      missed ``gmres_tol`` but stopped at a relative residual at most
+      ``_FLOW_PLATEAU_RESIDUAL_MAX`` (1e-3) was kept because its gradient
+      passed the slope check; holds that residual.
 
     Returns a shallow copy so the caller cannot mutate internal state.
     Empty dict if no backward has run yet.
@@ -2896,10 +2912,11 @@ def _make_implicit_vjp_fn(
                 _solved,
             )
 
-    def _flow_slope_check(residuals, g, grads, run):
+    def _flow_slope_check(residuals, g, grads, run, *, force=False):
         """#1111: ``None`` to keep the flowing gradient, else why to discard it.
 
-        Runs only on a non-stationary forward.  One extra forward energy
+        Runs only on a non-stationary forward, or with ``force=True`` (#1275:
+        a flowing adjoint kept at its residual plateau).  One extra forward energy
         evaluation along the gradient's own descent direction must change the
         energy by what the gradient predicts: r = dE_measured / dE_predicted
         in [_FLOW_SLOPE_RATIO_MIN, _FLOW_SLOPE_RATIO_MAX].  An inconclusive
@@ -2922,7 +2939,7 @@ def _make_implicit_vjp_fn(
             nonstationary,
             serial,
         ) = residuals
-        if not nonstationary:
+        if not (nonstationary or force):
             return None
         inputs = lru_get(_probe_inputs, int(serial))
         if inputs is None:
@@ -3048,10 +3065,21 @@ def _make_implicit_vjp_fn(
         flow only if measured/predicted dE lies in [0.5, 2] (garbage
         <= 0.002, good 0.97-1.24, frozen 1.00-1.54), and only spends that
         forward when the forward was not stationary.
+
+        An unsolved flowing adjoint is not always unsolvable (#1275): on a
+        state with exactly degenerate corner values its residual stops
+        falling (1.2e-8 at chi=8, 1.14e-4 at chi=16 on the #1136 D=3 state)
+        while the gradient agrees with finite differences to 1e-8 / 2.6e-6,
+        and the frozen fallback is 3.7% / 5.0% off.  So an unsolved flowing
+        adjoint whose residual is at most ``_FLOW_PLATEAU_RESIDUAL_MAX`` is
+        kept when its gradient passes the slope check, which then runs on
+        any forward; above that residual, or if the check fails, the step
+        falls back to frozen as before.
         """
         _F3_LAST_DIAGNOSTICS.pop("flow_adjoint_residual", None)
         _F3_LAST_DIAGNOSTICS.pop("flow_fallback_reason", None)
         _F3_LAST_DIAGNOSTICS.pop("flow_slope_ratio", None)
+        _F3_LAST_DIAGNOSTICS.pop("flow_plateau_residual", None)
         run = _run_state(mutables, int(residuals[3]))
         deferred = _policy_defers_backward_warnings()
         if projector_backward != _PROJECTOR_BACKWARD_FLOW:
@@ -3067,7 +3095,16 @@ def _make_implicit_vjp_fn(
             grads, solved = None, False
             reason = f"the adjoint spectral precheck rejected it ({exc})"
         flow_residual = _F3_LAST_DIAGNOSTICS.get("adjoint_residual")
-        if reason is None and not solved:
+        # #1275: an unsolved adjoint whose residual plateaued low is kept if
+        # its gradient passes the slope check below.
+        plateau = (
+            reason is None
+            and not solved
+            and flow_residual is not None
+            and math.isfinite(flow_residual)
+            and flow_residual <= _FLOW_PLATEAU_RESIDUAL_MAX
+        )
+        if reason is None and not solved and not plateau:
             reason = (
                 f"its adjoint solve did not reach gmres_tol={gmres_tol:.1e} "
                 f"(relative residual {flow_residual}) -- either the Krylov "
@@ -3081,9 +3118,17 @@ def _make_implicit_vjp_fn(
         ):
             reason = "its gradient was non-finite"
         if reason is None:
-            reason = _flow_slope_check(residuals, g, grads, run)
+            reason = _flow_slope_check(residuals, g, grads, run, force=plateau)
+            if reason is not None and plateau:
+                reason = (
+                    f"its adjoint solve stopped at relative residual "
+                    f"{flow_residual:.3g} (above gmres_tol={gmres_tol:.1e}) and "
+                    f"{reason}"
+                )
         if reason is None:
             _F3_LAST_DIAGNOSTICS["projector_backward_used"] = _PROJECTOR_BACKWARD_FLOW
+            if plateau:
+                _F3_LAST_DIAGNOSTICS["flow_plateau_residual"] = flow_residual
             return grads
         # The cached lambda solves the flowing system (or is garbage); the
         # frozen solve must not be seeded from it.

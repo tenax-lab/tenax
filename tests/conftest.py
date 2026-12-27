@@ -26,6 +26,9 @@ _FILE_MARKERS = {
     # #1059 findings 2 and 3 + fermionic gate on non-fermionic sites: the
     # refusals fire before any tensor work, and the branch targets are spies.
     "test_fermionic_refusals_1059.py": "core",
+    # dense_rdm refuses a fermionic bra leg that flows IN (#1297).  Tiny
+    # rank-2 and rank-4 tensors, well under a second.
+    "test_dense_rdm_flow.py": "core",
     # Eager-CTM jit helper: pure mechanism (jit only for concrete inputs), no CTM.
     "test_ctm_eager_jit.py": "core",
     "test_ctm_eager_sweep_jit.py": "algorithm",
@@ -144,6 +147,7 @@ _FILE_MARKERS = {
     "test_ipeps_excitations.py": "algorithm",
     "test_code_review_regressions.py": "core",
     "test_tensor_utils.py": "core",
+    "test_add_charge_order.py": "core",
     "test_split_ctm_tensor.py": "algorithm",
     "test_split_ctm_2site.py": "algorithm",
     # 2-site split-CTM SymmetricTensor (#463 Phase 3): forward/energy-parity
@@ -371,9 +375,7 @@ _FILE_MARKERS = {
     # permuted state, so the energy check that normally catches everything
     # passes.  Small L=6 DMRG runs, a few seconds.
     "test_dmrg_phys_basis.py": "core",
-    # dense_rdm refuses a fermionic bra leg that flows IN (#1297).  Tiny
-    # rank-2 and rank-4 tensors, well under a second.
-    "test_dense_rdm_flow.py": "core",
+    "test_mpo_heisenberg_dtype.py": "core",
     # Knobs the root-implicit path accepted and then ignored (#792).  Mostly
     # config validation and one warning: milliseconds, no CTM.  The masked-
     # gradient convergence-flag test does converge one final D=2/chi=4 env
@@ -638,6 +640,7 @@ _FILE_MARKERS = {
     "test_ctm_symmetric_layout_adapts_1098.py": "algorithm",
     # #1098: hand-built envs for the eager phase's _chi_layout criterion, ~1 s.
     "test_ctm_chi_layout_1098.py": "core",
+    "test_ctm_layout_cycle_tie_1101.py": "core",
     # Layout re-check between optimizer steps: probe tie margin, config, gates.
     "test_layout_recheck_core.py": "core",
     "test_rsvd.py": "core",
@@ -668,6 +671,7 @@ _FILE_MARKERS = {
     "test_dmrg3s.py": "algorithm",
     "test_dmrg_cython.py": "algorithm",
     "test_ipeps_config.py": "core",
+    "test_no_effect_options_deprecated.py": "core",
     "test_pess.py": "algorithm",
     "test_pess_ad.py": "algorithm",
     # #1002: optimize_pess_ad warns on the Convention-C loss; loss stubbed.
@@ -955,6 +959,9 @@ _FILE_MARKERS = {
     "test_ctm_2x2_projector_backward_983.py": "core",
     "test_projector_backward_default_1028.py": "core",
     "test_flow_slope_check_1111.py": "core",
+    # #1275: a plateaued flowing adjoint is kept after the slope check.
+    "test_flow_plateau_1275.py": "core",
+    "test_flow_plateau_degenerate_1275.py": "slow",
     # #1116 item 2: the slope-check probe must not recompile the warm
     # forward inside the backward (abstract-mesh cache key).  ~20 s CPU.
     "test_probe_mesh_context_1116.py": "core",
