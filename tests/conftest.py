@@ -26,6 +26,9 @@ _FILE_MARKERS = {
     # #1059 findings 2 and 3 + fermionic gate on non-fermionic sites: the
     # refusals fire before any tensor work, and the branch targets are spies.
     "test_fermionic_refusals_1059.py": "core",
+    # dense_rdm refuses a fermionic bra leg that flows IN (#1297).  Tiny
+    # rank-2 and rank-4 tensors, well under a second.
+    "test_dense_rdm_flow.py": "core",
     # Eager-CTM jit helper: pure mechanism (jit only for concrete inputs), no CTM.
     "test_ctm_eager_jit.py": "core",
     "test_ctm_eager_sweep_jit.py": "algorithm",
