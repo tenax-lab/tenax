@@ -127,6 +127,7 @@ _FILE_MARKERS = {
     "test_auto_mpo.py": "algorithm",
     "test_ad_utils.py": "algorithm",
     "test_fermionic_ipeps.py": "algorithm",
+    "test_ipeps_fermionic_energy_refused.py": "core",
     "test_fpeps_ad.py": "algorithm",
     # #1035 follow-up: unpinned 2-site SU + bond_layout; runs the checkerboard
     # sweep to convergence twice (pinned and unpinned), each 160 phases (40
