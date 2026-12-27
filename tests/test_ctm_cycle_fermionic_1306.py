@@ -63,3 +63,28 @@ def test_the_chi8_tv_cycle_stops_and_warns_with_the_cut_margin():
     m = re.search(r"exceeds the largest dropped one by ([0-9.e+-]+)", msg)
     assert m is not None, msg
     assert 0.0 < float(m.group(1)) < 1e-4
+
+
+def test_the_implicit_forward_reports_its_stop_reason():
+    # Until #1306 defect 1 is fixed this forward keeps the cold layout, where
+    # the same state converges (65 sweeps): no cycle, but the reason travels.
+    from tenax.algorithms._ctm_energy_ad import _sigma_gauged_ctm_converge
+
+    _, _, info = _sigma_gauged_ctm_converge(
+        _tv_pair(),
+        NB,
+        chi=8,
+        max_iter=300,
+        conv_tol=1e-10,
+        projector_method="svd",
+        renormalize=True,
+        projector_backward="auto",
+        qr_warmup_steps=3,
+        env_init=None,
+        forward_gauge="bond_phase",
+        conv_method="elementwise",
+        min_iter=4,
+        return_info=True,
+    )
+    assert info.converged
+    assert info.stop_reason == "converged"
