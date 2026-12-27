@@ -41,7 +41,7 @@ COORDS = ((0, 0), (1, 0))
 def fixed_point():
     mp = pytest.MonkeyPatch()
     # The aligned branch only: the forward gate is not what this tests.
-    mp.setattr(ctc, "has_exact_pair", lambda envs: jnp.asarray(True))
+    mp.setattr(ctc, "has_exact_pair", lambda envs, gap=None: jnp.asarray(True))
     # The jitted CTM step is memoised: a trace from an earlier test would keep
     # the real gate.  Trace afresh, and leave no patched trace behind.
     ead._VJP_CACHE.clear()
