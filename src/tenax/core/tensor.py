@@ -493,19 +493,55 @@ class Tensor(ABC):
         raise NotImplementedError
 
 
-def inner(a: Tensor, b: Tensor) -> jax.Array:
-    """Compute the inner product (full contraction) of two tensors.
+def _align_for_inner(a: Tensor, b: Tensor) -> Tensor:
+    """``b`` with its legs in ``a``'s label order, after checking the pair.
 
-    Contracts all shared labels to produce a scalar. Both tensors must
-    have the same set of labels.
+    The reorder is :meth:`Tensor.permute_legs` (bookkeeping, no Koszul
+    sign): pairing legs by label is what :func:`~tenax.contraction.contract`
+    does, and it applies no signs either.
+    """
+    la, lb = a.labels(), b.labels()
+    if len(set(la)) != len(la) or len(set(lb)) != len(lb):
+        raise ValueError(f"inner() needs unique labels on each tensor: {la} and {lb}.")
+    if set(la) != set(lb):
+        raise ValueError(
+            f"inner() needs both tensors to have the same labels: {la} vs {lb}. "
+            f"Relabel one of them first."
+        )
+    if lb != la:
+        b = b.permute_legs(tuple(lb.index(lab) for lab in la))
+    if isinstance(a, SymmetricTensor) and isinstance(b, SymmetricTensor):
+        _check_add_indices(a.indices, b.indices)
+    else:
+        sa = tuple(i.dim for i in a.indices)
+        sb = tuple(i.dim for i in b.indices)
+        if sa != sb:
+            raise ValueError(
+                f"inner() shape mismatch after matching labels {la}: {sa} vs {sb}."
+            )
+    return b
+
+
+def inner(a: Tensor, b: Tensor) -> jax.Array:
+    """Inner product ``<a|b>``: the full contraction of ``conj(a)`` with ``b``.
+
+    Legs are paired by label, as :func:`~tenax.contraction.contract` pairs
+    them, so ``b`` may hold its legs in any order.  Both tensors must have
+    the same set of labels and, leg by leg, the same dimension (for two
+    ``SymmetricTensor`` s: the same flow, symmetry and sectors).
 
     Args:
-        a: First tensor.
-        b: Second tensor (will be conjugated).
+        a: First tensor (conjugated).
+        b: Second tensor.
 
     Returns:
-        Scalar JAX array: sum of a_conj * b over all elements.
+        Scalar JAX array: ``sum(conj(a) * b)`` over all elements.
+
+    Raises:
+        ValueError: If the label sets differ, a tensor repeats a label, or a
+            leg does not match.
     """
+    b = _align_for_inner(a, b)
     if isinstance(a, DenseTensor) and isinstance(b, DenseTensor):
         return jnp.sum(jnp.conj(a._data) * b._data)
     if isinstance(a, SymmetricTensor) and isinstance(b, SymmetricTensor):

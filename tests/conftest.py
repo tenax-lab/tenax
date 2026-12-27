@@ -40,6 +40,7 @@ _FILE_MARKERS = {
     # The benchmark's state parser and U(1) scan: no CTM.
     "test_ipeps_spectrum_benchmark.py": "core",
     "test_tensor.py": "core",
+    "test_inner_by_label.py": "core",
     "test_dense_svd_gpu_algorithm.py": "core",
     # CPU gesdd -> gesvd fallback: faked failures + one 54x54 matrix.
     "test_cpu_svd_gesdd_fallback.py": "core",
