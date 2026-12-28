@@ -199,3 +199,37 @@ def test_a_slow_alternating_contraction_that_fits_the_budget_converges():
     assert out.converged
     assert out.stop_reason == "converged"
     assert not _cycle_warnings(w)
+
+
+def test_a_cycle_with_a_drift_below_eps_still_stops():
+    # Codex on #1309: (x, y) -> (-x, y / 2) from (0.1, 1e-20).  The two-sweep
+    # drift is far below eps relative to the residual; 1 - d2/d1 rounded to
+    # 1.0 and the contraction estimate divided by log(1.0) = 0.
+    def step(site_tensors, envs, **_):
+        new = {c: {"x": -e["x"], "y": e["y"] / 2} for c, e in envs.items()}
+        return new, jnp.asarray(0.0), jnp.asarray(0.0)
+
+    start = {c: {"x": jnp.array([0.1]), "y": jnp.array([1e-20])} for c in COORDS}
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        out = _run_ctm_loop_with_bump(
+            step,
+            {},
+            start,
+            chi_current=4,
+            chi_max=None,
+            bump_enabled=False,
+            bump_threshold=1e-6,
+            bump_step_size=2,
+            projector_method="svd",
+            renormalize=False,
+            projector_backward="auto",
+            gauge_fix_fn=lambda new, _old: new,
+            max_iter=100,
+            min_iter=0,
+            conv_tol=1e-10,
+            conv_method="elementwise",
+            plateau_patience=None,
+        )
+    assert out.stop_reason == "cycle"
+    assert _cycle_warnings(w)

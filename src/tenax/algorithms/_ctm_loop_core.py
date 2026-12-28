@@ -691,8 +691,14 @@ def _run_ctm_loop_with_bump(
                         # same locally: it shrinks by rho = 1 - d2/d1 per
                         # sweep (Codex P2 on #1309).  Stop only if that
                         # reading could not reach conv_tol in the budget.
-                        rho = 1.0 - d2 / max_diff
-                        need = math.log(conv_tol / max_diff) / math.log(rho)
+                        # log1p: 1 - d2/d1 rounds to 1.0 once d2/d1 is below
+                        # eps, and log(1.0) = 0 (Codex P2 on #1309).
+                        log_rho = math.log1p(-d2 / max_diff)
+                        need = (
+                            math.log(conv_tol / max_diff) / log_rho
+                            if log_rho < 0.0
+                            else math.inf
+                        )
                         is_cycle = need > remaining - total_iter
                     cycle_hits = cycle_hits + 1 if is_cycle else 0
                 else:
