@@ -696,7 +696,7 @@ def dmrg(
     # Post-expansion lets a bond hold max_bond_dim + Delta states during the
     # sweeps.  The R->L half visits every bond, so on the last sweep it adds
     # none and the returned MPS is within max_bond_dim; on early convergence
-    # one closing sweep (adding nothing) does the same.
+    # closing sweeps (adding nothing) do the same, until converged again.
     _post = config.subspace_expansion and config.hybrid_mixing and not config.two_site
     _closing = False
 
@@ -972,7 +972,13 @@ def dmrg(
                 )
 
         if _was_closing:
-            break
+            # The closing sweep cut the bonds back to max_bond_dim, which
+            # changes the energy, so convergence is checked again: sweep on,
+            # adding no states, until the tolerance holds (Codex on #1312).
+            converged = abs(energy - prev_energy) < config.convergence_tol
+            if converged:
+                break
+            continue
 
         # Check convergence
         if sweep > 0 and abs(energy - prev_energy) < config.convergence_tol:

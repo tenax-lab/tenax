@@ -94,9 +94,12 @@ config = DMRGConfig(
   weight.  During the sweeps a bond holds up to `max_bond_dim + Delta`
   states, and the next SVD across it cuts it back to `max_bond_dim`.  The
   R->L half of the last sweep adds no state, so the returned MPS is within
-  `max_bond_dim`; on early convergence one closing sweep does the same (it
-  shows as one more entry in `energies_per_sweep`).  No state is added that
-  the neighbor cannot carry.
+  `max_bond_dim`.  On early convergence, closing sweeps that add no state do
+  the same.  The cut changes the energy (by 0.05 at L=8, `max_bond_dim=2`,
+  Delta=3), so `converged` is checked again: the closing sweeps go on until
+  the energy changes by less than `convergence_tol`, or the sweep budget
+  ends.  They show as extra entries in `energies_per_sweep`.  No state is
+  added that the neighbor cannot carry.
 - **`hybrid_mixing=False`: fixed alpha.**  `[M | alpha P]` is truncated by
   SVD (Hubig et al., PRB 91, 155115); `mixing_factor` sets alpha.
 

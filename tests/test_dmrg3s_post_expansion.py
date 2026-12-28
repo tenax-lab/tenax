@@ -495,3 +495,45 @@ def test_float32_post_expansion_keeps_the_state_and_the_isometry(symmetric, dire
     )
     assert np.abs(G - np.eye(len(G))).max() < 1e-5
     assert np.linalg.norm(after - before) / np.linalg.norm(before) < 1e-5
+
+
+@pytest.mark.parametrize("symmetric", [False, True], ids=["dense", "symmetric"])
+def test_converged_is_checked_again_after_the_closing_sweep(symmetric):
+    """Codex on #1312: the closing sweep cuts the bonds from
+    ``max_bond_dim + Delta`` back to ``max_bond_dim``, which changes the
+    energy (L=8, chi=2, Delta=3: by 0.05 dense, 0.17 symmetric), but
+    ``converged`` stayed True, and one more plain sweep lowered the energy
+    again.  After the closing sweep the run must sweep on, adding no states,
+    until the tolerance holds."""
+    tol = 1e-5
+    mpo = build_auto_mpo(_heisenberg_terms(L), L, symmetric=symmetric)
+    res = dmrg(
+        mpo,
+        _start(symmetric),
+        DMRGConfig(
+            max_bond_dim=2,
+            num_sweeps=40,
+            two_site=False,
+            subspace_expansion=True,
+            expansion_num_extra=3,
+            convergence_tol=tol,
+            accelerator="off",
+        ),
+    )
+    assert res.converged
+    e = [float(x) for x in res.energies_per_sweep]
+    assert abs(e[-1] - e[-2]) < tol
+    assert max(_bonds(res.mps)) <= 2
+    # The returned state is converged: one more plain 1-site sweep keeps it.
+    again = dmrg(
+        mpo,
+        res.mps,
+        DMRGConfig(
+            max_bond_dim=2,
+            num_sweeps=1,
+            two_site=False,
+            convergence_tol=0.0,
+            accelerator="off",
+        ),
+    )
+    assert abs(float(again.energies_per_sweep[-1]) - e[-1]) < 10 * tol
