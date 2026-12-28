@@ -64,3 +64,23 @@ def test_chi1_bond_phase_gradient_is_finite():
         warnings.simplefilter("ignore")
         g = jax.grad(E)(1.0)
     assert np.isfinite(float(g))
+
+
+def test_the_range_adjoint_cuts_the_gram_null_space_at_its_roundoff():
+    # Codex on #1308: forming J J^T rounds a null eigenvalue to about
+    # eps * max(ev); a cutoff of 1e-20 * max(ev) inverted it (adjoint up to
+    # 19 times the pseudoinverse one over these rotations).
+    from tenax.algorithms._ctm_projector_align import _range_adjoint
+
+    rng = np.random.default_rng(0)
+    s = np.array([0.0, 0.1, 0.2, 0.5, 1.0, 3.0])
+    worst = 0.0
+    for _ in range(50):
+        U, _ = np.linalg.qr(rng.normal(size=(6, 6)))
+        V, _ = np.linalg.qr(rng.normal(size=(6, 6)))
+        J = U @ np.diag(s) @ V.T
+        tb = V[:, 1:] @ rng.normal(size=5)  # no part along the null space
+        ref = -np.linalg.pinv(J.T) @ tb
+        got = np.asarray(_range_adjoint(jnp.asarray(J), jnp.asarray(tb)))
+        worst = max(worst, np.linalg.norm(got - ref) / np.linalg.norm(ref))
+    assert worst < 1e-10, worst

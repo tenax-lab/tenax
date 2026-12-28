@@ -445,6 +445,27 @@ _STATIONARY_TOL = 1e-8
 _NULL_RTOL = 1e-10
 
 
+def _range_adjoint(J, theta_bar):
+    """``-(J^T)^+ theta_bar = -(J J^T)^+ J theta_bar``, through ``eigh``.
+
+    The adjoint carries no SVD (see test_linearize_once_adjoint).  The
+    squared condition is harmless: off its null space ``J`` is well
+    conditioned (singular values 0.1 to 3, #1275).  The null space of the
+    Gram matrix is cut at its roundoff floor, ``n * eps`` times its largest
+    eigenvalue (times 100), not at ``_NULL_RTOL**2``: forming ``J J^T``
+    rounds a null eigenvalue to about ``eps * max(ev)``, and the old cutoff
+    ``1e-20 * max(ev)`` inverted it.  Codex on #1308: a rotated spectrum
+    ``(0, 0.1, 0.2, 0.5, 1, 3)`` gave an adjoint up to 19 times the
+    pseudoinverse one; with this cutoff, 1.6e-13.
+    """
+    n = J.shape[0]
+    ev, Q = jnp.linalg.eigh(J @ J.T)
+    rtol = max(_NULL_RTOL**2, 100.0 * n * float(jnp.finfo(ev.dtype).eps))
+    null = ev <= rtol * jnp.max(ev)
+    ev_inv = jnp.where(null, 0.0, 1.0 / jnp.where(null, 1.0, ev))
+    return -(Q * ev_inv[None, :]) @ (Q.T @ (J @ theta_bar))
+
+
 def _implicit_aligned_Vs(solve, overlaps, sectors, seen, xs, rs):
     """``solve(xs, rs)`` with the implicit derivative of its stationarity.
 
@@ -520,14 +541,7 @@ def _implicit_aligned_Vs(solve, overlaps, sectors, seen, xs, rs):
             ]
         )
         J_theta = jax.jacfwd(rho)(theta0, Vs, xs, rs)
-        # lam = -(J^T)^+ theta_bar = -(J J^T)^+ J theta_bar, through ``eigh``
-        # (the adjoint carries no SVD; see test_linearize_once_adjoint).  The
-        # squared condition is harmless: off its null space J is well
-        # conditioned (singular values 0.1 to 3).
-        ev, Q = jnp.linalg.eigh(J_theta @ J_theta.T)
-        null = ev <= (_NULL_RTOL * jnp.max(ev) ** 0.5) ** 2
-        ev_inv = jnp.where(null, 0.0, 1.0 / jnp.where(null, 1.0, ev))
-        lam = -(Q * ev_inv[None, :]) @ (Q.T @ (J_theta @ theta_bar))
+        lam = _range_adjoint(J_theta, theta_bar)
         r0, vjp = jax.vjp(lambda x, r: rho(theta0, Vs, x, r), xs, rs)
         scale = jnp.max(jnp.stack([jnp.max(jnp.abs(W)) for W in overlaps(Vs, xs, rs)]))
         ok = (jnp.max(jnp.abs(r0)) <= _STATIONARY_TOL * scale) & jnp.all(
