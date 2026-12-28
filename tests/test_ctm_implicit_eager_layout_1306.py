@@ -156,3 +156,11 @@ def test_a_dense_implicit_forward_runs_no_eager_sweep(case, monkeypatch):
     eager = _count_eager(monkeypatch)
     _converge(_dense(A), _dense(B), CHI[name])
     assert eager == []
+
+
+def test_a_capped_layout_phase_is_reported_uncertified(case):
+    # One eager sweep cannot settle the layout from the cold tiling: the
+    # forward's info must say so (the field defaults to True).
+    name, A, B = case
+    _, info = _converge(A, B, CHI[name], eager_layout_sweeps=1)
+    assert not info.layout_certified, name
