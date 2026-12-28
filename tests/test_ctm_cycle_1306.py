@@ -187,3 +187,15 @@ def test_a_dense_copy_does_not_poison_the_probe_capability_cache():
     _PROBE_CAPABLE_CACHE.clear()
     assert not _probe_can_certify(dense, "2x2")
     assert _probe_can_certify(sym, "2x2")
+
+
+def test_a_slow_alternating_contraction_that_fits_the_budget_converges():
+    # Codex on #1309: lam = -0.995 met the cycle conditions at sweep 3220
+    # (residual 2e-8) and converges at sweep 4274.  It fits the budget, so the
+    # loop runs on.
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        out = _run(_linear_step(-0.995), max_iter=5000)
+    assert out.converged
+    assert out.stop_reason == "converged"
+    assert not _cycle_warnings(w)
