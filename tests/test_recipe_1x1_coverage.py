@@ -72,6 +72,13 @@ EXEMPT: dict[str, str] = {
         "_sigma_gauged_ctm_converge and _make_implicit_vjp_fn under "
         "ctm_energy_implicit (which warns)"
     ),
+    "algorithms/_ctm_projector_align.py::align_kwargs": (
+        "a predicate, no sweep: the static alignment arguments, off for "
+        "recipe='1x1' through aligns (#1275); called only by "
+        "python_loop_ctm_converge (which warns), and by "
+        "_sigma_gauged_ctm_converge and _make_implicit_vjp_fn under "
+        "ctm_energy_implicit (which warns)"
+    ),
     # --- private, reachable only through a public function that warns ---
     "algorithms/_ctm_energy_ad.py::_sigma_gauged_ctm_converge": (
         "inner convergence for ctm_energy_implicit, which warns at entry; "
