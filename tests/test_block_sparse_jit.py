@@ -70,27 +70,45 @@ def any_size(monkeypatch):
     monkeypatch.setattr(_block_sparse_jit, "NO_FUSION_MIN_SITE_BLOCKS", 1)
 
 
-# Each test jits a fresh function: jit objects over one Python function share
-# a trace cache, so ``_cache_size()`` would count another test's traces.
+def _spy(f):
+    """Record, in order, which variant of ``f`` each call runs.
+
+    Not ``_cache_size()``: JAX's C++ jit cache is one LRU of 8192 entries for
+    the whole process.  Eager ``jnp`` calls at many shapes fill it
+    (``test_ad_utils.py`` does), and then a new jit's ``_cache_size()`` reads
+    0 although the call ran: 11 tests here failed after that file (#1307).
+    """
+    calls = []
+    for name in ("dense", "block_sparse"):
+        real = getattr(f, name)
+
+        def wrapper(*args, _real=real, _name=name, **kwargs):
+            calls.append(_name)
+            return _real(*args, **kwargs)
+
+        setattr(f, name, wrapper)
+    return calls
+
+
 @needs_no_fusion
 def test_a_symmetric_call_takes_the_no_fusion_variant(u1_pair, any_size):
     f = block_sparse_jit(lambda t: _norm2(t))
+    calls = _spy(f)
     A, _ = u1_pair
     f(A)
-    assert f.block_sparse._cache_size() == 1
-    assert f.dense._cache_size() == 0
+    assert calls == ["block_sparse"]
 
 
 def test_a_small_symmetric_state_keeps_the_default_pipeline(u1_pair):
     """A D=2 U(1) 2-site state (10 blocks): fusion still wins there."""
     f = block_sparse_jit(lambda a, b: _norm2(a) + _norm2(b))
+    calls = _spy(f)
     A, B = u1_pair
     assert (
         max(len(A.blocks), len(B.blocks)) < _block_sparse_jit.NO_FUSION_MIN_SITE_BLOCKS
     )
     f(A, B)
-    assert f.dense._cache_size() == 1
-    assert f.block_sparse._cache_size() == 0
+    assert calls == ["dense"]
 
 
 @needs_no_fusion
@@ -98,6 +116,7 @@ def test_a_d3_graded_state_takes_the_no_fusion_variant():
     """A D=3 fermionic site has 16 blocks, under the block threshold, but its
     ``dE/denv`` runs 2.4x faster unfused (26.3 ms against 10.9 ms)."""
     f = block_sparse_jit(lambda a, b: _norm2(a) + _norm2(b))
+    calls = _spy(f)
     cfg = FPEPSConfig(D=3)
     A = _build_initial_fpeps_tensor(cfg, jax.random.PRNGKey(0))
     B = _build_initial_fpeps_tensor(cfg, jax.random.PRNGKey(1))
@@ -105,8 +124,7 @@ def test_a_d3_graded_state_takes_the_no_fusion_variant():
         max(len(A.blocks), len(B.blocks)) < _block_sparse_jit.NO_FUSION_MIN_SITE_BLOCKS
     )
     f(A, B)
-    assert f.block_sparse._cache_size() == 1
-    assert f.dense._cache_size() == 0
+    assert calls == ["block_sparse"]
 
 
 @pytest.fixture(scope="module")
@@ -130,19 +148,19 @@ def test_a_call_pinned_to_cpu_by_default_device_goes_unfused(
 ):
     """The decision follows where the call runs, not the process default."""
     f = block_sparse_jit(lambda a, b: _norm2(a) + _norm2(b))
+    calls = _spy(f)
     with jax.default_device(jax.devices("cpu")[0]):
         f(*d3_fermion_pair)
-    assert f.block_sparse._cache_size() == 1
-    assert f.dense._cache_size() == 0
+    assert calls == ["block_sparse"]
 
 
 @needs_no_fusion
 def test_a_call_on_committed_cpu_arrays_goes_unfused(d3_fermion_pair, gpu_default):
     f = block_sparse_jit(lambda a, b: _norm2(a) + _norm2(b))
+    calls = _spy(f)
     A, B = jax.device_put(d3_fermion_pair, jax.devices("cpu")[0])
     f(A, B)
-    assert f.block_sparse._cache_size() == 1
-    assert f.dense._cache_size() == 0
+    assert calls == ["block_sparse"]
 
 
 @needs_no_fusion
@@ -151,17 +169,17 @@ def test_a_call_on_committed_cpu_arrays_goes_unfused(d3_fermion_pair, gpu_defaul
 def test_a_jit_pinned_to_cpu_goes_unfused(d3_fermion_pair, gpu_default, pin):
     value = jax.devices("cpu")[0] if pin == "device" else "cpu"
     f = block_sparse_jit(lambda a, b: _norm2(a) + _norm2(b), **{pin: value})
+    calls = _spy(f)
     f(*d3_fermion_pair)
-    assert f.block_sparse._cache_size() == 1
-    assert f.dense._cache_size() == 0
+    assert calls == ["block_sparse"]
 
 
 def test_an_unpinned_call_follows_the_default_backend(d3_fermion_pair, gpu_default):
     """With nothing pinned, a GPU default keeps the default pipeline."""
     f = block_sparse_jit(lambda a, b: _norm2(a) + _norm2(b))
+    calls = _spy(f)
     f(*d3_fermion_pair)
-    assert f.dense._cache_size() == 1
-    assert f.block_sparse._cache_size() == 0
+    assert calls == ["dense"]
 
 
 def test_a_d2_cell_of_any_size_keeps_the_default_pipeline():
@@ -171,18 +189,18 @@ def test_a_d2_cell_of_any_size_keeps_the_default_pipeline():
     sites = [_build_initial_fpeps_tensor(cfg, jax.random.PRNGKey(k)) for k in range(3)]
     assert sum(len(t.blocks) for t in sites) >= 40
     f = block_sparse_jit(lambda *ts: sum(_norm2(t) for t in ts))
+    calls = _spy(f)
     f(*sites)
-    assert f.dense._cache_size() == 1
-    assert f.block_sparse._cache_size() == 0
+    assert calls == ["dense"]
 
 
 def test_without_the_bond_dim_test_a_d3_graded_state_keeps_fusion(d3_fermion_pair):
     """``by_bond_dim=False`` is for programs that are only the sweep VJP,
     which compiles faster fused for graded states at every D measured."""
     f = block_sparse_jit(lambda a, b: _norm2(a) + _norm2(b), by_bond_dim=False)
+    calls = _spy(f)
     f(*d3_fermion_pair)
-    assert f.dense._cache_size() == 1
-    assert f.block_sparse._cache_size() == 0
+    assert calls == ["dense"]
 
 
 @needs_no_fusion
@@ -191,9 +209,9 @@ def test_without_the_bond_dim_test_a_many_sector_u1_state_goes_unfused():
     A, B = heisenberg_u1sz_init_pair(D=3, key=jax.random.PRNGKey(0))
     assert len(A.blocks) >= _block_sparse_jit.NO_FUSION_MIN_SITE_BLOCKS
     f = block_sparse_jit(lambda a, b: _norm2(a) + _norm2(b), by_bond_dim=False)
+    calls = _spy(f)
     f(A, B)
-    assert f.block_sparse._cache_size() == 1
-    assert f.dense._cache_size() == 0
+    assert calls == ["block_sparse"]
 
 
 def test_a_large_physical_leg_alone_keeps_the_default_pipeline():
@@ -215,40 +233,42 @@ def test_a_large_physical_leg_alone_keeps_the_default_pipeline():
     )
     A = SymmetricTensor.random_normal(indices, jax.random.PRNGKey(0))
     f = block_sparse_jit(lambda t: _norm2(t))
+    calls = _spy(f)
     f(A)
-    assert f.dense._cache_size() == 1
-    assert f.block_sparse._cache_size() == 0
+    assert calls == ["dense"]
 
 
 def test_a_dense_call_keeps_the_default_pipeline(u1_pair, any_size):
     f = block_sparse_jit(lambda t: _norm2(t))
+    calls = _spy(f)
     A, _ = u1_pair
     f(DenseTensor(A.todense(), A.indices))
     f(jnp.ones(3))
-    assert f.dense._cache_size() == 2
-    assert f.block_sparse._cache_size() == 0
+    assert calls == ["dense", "dense"]
 
 
 def test_a_call_inside_another_trace_takes_the_default_variant(u1_pair, any_size):
     """JAX refuses ``compiler_options`` on a nested jit, so under an outer
     ``jax.jit`` or ``jax.grad`` the inner call must not ask for them."""
     f = block_sparse_jit(lambda t: _norm2(t))
+    calls = _spy(f)
     A, _ = u1_pair
     outer = float(jax.jit(f)(A))
     g = jax.grad(lambda t: f(t))(A)
     assert np.isclose(outer, float(_norm2(A)))
     assert all(np.all(np.isfinite(np.asarray(x))) for x in jax.tree.leaves(g))
-    assert f.block_sparse._cache_size() == 0
+    assert calls and "block_sparse" not in calls
 
 
 def test_a_closure_inside_an_outer_jit_takes_the_default_variant(u1_pair, any_size):
     """An outer ``jax.jit`` that closes over a concrete tensor passes no
     tracer in, so the check reads the trace state, not the arguments."""
     f = block_sparse_jit(lambda t: _norm2(t))
+    calls = _spy(f)
     A, _ = u1_pair
     out = jax.jit(lambda x: f(A) + x)(1.0)
     assert np.isclose(float(out), float(_norm2(A)) + 1.0)
-    assert f.block_sparse._cache_size() == 0
+    assert calls and "block_sparse" not in calls
 
 
 @needs_no_fusion
@@ -256,6 +276,7 @@ def test_a_custom_vjp_backward_takes_the_no_fusion_variant(u1_pair, any_size):
     """The implicit-AD backward programs run inside a ``custom_vjp`` backward.
     ``jax.grad`` calls it outside any trace, so it gets the unfused variant."""
     inner = block_sparse_jit(lambda t: _norm2(t))
+    calls = _spy(inner)
 
     @jax.custom_vjp
     def energy(t):
@@ -271,8 +292,7 @@ def test_a_custom_vjp_backward_takes_the_no_fusion_variant(u1_pair, any_size):
     energy.defvjp(fwd, bwd)
     A, _ = u1_pair
     jax.grad(energy)(A)
-    assert inner.block_sparse._cache_size() == 1
-    assert inner.dense._cache_size() == 0
+    assert calls == ["block_sparse"]
 
 
 def test_without_compiler_options_every_call_keeps_the_default(
@@ -281,10 +301,11 @@ def test_without_compiler_options_every_call_keeps_the_default(
     """JAX 0.4.30-0.4.35 have no ``compiler_options`` on ``jax.jit``."""
     monkeypatch.setattr(_block_sparse_jit, "JIT_TAKES_COMPILER_OPTIONS", False)
     f = block_sparse_jit(lambda t: _norm2(t))
+    assert f.block_sparse is f.dense
+    calls = _spy(f)
     A, _ = u1_pair
     f(A)
-    assert f.block_sparse is f.dense
-    assert f.dense._cache_size() == 1
+    assert calls == ["dense"]
 
 
 def test_static_argnames_pass_through(u1_pair):
@@ -327,10 +348,10 @@ def test_a_rejected_fusion_option_falls_back_to_the_default(
         _block_sparse_jit, "BLOCK_SPARSE_COMPILER_OPTIONS", {"xla_not_an_option": "x"}
     )
     f = block_sparse_jit(lambda a, b: _norm2(a) + _norm2(b))
+    calls = _spy(f)
     out = f(*d3_fermion_pair)
     assert np.isfinite(float(out))
-    assert f.dense._cache_size() == 1
-    assert f.block_sparse._cache_size() == 0
+    assert calls == ["dense"]
     assert _block_sparse_jit.no_fusion_compiles() is False
 
 

@@ -235,9 +235,14 @@ def block_sparse_jit(fn=None, /, *, by_bond_dim=True, **jit_kwargs):
 
     @functools.wraps(fn)
     def call(*args, **kwargs):
+        # The variants are read from ``call`` at each call, not from this
+        # closure, so a test can wrap them to see which one ran.  A test can
+        # not read that from ``_cache_size()``: JAX's C++ jit cache is one LRU
+        # of 8192 entries for the whole process, and once it is full a new
+        # jit's ``_cache_size()`` reads 0 (#1307).
         if _wants_no_fusion(args, kwargs, pinned, by_bond_dim):
-            return block_sparse(*args, **kwargs)
-        return dense(*args, **kwargs)
+            return call.block_sparse(*args, **kwargs)
+        return call.dense(*args, **kwargs)
 
     call.dense = dense
     call.block_sparse = block_sparse
