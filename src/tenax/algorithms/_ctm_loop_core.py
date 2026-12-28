@@ -157,6 +157,11 @@ class CTMLoopResult(NamedTuple):
 # sweeps cannot reach a fixed point.  Measured on the #1306 fermionic t-V
 # state at chi=8: consecutive outputs differ by 0.42 on every sweep, and
 # outputs two sweeps apart reach 1e-10 after 166 sweeps and 3.5e-13 after 295.
+# A slowly contracting alternating mode (multiplier -1 + delta) also has
+# outputs two sweeps apart close to each other: their ratio to consecutive
+# ones is delta, and the residual shrinks by 1 - delta per sweep.  So the loop
+# stops only when that contraction could not reach ``conv_tol`` in the sweeps
+# left (Codex P2 on #1309: multiplier -0.995 converges at sweep 4274).
 _CYCLE_CONFIRM = 3
 _CYCLE_RATIO = 1e-2
 
@@ -681,6 +686,20 @@ def _run_ctm_loop_with_bump(
                             d2, _max_env_leaf_diff(prev2_envs[c], envs[c])
                         )
                     is_cycle = d2 < conv_tol and d2 < _CYCLE_RATIO * max_diff
+                    if is_cycle and d2 > 0.0:
+                        # A slowly contracting alternating mode looks the
+                        # same locally: it shrinks by rho = 1 - d2/d1 per
+                        # sweep (Codex P2 on #1309).  Stop only if that
+                        # reading could not reach conv_tol in the budget.
+                        # log1p: 1 - d2/d1 rounds to 1.0 once d2/d1 is below
+                        # eps, and log(1.0) = 0 (Codex P2 on #1309).
+                        log_rho = math.log1p(-d2 / max_diff)
+                        need = (
+                            math.log(conv_tol / max_diff) / log_rho
+                            if log_rho < 0.0
+                            else math.inf
+                        )
+                        is_cycle = need > remaining - total_iter
                     cycle_hits = cycle_hits + 1 if is_cycle else 0
                 else:
                     cycle_hits = 0
