@@ -667,6 +667,9 @@ _FILE_MARKERS = {
     "test_blas_plan.py": "core",
     "test_padded_block_array.py": "core",
     "test_jit_sweep.py": "core",
+    # target_charge is checked on the JIT executors too (#1297).  Two L=6
+    # symmetric runs with accelerator="jit", a few seconds.
+    "test_dmrg_jit_sector_check.py": "core",
     "test_padded_linalg.py": "core",
     "test_lanczos_np.py": "algorithm",
     "test_block_array.py": "core",
