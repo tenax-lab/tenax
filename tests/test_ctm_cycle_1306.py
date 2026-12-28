@@ -166,3 +166,24 @@ def test_isolated_cycle_like_sweeps_do_not_add_up():
         out = _run(scripted, max_iter=30)
     assert out.stop_reason == "max_iter"
     assert not _cycle_warnings(w)
+
+
+def test_a_dense_copy_does_not_poison_the_probe_capability_cache():
+    # The cycle check asks ``_probe_can_certify`` on every python-loop call,
+    # dense ones too.  A dense copy shares the symmetric state's indices, so
+    # the cache key must hold the tensor type, or the dense ``False`` sticks
+    # to the symmetric state (it broke the #1098 end-of-call tests).
+    from tenax import DenseTensor
+    from tenax.algorithms._ctm_python_loop import (
+        _PROBE_CAPABLE_CACHE,
+        _probe_can_certify,
+    )
+    from tenax.algorithms.ipeps import heisenberg_u1sz_init_pair
+
+    A, B = heisenberg_u1sz_init_pair(D=2, key=jax.random.PRNGKey(0))
+    sym = {(0, 0): A, (1, 0): B}
+    dense = {c: DenseTensor(t.todense(), t.indices) for c, t in sym.items()}
+    assert all(dense[c].indices == sym[c].indices for c in sym)
+    _PROBE_CAPABLE_CACHE.clear()
+    assert not _probe_can_certify(dense, "2x2")
+    assert _probe_can_certify(sym, "2x2")

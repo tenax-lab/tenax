@@ -319,7 +319,12 @@ def _probe_can_certify(site_tensors: dict[Coord, Tensor], recipe: str) -> bool:
     """
     if recipe != "2x2":
         return False
-    key = tuple((c, tuple(site_tensors[c].indices)) for c in sorted(site_tensors))
+    # The type is part of the key: a ``DenseTensor`` copy of a symmetric
+    # state has the same indices but no charged ``u2`` leg (#1306).
+    key = tuple(
+        (c, type(site_tensors[c]), tuple(site_tensors[c].indices))
+        for c in sorted(site_tensors)
+    )
     cached = _PROBE_CAPABLE_CACHE.get(key)
     if cached is None:
         from tenax.algorithms._ctm_tensor_convergence import _get_base_charges
