@@ -686,6 +686,245 @@ def _end_of_call_layout_check(
     return same, n
 
 
+def _converge_with_layout(
+    site_tensors,
+    envs,
+    *,
+    env_init,
+    jit_step,
+    gauge_pair,
+    run_loop,
+    neighbors,
+    recipe: str,
+    device_mesh,
+    projector_method: str,
+    renormalize: bool,
+    projector_backward: str,
+    ctm_chunk_size,
+    chi: int,
+    max_iter: int,
+    min_iter: int,
+    warmup: int,
+    qr_warmup_steps: int,
+    eager_layout_sweeps: int,
+    layout_tie_rtol: float,
+    end_of_call_check: bool = True,
+    require_probe: bool = False,
+    caller: str = "python_loop_ctm_converge",
+):
+    """The #1098 layout phase, the jitted loop and the end-of-call check.
+
+    Shared by :func:`python_loop_ctm_converge` and the implicit-AD forward
+    ``_sigma_gauged_ctm_converge`` (#1306: that forward kept the cold-init
+    chi layout, and its own probe rejected it).  ``run_loop(envs, chi,
+    max_iter, min_iter)`` runs :func:`_run_ctm_loop_with_bump` with the
+    caller's settings.  ``warmup`` sweeps are already spent.
+    ``require_probe``: run the layout phase only where the jitted probe can
+    certify the layout (:func:`_probe_can_certify`), so that a warm start
+    whose layout has settled costs one probe sweep and no eager sweep.
+
+    Returns ``(result, total_sweeps, layout_certified)``.
+    """
+    # #1098: the jitted sweeps keep the chi layout they are handed (#929), so
+    # choose it first.  A warm start already off the cold-init tiling is
+    # checked by one jitted probe sweep; only if the probe finds a traced cut
+    # that is not the eager top-chi cut (or for a cold or cold-shaped env)
+    # do eager sweeps run.  At the end the converged env's layout is checked
+    # again (``_end_of_call_layout_check``), and the phase re-entered from it
+    # if the check fails.
+    sweep_kwargs = dict(
+        neighbors=neighbors,
+        recipe=recipe,
+        device_mesh=device_mesh,
+        projector_method=projector_method,
+        renormalize=renormalize,
+        projector_backward=projector_backward,
+        chunk_size=ctm_chunk_size,
+    )
+    pre = warmup
+    eager_budget = min(eager_layout_sweeps, max_iter - warmup)
+    layout_phase = (
+        eager_budget > 0
+        and _needs_eager_layout_phase(site_tensors, envs)
+        and (not require_probe or _probe_can_certify(site_tensors, recipe))
+    )
+    if (
+        warmup > 0
+        and eager_budget <= 0
+        and _needs_eager_layout_phase(site_tensors, envs)
+    ):
+        # The jitted warm-up keeps the layout it is handed, so with no sweep
+        # left there is no layout phase and no end-of-call check either.
+        warnings.warn(
+            f"{caller}: the QR warm-up "
+            f"(qr_warmup_steps={qr_warmup_steps}) used the whole iteration "
+            f"budget (max_iter={max_iter}), so the symmetric chi-leg layout "
+            "was not adapted (#1098).  The result may be the energy of the "
+            "cold-init layout; raise max_iter.",
+            stacklevel=3,
+        )
+    outcome = "stable"
+    # #1098: False on every branch below that warns the layout is uncertified.
+    layout_certified = True
+    if layout_phase:
+        compare_input = env_init is not None and _chi_layout(envs) != _cold_init_layout(
+            site_tensors, chi
+        )
+        probed = False
+        if compare_input and _probe_can_certify(site_tensors, recipe):
+            envs_p, _, _, records = jit_step(
+                site_tensors,
+                envs,
+                chi=chi,
+                projector_method=projector_method,
+                renormalize=renormalize,
+                projector_backward=projector_backward,
+                probe=True,
+            )
+            # The probe sweep counts whether or not it certifies.
+            pre += 1
+            if _probe_says_layout_is_eager(records, rtol=layout_tie_rtol):
+                envs = envs_p if gauge_pair is None else gauge_pair(envs_p, envs)
+                probed = True
+        eager_budget = min(eager_layout_sweeps, max_iter - pre)
+        if not probed and eager_budget > 0:
+            envs, eager, outcome = _adapt_symmetric_layout(
+                site_tensors,
+                envs,
+                max_sweeps=eager_budget,
+                gauge_pair=gauge_pair,
+                compare_input=compare_input,
+                avoid_layout=_cold_init_layout(site_tensors, chi),
+                chi=chi,
+                **sweep_kwargs,
+            )
+            pre += eager
+            if outcome != "stable":
+                layout_certified = False
+            if outcome == "cycle":
+                warnings.warn(
+                    f"{caller}: the symmetric chi-leg layout "
+                    f"alternated between two layouts in the eager phase after "
+                    f"{eager} sweeps (#1098).  The jitted sweeps continue from "
+                    "the earlier of the two (the other one if the earlier is "
+                    "the cold-init tiling) and keep it, so the result may be "
+                    "the energy of a restricted layout.",
+                    stacklevel=3,
+                )
+            elif outcome == "cap":
+                cause = (
+                    f"eager_layout_sweeps={eager_layout_sweeps}"
+                    if eager == eager_layout_sweeps
+                    else f"the iteration budget (max_iter={max_iter})"
+                )
+                warnings.warn(
+                    f"{caller}: the symmetric chi-leg layout was "
+                    f"still changing when {cause} ended the eager phase after "
+                    f"{eager} sweeps (#1098).  Any jitted sweeps continue from "
+                    "the last eager environment and keep its layout, so the "
+                    "result may be the energy of a restricted layout; raise "
+                    "eager_layout_sweeps or max_iter.",
+                    stacklevel=3,
+                )
+        elif not probed:
+            # The rejected probe used up the budget; nothing certified it.
+            outcome = "cap"
+            layout_certified = False
+            warnings.warn(
+                f"{caller}: the iteration budget "
+                f"(max_iter={max_iter}) ended the layout phase after a probe "
+                "sweep that rejected the layout (#1098); raise max_iter.",
+                stacklevel=3,
+            )
+    # The end-of-call check runs only where the layout phase certified the
+    # layout: re-checking a phase that ended unstable or in a two-cycle
+    # cannot certify it (re-entry starts from the same cycle) and would warn
+    # twice.  Non-final ``chi_ramp`` stages skip it (``_end_of_call_check``):
+    # the next stage refines or re-initialises their env anyway.
+    check_on = layout_phase and outcome == "stable" and end_of_call_check
+
+    def _loop(envs_start, chi_start, done):
+        # ``done`` sweeps are spent.  With the check on, one sweep of the
+        # budget is held back for it -- unless only one is left, which the
+        # loop then uses (a check after zero jitted sweeps is skipped).
+        reserve = 1 if check_on and max_iter - done >= 2 else 0
+        return run_loop(
+            envs_start,
+            chi_start,
+            max(0, max_iter - done - reserve),
+            max(0, min_iter - done),
+        )
+
+    # Run the bump-aware loop via shared helper.
+    result = _loop(envs, chi, pre)
+    total = pre + result.iterations
+
+    if check_on:
+        # #1098 end-of-call check: the layout chosen before the loop may not
+        # be a top-chi cut of the env the loop converged to (the spectrum can
+        # move after the choice).  Check the returned env; if it fails, run
+        # the layout phase again from it and then the loop, up to
+        # ``_LAYOUT_RECHECK_REENTRIES`` times and within ``max_iter``.  The
+        # check is skipped when the loop ran no sweep (the env is the layout
+        # phase's own, certified output) or no budget is left.
+        checked = False
+        certified = True
+        reentries = 0
+        while result.iterations > 0 and total < max_iter:
+            certified, n_check = _end_of_call_layout_check(
+                site_tensors,
+                result.envs,
+                jit_step=jit_step,
+                chi=result.final_chi,
+                budget=max_iter - total,
+                tie_rtol=layout_tie_rtol,
+                **sweep_kwargs,
+            )
+            checked = True
+            total += n_check
+            if certified or reentries >= _LAYOUT_RECHECK_REENTRIES or total >= max_iter:
+                break
+            reentries += 1
+            chi = result.final_chi
+            envs, eager, outcome = _adapt_symmetric_layout(
+                site_tensors,
+                result.envs,
+                max_sweeps=min(eager_layout_sweeps, max_iter - total),
+                gauge_pair=gauge_pair,
+                compare_input=True,
+                avoid_layout=_cold_init_layout(site_tensors, chi),
+                chi=chi,
+                **sweep_kwargs,
+            )
+            total += eager
+            result = _loop(envs, chi, total)
+            total += result.iterations
+            if outcome != "stable":
+                # The re-entered phase did not settle (cap or two-cycle):
+                # another round starts from the same place.  Stop; the
+                # result is not certified.
+                certified = False
+                break
+            if result.iterations == 0:
+                # The re-entered phase settled and used the rest of the
+                # budget: no jitted sweep followed, so the returned env is
+                # the phase's own output, which the phase certified.
+                certified = True
+                break
+        if not certified and checked:
+            layout_certified = False
+            warnings.warn(
+                f"{caller}: the returned symmetric chi-leg "
+                f"layout failed the end-of-call layout check after {reentries} "
+                f"re-entries of the layout phase and {total} sweeps (#1098).  "
+                "It may not be a global top-chi cut of the returned "
+                "environment, so the result may be the energy of a restricted "
+                "layout; raise max_iter or eager_layout_sweeps.",
+                stacklevel=3,
+            )
+    return result, total, layout_certified
+
+
 def python_loop_ctm_converge(
     site_tensors: dict[Coord, Tensor],
     neighbors: dict[Coord, dict[str, Coord]],
@@ -1047,125 +1286,7 @@ def python_loop_ctm_converge(
                 projector_backward=projector_backward,
             )
 
-    # #1098: the jitted sweeps keep the chi layout they are handed (#929), so
-    # choose it first.  A warm start already off the cold-init tiling is
-    # checked by one jitted probe sweep; only if the probe finds a traced cut
-    # that is not the eager top-chi cut (or for a cold or cold-shaped env)
-    # do eager sweeps run.  At the end the converged env's layout is checked
-    # again (``_end_of_call_layout_check``), and the phase re-entered from it
-    # if the check fails.
-    sweep_kwargs = dict(
-        neighbors=neighbors,
-        recipe=recipe,
-        device_mesh=device_mesh,
-        projector_method=projector_method,
-        renormalize=renormalize,
-        projector_backward=projector_backward,
-        chunk_size=ctm_chunk_size,
-    )
-    pre = warmup
-    eager_budget = min(eager_layout_sweeps, max_iter - warmup)
-    layout_phase = eager_budget > 0 and _needs_eager_layout_phase(site_tensors, envs)
-    if (
-        warmup > 0
-        and eager_budget <= 0
-        and _needs_eager_layout_phase(site_tensors, envs)
-    ):
-        # The jitted warm-up keeps the layout it is handed, so with no sweep
-        # left there is no layout phase and no end-of-call check either.
-        warnings.warn(
-            "python_loop_ctm_converge: the QR warm-up "
-            f"(qr_warmup_steps={qr_warmup_steps}) used the whole iteration "
-            f"budget (max_iter={max_iter}), so the symmetric chi-leg layout "
-            "was not adapted (#1098).  The result may be the energy of the "
-            "cold-init layout; raise max_iter.",
-            stacklevel=2,
-        )
-    outcome = "stable"
-    # #1098: False on every branch below that warns the layout is uncertified.
-    layout_certified = True
-    if layout_phase:
-        compare_input = env_init is not None and _chi_layout(envs) != _cold_init_layout(
-            site_tensors, chi_current
-        )
-        probed = False
-        if compare_input and _probe_can_certify(site_tensors, recipe):
-            envs_p, _, _, records = jit_step(
-                site_tensors,
-                envs,
-                chi=chi_current,
-                projector_method=projector_method,
-                renormalize=renormalize,
-                projector_backward=projector_backward,
-                probe=True,
-            )
-            # The probe sweep counts whether or not it certifies.
-            pre += 1
-            if _probe_says_layout_is_eager(records, rtol=layout_tie_rtol):
-                envs = envs_p if _gauge_pair is None else _gauge_pair(envs_p, envs)
-                probed = True
-        eager_budget = min(eager_layout_sweeps, max_iter - pre)
-        if not probed and eager_budget > 0:
-            envs, eager, outcome = _adapt_symmetric_layout(
-                site_tensors,
-                envs,
-                max_sweeps=eager_budget,
-                gauge_pair=_gauge_pair,
-                compare_input=compare_input,
-                avoid_layout=_cold_init_layout(site_tensors, chi_current),
-                chi=chi_current,
-                **sweep_kwargs,
-            )
-            pre += eager
-            if outcome != "stable":
-                layout_certified = False
-            if outcome == "cycle":
-                warnings.warn(
-                    "python_loop_ctm_converge: the symmetric chi-leg layout "
-                    f"alternated between two layouts in the eager phase after "
-                    f"{eager} sweeps (#1098).  The jitted sweeps continue from "
-                    "the earlier of the two (the other one if the earlier is "
-                    "the cold-init tiling) and keep it, so the result may be "
-                    "the energy of a restricted layout.",
-                    stacklevel=2,
-                )
-            elif outcome == "cap":
-                cause = (
-                    f"eager_layout_sweeps={eager_layout_sweeps}"
-                    if eager == eager_layout_sweeps
-                    else f"the iteration budget (max_iter={max_iter})"
-                )
-                warnings.warn(
-                    "python_loop_ctm_converge: the symmetric chi-leg layout was "
-                    f"still changing when {cause} ended the eager phase after "
-                    f"{eager} sweeps (#1098).  Any jitted sweeps continue from "
-                    "the last eager environment and keep its layout, so the "
-                    "result may be the energy of a restricted layout; raise "
-                    "eager_layout_sweeps or max_iter.",
-                    stacklevel=2,
-                )
-        elif not probed:
-            # The rejected probe used up the budget; nothing certified it.
-            outcome = "cap"
-            layout_certified = False
-            warnings.warn(
-                "python_loop_ctm_converge: the iteration budget "
-                f"(max_iter={max_iter}) ended the layout phase after a probe "
-                "sweep that rejected the layout (#1098); raise max_iter.",
-                stacklevel=2,
-            )
-    # The end-of-call check runs only where the layout phase certified the
-    # layout: re-checking a phase that ended unstable or in a two-cycle
-    # cannot certify it (re-entry starts from the same cycle) and would warn
-    # twice.  Non-final ``chi_ramp`` stages skip it (``_end_of_call_check``):
-    # the next stage refines or re-initialises their env anyway.
-    check_on = layout_phase and outcome == "stable" and _end_of_call_check
-
-    def _loop(envs_start, chi_start, done):
-        # ``done`` sweeps are spent.  With the check on, one sweep of the
-        # budget is held back for it -- unless only one is left, which the
-        # loop then uses (a check after zero jitted sweeps is skipped).
-        reserve = 1 if check_on and max_iter - done >= 2 else 0
+    def _run_loop(envs_start, chi_start, loop_max_iter, loop_min_iter):
         return _run_ctm_loop_with_bump(
             jit_step,
             site_tensors,
@@ -1179,8 +1300,8 @@ def python_loop_ctm_converge(
             renormalize=renormalize,
             projector_backward=projector_backward,
             gauge_fix_fn=_gauge_pair,
-            max_iter=max(0, max_iter - done - reserve),
-            min_iter=max(0, min_iter - done),
+            max_iter=loop_max_iter,
+            min_iter=loop_min_iter,
             conv_tol=conv_tol,
             conv_method=conv_method,
             plateau_patience=plateau_patience,
@@ -1196,73 +1317,29 @@ def python_loop_ctm_converge(
             ),
         )
 
-    # Run the bump-aware loop via shared helper.
-    result = _loop(envs, chi_current, pre)
-    total = pre + result.iterations
-
-    if check_on:
-        # #1098 end-of-call check: the layout chosen before the loop may not
-        # be a top-chi cut of the env the loop converged to (the spectrum can
-        # move after the choice).  Check the returned env; if it fails, run
-        # the layout phase again from it and then the loop, up to
-        # ``_LAYOUT_RECHECK_REENTRIES`` times and within ``max_iter``.  The
-        # check is skipped when the loop ran no sweep (the env is the layout
-        # phase's own, certified output) or no budget is left.
-        checked = False
-        certified = True
-        reentries = 0
-        while result.iterations > 0 and total < max_iter:
-            certified, n_check = _end_of_call_layout_check(
-                site_tensors,
-                result.envs,
-                jit_step=jit_step,
-                chi=result.final_chi,
-                budget=max_iter - total,
-                tie_rtol=layout_tie_rtol,
-                **sweep_kwargs,
-            )
-            checked = True
-            total += n_check
-            if certified or reentries >= _LAYOUT_RECHECK_REENTRIES or total >= max_iter:
-                break
-            reentries += 1
-            chi_current = result.final_chi
-            envs, eager, outcome = _adapt_symmetric_layout(
-                site_tensors,
-                result.envs,
-                max_sweeps=min(eager_layout_sweeps, max_iter - total),
-                gauge_pair=_gauge_pair,
-                compare_input=True,
-                avoid_layout=_cold_init_layout(site_tensors, chi_current),
-                chi=chi_current,
-                **sweep_kwargs,
-            )
-            total += eager
-            result = _loop(envs, chi_current, total)
-            total += result.iterations
-            if outcome != "stable":
-                # The re-entered phase did not settle (cap or two-cycle):
-                # another round starts from the same place.  Stop; the
-                # result is not certified.
-                certified = False
-                break
-            if result.iterations == 0:
-                # The re-entered phase settled and used the rest of the
-                # budget: no jitted sweep followed, so the returned env is
-                # the phase's own output, which the phase certified.
-                certified = True
-                break
-        if not certified and checked:
-            layout_certified = False
-            warnings.warn(
-                "python_loop_ctm_converge: the returned symmetric chi-leg "
-                f"layout failed the end-of-call layout check after {reentries} "
-                f"re-entries of the layout phase and {total} sweeps (#1098).  "
-                "It may not be a global top-chi cut of the returned "
-                "environment, so the result may be the energy of a restricted "
-                "layout; raise max_iter or eager_layout_sweeps.",
-                stacklevel=2,
-            )
+    result, total, layout_certified = _converge_with_layout(
+        site_tensors,
+        envs,
+        env_init=env_init,
+        jit_step=jit_step,
+        gauge_pair=_gauge_pair,
+        run_loop=_run_loop,
+        neighbors=neighbors,
+        recipe=recipe,
+        device_mesh=device_mesh,
+        projector_method=projector_method,
+        renormalize=renormalize,
+        projector_backward=projector_backward,
+        ctm_chunk_size=ctm_chunk_size,
+        chi=chi_current,
+        max_iter=max_iter,
+        min_iter=min_iter,
+        warmup=warmup,
+        qr_warmup_steps=qr_warmup_steps,
+        eager_layout_sweeps=eager_layout_sweeps,
+        layout_tie_rtol=layout_tie_rtol,
+        end_of_call_check=_end_of_call_check,
+    )
 
     # ``best_iteration`` keeps the loop's own gap to ``iterations``: equal
     # unless the loop bailed on a plateau (``_plateau_bailed``).  Check
