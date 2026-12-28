@@ -233,9 +233,22 @@ def _kept_dim(s_full, max_bond_dim, svd_trunc_err) -> int:
     return _truncation_bond_dim(jnp.asarray(s_sorted), max_bond_dim, svd_trunc_err)
 
 
-def _null_tol(P_norm: float) -> float:
-    """Singular values of the null-space projection below this are dropped."""
-    return 1e-12 * P_norm
+#: The cut of :func:`_null_tol`, in units of the dtype's machine epsilon.  The
+#: projection ``P - U U^dagger P`` leaves rounding of a few ``eps * ||P||``.
+_NULL_EPS_FACTOR = 1e3
+
+
+def _null_tol(P_norm: float, dtype) -> float:
+    """Singular values of the null-space projection below this are dropped.
+
+    ``max(1e-12, 1e3 * eps) * ||P||``: in float64 the rounding of the
+    projection is below ``1e-12 * ||P||``, but in float32 it is about
+    ``1e-7 * ||P||``, and a fixed ``1e-12`` took that noise as new directions
+    (#1312 review: the bond grew with nothing to add, and the site was no
+    longer an isometry).
+    """
+    eps = float(jnp.finfo(dtype).eps)
+    return max(1e-12, _NULL_EPS_FACTOR * eps) * P_norm
 
 
 def post_expand_dense(
@@ -312,7 +325,7 @@ def post_expand_dense(
     if room > 0:
         P_null = P_mat - U_r @ (U_r.conj().T @ P_mat)
         Q, Sq, _ = _dense_svd(P_null, full_matrices=False)
-        tol = _null_tol(float(jnp.linalg.norm(P_mat)))
+        tol = _null_tol(float(jnp.linalg.norm(P_mat)), P_mat.dtype)
         n = int(min(room, int(jnp.sum(Sq > tol))))
         A = jnp.concatenate([U_k, Q[:, :n]], axis=1) if n > 0 else U_k
     else:
@@ -590,7 +603,7 @@ def post_expand_symmetric(
             Q, sq, _, _ = _svd(P_null, [l0, l1], [l2], new_bond_label=qb)
         else:
             _, sq, Q, _ = _svd(P_null, [l0], [l1, l2], new_bond_label=qb)
-        n = int(min(room, int(np.sum(np.asarray(sq) > _null_tol(p_norm)))))
+        n = int(min(room, int(np.sum(np.asarray(sq) > _null_tol(p_norm, P.dtype)))))
         if n > 0:
             if n < len(sq):
                 if ltr:

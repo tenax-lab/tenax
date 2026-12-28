@@ -389,3 +389,109 @@ def test_post_expansion_at_a_saturated_bond_is_no_worse_than_plain_one_site(
     plain = dmrg(mpo, start, DMRGConfig(**base))
     post = dmrg(mpo, start, DMRGConfig(**base, subspace_expansion=True))
     assert post.energy <= plain.energy + 1e-6
+
+
+def test_null_tol_follows_the_dtype():
+    # float64 keeps the 1e-12 cut; float32 rounding (~1e-7) must not pass it
+    # (#1312 review).
+    import jax.numpy as jnp
+
+    assert dmrg3s._null_tol(1.0, jnp.float64) == 1e-12
+    assert dmrg3s._null_tol(1.0, jnp.float32) > 1e-5
+
+
+@pytest.mark.parametrize("direction", ["left_to_right", "right_to_left"])
+def test_float32_dense_post_expansion_adds_no_noise_direction(direction):
+    """Codex on #1312: with identity env and MPO, ``P = M`` and there is nothing
+    to add.  In float32 the projection's rounding (~1e-7) passed the fixed
+    1e-12 cut: the bond grew, the site was no longer an isometry (error 1.4)
+    and the two-site tensor changed by 91%."""
+    import jax.numpy as jnp
+
+    worst_iso = worst_change = 0.0
+    for seed in range(10):
+        rng = np.random.default_rng(seed)
+        site = jnp.asarray(rng.normal(size=(2, 2, 2)), jnp.float32)
+        neigh = jnp.asarray(rng.normal(size=(2, 2, 2)), jnp.float32)
+        if direction == "left_to_right":
+            env = jnp.eye(2, dtype=jnp.float32)[:, None, :]  # L[a, b, c], w = 1
+        else:
+            env = jnp.eye(2, dtype=jnp.float32)[:, None, :]  # R[d, e, f], w = 1
+        mpo = jnp.eye(2, dtype=jnp.float32)[None, :, :, None]  # W[b, p, x, e]
+        new_s, new_n = dmrg3s.post_expand_dense(
+            site, neigh, env, mpo, max_bond_dim=4, direction=direction, num_extra=1
+        )
+        bond = 2 if direction == "left_to_right" else 0
+        assert new_s.shape[bond] == site.shape[bond], seed
+        A = np.asarray(new_s, np.float64)
+        if direction == "left_to_right":
+            G = np.einsum("lpb,lpc->bc", A, A)
+            before = np.tensordot(np.asarray(site), np.asarray(neigh), axes=([2], [0]))
+            after = np.tensordot(A, np.asarray(new_n), axes=([2], [0]))
+        else:
+            G = np.einsum("bpr,cpr->bc", A, A)
+            before = np.tensordot(np.asarray(neigh), np.asarray(site), axes=([2], [0]))
+            after = np.tensordot(np.asarray(new_n), A, axes=([2], [0]))
+        worst_iso = max(worst_iso, np.abs(G - np.eye(len(G))).max())
+        worst_change = max(
+            worst_change, np.linalg.norm(after - before) / np.linalg.norm(before)
+        )
+    assert worst_iso < 1e-5, worst_iso
+    assert worst_change < 1e-5, worst_change
+
+
+@pytest.mark.parametrize("direction", ["left_to_right", "right_to_left"])
+@pytest.mark.parametrize("symmetric", [False, True], ids=["dense", "symmetric"])
+def test_float32_post_expansion_keeps_the_state_and_the_isometry(symmetric, direction):
+    """A real expansion step in float32 keeps the state and the isometry to
+    float32 roundoff, on both paths: the dtype-aware cut does not drop the
+    real new directions."""
+    import jax.numpy as jnp
+
+    def f32(t):
+        return jax.tree.map(
+            lambda x: (
+                x.astype(jnp.float32)
+                if hasattr(x, "dtype") and jnp.issubdtype(x.dtype, jnp.floating)
+                else x
+            ),
+            t,
+        )
+
+    site, neigh, env, mpo = map(f32, _step_inputs(direction, symmetric=symmetric))
+    if symmetric:
+        new_s, new_n = dmrg3s.post_expand_symmetric(
+            site, neigh, env, mpo, max_bond_dim=64, direction=direction, num_extra=3
+        )
+        A = np.asarray(new_s.todense(), np.float64)
+        after = _two_site(new_s, new_n, direction)
+        before = _two_site(site, neigh, direction)
+    else:
+        s, n = site.todense(), neigh.todense()
+        new_s, new_n = dmrg3s.post_expand_dense(
+            s, n, env, mpo, max_bond_dim=64, direction=direction, num_extra=3
+        )
+        A = np.asarray(new_s, np.float64)
+        pair = (
+            (np.asarray(s), np.asarray(n))
+            if direction == "left_to_right"
+            else (np.asarray(n), np.asarray(s))
+        )
+        before = np.tensordot(*pair, axes=([2], [0]))
+        new_pair = (
+            (A, np.asarray(new_n))
+            if direction == "left_to_right"
+            else (np.asarray(new_n), A)
+        )
+        after = np.tensordot(*new_pair, axes=([2], [0]))
+    bond = 2 if direction == "left_to_right" else 0
+    assert A.shape[bond] > (
+        site.indices[bond].dim if symmetric else site.todense().shape[bond]
+    )
+    G = (
+        np.einsum("lpb,lpc->bc", A, A)
+        if direction == "left_to_right"
+        else np.einsum("bpr,cpr->bc", A, A)
+    )
+    assert np.abs(G - np.eye(len(G))).max() < 1e-5
+    assert np.linalg.norm(after - before) / np.linalg.norm(before) < 1e-5
