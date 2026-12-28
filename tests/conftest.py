@@ -26,6 +26,9 @@ _FILE_MARKERS = {
     # #1059 findings 2 and 3 + fermionic gate on non-fermionic sites: the
     # refusals fire before any tensor work, and the branch targets are spies.
     "test_fermionic_refusals_1059.py": "core",
+    # dense_rdm refuses a fermionic bra leg that flows IN (#1297).  Tiny
+    # rank-2 and rank-4 tensors, well under a second.
+    "test_dense_rdm_flow.py": "core",
     # Eager-CTM jit helper: pure mechanism (jit only for concrete inputs), no CTM.
     "test_ctm_eager_jit.py": "core",
     "test_ctm_eager_sweep_jit.py": "algorithm",
@@ -374,6 +377,9 @@ _FILE_MARKERS = {
     # permuted state, so the energy check that normally catches everything
     # passes.  Small L=6 DMRG runs, a few seconds.
     "test_dmrg_phys_basis.py": "core",
+    # 1-site DMRG reaches the ground state (the R->L sweep starts at L-1).
+    # L <= 8 Heisenberg runs against exact diagonalization, a few seconds.
+    "test_dmrg_one_site_sweep.py": "core",
     "test_mpo_heisenberg_dtype.py": "core",
     # Knobs the root-implicit path accepted and then ignored (#792).  Mostly
     # config validation and one warning: milliseconds, no CTM.  The masked-
@@ -400,6 +406,9 @@ _FILE_MARKERS = {
     "test_ipeps_rdm_gauge.py": "core",
     "test_ipeps_excitations_gauge.py": "core",
     "test_ctm_honeycomb_energy_gauge.py": "core",
+    # The honeycomb CTM refuses a forward_gauge it does not implement
+    # (#1297).  D=1, chi=2, two sweeps: a few seconds.
+    "test_ctm_honeycomb_forward_gauge.py": "core",
     # Multi-operand mixed-dtype einsum must not emit a real-by-real GEMM with
     # a complex output (#813).  Jaxpr inspection + an AST scan, so it is
     # microseconds and -- critically -- backend-independent: the crash it
@@ -658,6 +667,9 @@ _FILE_MARKERS = {
     "test_blas_plan.py": "core",
     "test_padded_block_array.py": "core",
     "test_jit_sweep.py": "core",
+    # target_charge is checked on the JIT executors too (#1297).  Two L=6
+    # symmetric runs with accelerator="jit", a few seconds.
+    "test_dmrg_jit_sector_check.py": "core",
     "test_padded_linalg.py": "core",
     "test_lanczos_np.py": "algorithm",
     "test_block_array.py": "core",
@@ -668,6 +680,9 @@ _FILE_MARKERS = {
     # microseconds, so it belongs in the required gate.
     "test_cython_lanczos_block_keys.py": "core",
     "test_dmrg3s.py": "algorithm",
+    # The DMRG JIT sweeps do not drop svd_trunc_err / lanczos_tol without a
+    # word (#1297).  Mocked dispatch plus two L=6 dense sweeps, seconds.
+    "test_dmrg_jit_dropped_options.py": "core",
     "test_dmrg_cython.py": "algorithm",
     "test_ipeps_config.py": "core",
     "test_no_effect_options_deprecated.py": "core",
@@ -725,6 +740,9 @@ _FILE_MARKERS = {
     # examples/, not the library.  A real D=2 ground state (chi 8 then 16) and a
     # recorder in place of compute_spectrum: ~30 s.
     "test_heisenberg_excitations_example.py": "algorithm",
+    # ExcitationConfig warns on a field it does not read (#1297).  No
+    # computation, well under a second.
+    "test_excitation_config_unread.py": "core",
     # Multi-GPU dense CTM parity on fake CPU devices.  Dense multi-GPU CTM is
     # deferred post-1.0 (#632), so the file is ``diagnostic`` (module-level
     # ``pytestmark``): ``slow`` here, skipped unless TENAX_RUN_DIAGNOSTIC=1.
@@ -816,6 +834,7 @@ _FILE_MARKERS = {
     "test_gmres_lax.py": "core",
     "test_ipeps_tree_dot.py": "core",
     "test_line_search.py": "core",
+    "test_line_search_unexpected_errors.py": "core",
     "test_lorentzian_eigh_kernel.py": "core",
     "test_projector_backward_dispatch.py": "core",
     "test_svd_adjoint_fd_750.py": "core",

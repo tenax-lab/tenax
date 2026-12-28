@@ -25,6 +25,7 @@ Label conventions::
 from __future__ import annotations
 
 import os as _os
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -153,6 +154,13 @@ class DMRGConfig:
                             dimension across all available devices via GSPMD.
                             Falls back to ``"jit"`` if only one device is present.
                             ``"off"`` — always use the existing Python sweep loop.
+                            The JIT sweeps read only ``max_bond_dim``,
+                            ``num_sweeps`` and ``lanczos_max_iter``.  So
+                            ``"auto"`` uses the Python loop when
+                            ``svd_trunc_err`` is set, and ``"jit"`` /
+                            ``"sharded"`` warn when ``svd_trunc_err`` or a
+                            non-default ``lanczos_tol`` would be ignored
+                            (#1297).
         verbose:            Print energy at each sweep.
     """
 
@@ -222,11 +230,47 @@ def _dense_ops() -> SweepOps:
     )
 
 
+def _jit_ignored_options(config: DMRGConfig) -> list[str]:
+    """Options set away from their default that the JIT executors do not read.
+
+    The jitted sweeps take only ``max_bond_dim``, ``num_sweeps`` and
+    ``lanczos_max_iter``: they keep a fixed ``max_bond_dim`` states at every
+    bond and run a fixed number of Lanczos steps (#1297).
+    """
+    ignored = []
+    if config.svd_trunc_err is not None:
+        ignored.append(f"svd_trunc_err={config.svd_trunc_err!r}")
+    if config.lanczos_tol != DMRGConfig.lanczos_tol:
+        ignored.append(f"lanczos_tol={config.lanczos_tol!r}")
+    return ignored
+
+
 def _resolve_jit_dispatch(config: DMRGConfig, *, use_symmetric: bool) -> bool:
     """Return whether DMRG should use a JIT executor for this configuration."""
-    if config.accelerator == "jit":
-        return True
+    if config.accelerator in ("jit", "sharded"):
+        ignored = _jit_ignored_options(config)
+        # "sharded" runs a jitted sweep only for dense tensors; on symmetric
+        # tensors it falls back to the Python loop, which reads every option.
+        jitted = config.two_site and not (
+            config.accelerator == "sharded" and use_symmetric
+        )
+        if ignored and jitted:
+            warnings.warn(
+                f"DMRG accelerator={config.accelerator!r}: the JIT sweep does "
+                f"not read {', '.join(ignored)}. It keeps max_bond_dim states "
+                "at every bond and runs lanczos_max_iter Lanczos steps. Use "
+                "accelerator='off' (or 'auto') to apply these options.",
+                UserWarning,
+                stacklevel=3,
+            )
+        return config.accelerator == "jit"
     if config.accelerator != "auto":
+        return False
+    # A truncation-error target changes the state: the JIT sweep would keep
+    # max_bond_dim states regardless, so use the Python loop that applies it.
+    # (lanczos_tol only stops Lanczos early; a fixed lanczos_max_iter steps is
+    # no less accurate, so it does not reroute.)
+    if config.svd_trunc_err is not None:
         return False
     device = jax.devices()[0].platform
     if device in ("gpu", "tpu"):
@@ -439,6 +483,17 @@ def _run_symmetric_jit_executor(
         num_sweeps=config.num_sweeps,
         lanczos_max_iter=config.lanczos_max_iter,
     )
+    # The Python loop checks the sector after every sweep; the jitted sweep
+    # cannot raise mid-scan, so check the returned state once.
+    if config.target_charge is not None:
+        sector = compute_mps_sector(mps_out)
+        want = _canonical_target_charge(mps_out, config.target_charge)
+        if sector != want:
+            raise RuntimeError(
+                f"Sector drift detected after the JIT sweeps: MPS sector={sector}, "
+                f"expected target_charge={config.target_charge} "
+                f"(canonical representative {want})."
+            )
     result_mps = FiniteMPS.from_tensors(mps_out)
     converged = (
         len(energies) >= 2 and abs(energies[-1] - energies[-2]) < config.convergence_tol
@@ -577,6 +632,12 @@ def dmrg(
 
     use_jit = _resolve_jit_dispatch(config, use_symmetric=use_symmetric)
 
+    # Validate the initial MPS sector before any executor runs.  The JIT
+    # executors return early, so a check placed after them let a wrong-sector
+    # MPS run unchecked on the default GPU path and on accelerator="jit".
+    if config.target_charge is not None and use_symmetric:
+        validate_mps_sector(mps_tensors, config.target_charge)
+
     if config.accelerator == "sharded" and config.two_site and not use_symmetric:
         return _run_sharded_dense_executor(
             mps_tensors=mps_tensors,
@@ -598,10 +659,6 @@ def dmrg(
 
     # (If use_jit is True but conditions not met, fall through silently
     #  to the Python sweep loop below.)
-
-    # Validate initial MPS sector if target_charge is specified
-    if config.target_charge is not None and use_symmetric:
-        validate_mps_sector(mps_tensors, config.target_charge)
 
     # Right-canonicalize MPS before building environments (1-site mode).
     # The L→R sweep needs right environments built from right-canonical MPS.
@@ -776,13 +833,20 @@ def dmrg(
         # Rebuild right environments from updated MPS before right-to-left sweep
         right_envs = _build_right_environments_list(mps_tensors, mpo_tensors, L, ops)
 
-        # Right-to-left sweep
-        for i in range(L - 2, -1, -1):
+        # Right-to-left sweep.  2-site DMRG updates the pairs (i, i+1) for
+        # i = L-2 .. 0.  1-site DMRG starts one site further right: the L→R
+        # sweep never optimizes site L-1 and leaves it as the orthogonality
+        # centre (it holds the last R factor), so it is not right-canonical.
+        # Starting at L-2 would build site L-2's right environment from that
+        # non-isometric tensor, and every later update would then solve the
+        # wrong eigenproblem.
+        first = L - 2 if config.two_site else L - 1
+        for i in range(first, -1, -1):
             l_env = left_envs[i]
             assert l_env is not None
-            _r2 = right_envs[i + 2]
-            r2_env = _r2 if _r2 is not None else ops.build_trivial_right_env()
             if config.two_site:
+                _r2 = right_envs[i + 2]
+                r2_env = _r2 if _r2 is not None else ops.build_trivial_right_env()
                 theta, e = ops.two_site_update(
                     mps_tensors[i],
                     mps_tensors[i + 1],

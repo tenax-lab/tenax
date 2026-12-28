@@ -308,11 +308,17 @@ def move_direction_alpha(
          R^B_new = R^B_unproj · P_R   (axis 2)    (chi, D², chi)
     6. Return new envs dict.
 
-    The ``forward_gauge`` parameter is reserved for the isometric A=B
-    path's per-absorption sigma-gauge fix; in the biorthogonal default,
-    biorthogonalization absorbs the gauge dof and ``forward_gauge`` is a
-    no-op (memory: ``feedback_phase_gauge_default.md``).
+    ``forward_gauge`` accepts only ``"phase"``.  The biorthogonalization
+    absorbs the gauge freedom, so the move applies no separate gauge fix.
+    A sigma gauge for the isometric A=B path is not implemented; any other
+    value, ``"sigma"`` and ``"none"`` included, raises ``ValueError``
+    instead of being ignored (#1297).
     """
+    if forward_gauge != "phase":
+        raise ValueError(
+            f"Unknown forward_gauge for the honeycomb CTM: {forward_gauge!r}; "
+            "only 'phase' is implemented ('sigma' and 'none' are not)."
+        )
     A_site = sites[(0, 0)]
     B_site = sites[(1, 0)]
     T_A = _double_layer_honeycomb(A_site)
@@ -396,7 +402,7 @@ def move_direction_alpha(
     new_envs = dict(envs)
     new_envs[(0, 0)] = new_env_A
     new_envs[(1, 0)] = new_env_B
-    _ = chi_new, forward_gauge  # currently unused; reserved for sigma-gauge follow-up
+    _ = chi_new
     return new_envs
 
 
