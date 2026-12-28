@@ -86,8 +86,8 @@ def honeycomb_ctm_energy_implicit(
         conv_tol: Convergence tolerance for ``conv_method``.
         projector_method: ``"biorthogonal"`` (default), ``"eigh"`` or ``"svd"``
             (the latter two are isometric A=B opt-in paths).
-        forward_gauge: ``"phase"`` (default) — phase fix is applied inside the
-            projector build.
+        forward_gauge: ``"phase"`` (default), the only value implemented.
+            Any other value raises ``ValueError``.
         renormalize: Inf-norm normalize all 9 fields after each sweep.
         conv_method: ``"elementwise"`` (default) or ``"svd"``.
         min_iter: Minimum sweeps before the first convergence check.

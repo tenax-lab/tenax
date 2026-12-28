@@ -406,6 +406,9 @@ _FILE_MARKERS = {
     "test_ipeps_rdm_gauge.py": "core",
     "test_ipeps_excitations_gauge.py": "core",
     "test_ctm_honeycomb_energy_gauge.py": "core",
+    # The honeycomb CTM refuses a forward_gauge it does not implement
+    # (#1297).  D=1, chi=2, two sweeps: a few seconds.
+    "test_ctm_honeycomb_forward_gauge.py": "core",
     # Multi-operand mixed-dtype einsum must not emit a real-by-real GEMM with
     # a complex output (#813).  Jaxpr inspection + an AST scan, so it is
     # microseconds and -- critically -- backend-independent: the crash it
