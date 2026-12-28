@@ -46,6 +46,7 @@ from tenax.algorithms._ctm_hold import (
     hold_test,
 )
 from tenax.algorithms._ctm_projector_align import (
+    _PAIR_GAP,
     SWEEP_ORDER,
     align_direction,
     bosonic_envs,
@@ -368,6 +369,7 @@ def _ctm_tensor_sweep_multisite(
     device_mesh=None,
     chunk_size: int | None = None,
     align_projectors: bool = False,
+    pair_gap: float | None = None,
 ) -> tuple[dict[Coord, CTMTensorEnv], jax.Array, jax.Array]:
     """One full multisite CTM sweep over all sites and directions.
 
@@ -402,6 +404,10 @@ def _ctm_tensor_sweep_multisite(
                         on a dense env whose input corners hold an exact
                         pair of kept values; any other sweep is the plain
                         one, bit for bit.
+        pair_gap:       Relative gap below which two corner values are an
+                        exact pair; the forward passes
+                        ``pair_gap_for(conv_tol)`` (#1275).  ``None`` means
+                        the fixed ``_PAIR_GAP``.
 
     Returns:
         ``(envs, max_eps, max_smallest_S)`` — updated per-coord env dict,
@@ -502,11 +508,27 @@ def _ctm_tensor_sweep_multisite(
         # only after its second move, and must match the input then.
         envs_start = dict(envs)
         # Only a bosonic env (dense or symmetric, #1274) with an exact corner
-        # pair is aligned; every other state runs the plain sweep (see
-        # ``_PAIR_GAP``).  One decision per sweep, from its input.
+        # pair is aligned; every other state runs the plain sweep.  "Exact" is
+        # relative to the forward's tolerance (``pair_gap_for(conv_tol)``).
+        # One decision per sweep, from its input.
         align_now = align_projectors and bosonic_envs(envs)
+        # The covariant projector (D1/D3) exists for dense envs only: a
+        # SymmetricTensor plaquette dispatches to the block-sparse projector,
+        # which takes no ``covariant_pairs``.  There both branches of the
+        # ``lax.cond`` below would be the plain projector, and the #1098
+        # layout probe, which records the symmetric cut from inside the
+        # projector, would leak its record out of the cond's trace.  So a
+        # symmetric env is aligned (D2 differentiates its V) with the plain
+        # projector, as on main.
+        covariant_now = align_now and not any(
+            isinstance(getattr(e, f), SymmetricTensor)
+            for e in envs.values()
+            for f in ("C1", "C2", "C3", "C4", "T1", "T2", "T3", "T4")
+        )
         if align_now:
-            pair = has_exact_pair(envs_start)
+            pair = has_exact_pair(
+                envs_start, _PAIR_GAP if pair_gap is None else pair_gap
+            )
         # ``SWEEP_ORDER`` is the order ``align_direction`` relies on.
         for direction in SWEEP_ORDER:
             envs_old = dict(envs)
@@ -523,25 +545,46 @@ def _ctm_tensor_sweep_multisite(
                 s_TR = neighbors[s_anchor]["right"]
                 s_BL = neighbors[s_anchor]["bottom"]
                 s_BR = neighbors[s_TR]["bottom"]
-                P_top, P_bot, eps_T_plaq, smallest_S_plaq = (
-                    _compute_plaquette_projector_pair(
-                        envs_old[s_anchor],
-                        envs_old[s_TR],
-                        envs_old[s_BL],
-                        envs_old[s_BR],
-                        double_layers[s_anchor],
-                        double_layers[s_TR],
-                        double_layers[s_BL],
-                        double_layers[s_BR],
-                        chi,
-                        direction,
-                        base_charges=base_charges,
-                        projector_backward=projector_backward,
-                        incoming_chi_charges=_seam_chi_charges(
-                            envs_old, neighbors, s_anchor, direction, chi
-                        ),
-                    )
+                plaq_args = (
+                    envs_old[s_anchor],
+                    envs_old[s_TR],
+                    envs_old[s_BL],
+                    envs_old[s_BR],
+                    double_layers[s_anchor],
+                    double_layers[s_TR],
+                    double_layers[s_BL],
+                    double_layers[s_BR],
+                    chi,
+                    direction,
                 )
+                plaq_kw = dict(
+                    base_charges=base_charges,
+                    projector_backward=projector_backward,
+                    incoming_chi_charges=_seam_chi_charges(
+                        envs_old, neighbors, s_anchor, direction, chi
+                    ),
+                )
+
+                def _plaq(covariant, args=plaq_args, kw=plaq_kw):
+                    return _compute_plaquette_projector_pair(
+                        *args, covariant_pairs=covariant, **kw
+                    )
+
+                if covariant_now:
+                    # An aligned sweep differentiates the alignment, so its
+                    # projector reads the halves through the roots and
+                    # drops the new bond's rotation from the backward
+                    # (#1275).  The branch sits around the whole call: a
+                    # sweep without pairs must stay bit-identical to the
+                    # plain one (#1136), and a branch inside the projector
+                    # moved it by 2.6e-14.
+                    P_top, P_bot, eps_T_plaq, smallest_S_plaq = jax.lax.cond(
+                        pair,
+                        lambda: _plaq(True),
+                        lambda: _plaq(None),
+                    )
+                else:
+                    P_top, P_bot, eps_T_plaq, smallest_S_plaq = _plaq(None)
                 projectors[s_anchor] = (P_top, P_bot)
                 max_eps = jnp.maximum(max_eps, jnp.asarray(eps_T_plaq))
                 max_smallest_S = jnp.maximum(

@@ -374,7 +374,7 @@ def test_a_symmetric_env_is_never_aligned(ferm_2site, monkeypatch):
     first direction's start fails there (see ``_PAIR_GAP``)."""
     import tenax.algorithms._ctm_tensor_convergence as cv
 
-    monkeypatch.setattr(cv, "has_exact_pair", lambda envs: jnp.asarray(True))
+    monkeypatch.setattr(cv, "has_exact_pair", lambda envs, gap=None: jnp.asarray(True))
     jax.clear_caches()
     sites, ref = ferm_2site
     step = _make_jit_ctm_step(NB, "2x2")

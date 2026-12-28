@@ -1,10 +1,12 @@
 """#1275 end to end: the #1136 degenerate D=3 state at chi=8.
 
-The flowing residual stops at ~1.2e-8, above ``gmres_tol=1e-10``.  Before
-#1275 the backward discarded that gradient for the frozen one, 3.7% off
-finite differences along this direction; kept at the plateau it agrees with
-them to 1e-8 (measured 2026-12-24, CPU: AD -4.1394553e-2, FD -4.1394553e-2 at
-h=3e-4, frozen -4.2925619e-2).
+Before #1275 the flowing residual stopped at ~1.2e-8, above
+``gmres_tol=1e-10``, and the backward discarded that gradient for the frozen
+one, 3.7% off finite differences along this direction (measured 2026-12-24,
+CPU: AD -4.1394553e-2, FD -4.1394553e-2 at h=3e-4, frozen -4.2925619e-2).
+With the aligned sweep differentiated (D1-D3), the flowing adjoint now
+reaches ``gmres_tol``: 6.4e-11 in 53 iterations (2026-12-27).  The plateau
+rule itself is tested on a cheap forward in ``test_flow_plateau_1275.py``.
 """
 
 from __future__ import annotations
@@ -56,7 +58,7 @@ def _loss(p, pb="flow"):
     )
 
 
-def test_the_degenerate_state_keeps_the_plateaued_flow_gradient(state):
+def test_the_degenerate_state_keeps_the_flow_gradient(state):
     rng = np.random.RandomState(0)
     v = [rng.standard_normal(t.todense().shape) for t in state]
     nv = np.sqrt(sum((x**2).sum() for x in v))
@@ -68,8 +70,9 @@ def test_the_degenerate_state_keeps_the_plateaued_flow_gradient(state):
         g = jax.grad(_loss)(state)
     d = dict(ead.get_last_implicit_ad_diagnostics())
     assert d["projector_backward_used"] == "flow", d
-    # Regime: the plateau, not a solved adjoint.
-    assert 1e-10 < d["flow_plateau_residual"] <= 1e-6, d
+    # Regime: the flowing adjoint is solved, not kept at a plateau (#1275).
+    assert d["adjoint_residual"] <= 1e-10, d
+    assert "flow_plateau_residual" not in d, d
     gv = sum(float(np.sum(np.asarray(gi.todense()) * vi)) for gi, vi in zip(g, v))
 
     def energy(s):

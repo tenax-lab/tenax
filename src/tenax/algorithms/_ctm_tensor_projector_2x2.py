@@ -11,6 +11,8 @@ Used by ``_ctm_tensor_move_*_2x2`` in ``_ctm_tensor_moves.py``.
 
 from __future__ import annotations
 
+from functools import partial
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -191,6 +193,135 @@ _GAUGE_REF_STEP = (np.sqrt(5.0) - 1.0) / 2.0
 _GAUGE_REF_FLOOR = 1e-8
 
 
+def _covariant_tangent(U, s, Vh, dM, k):
+    """First-order ``(dU, ds, dVh)`` of ``M = U diag(s) Vh`` with the kept
+    bond's unitary rotation dropped (#1275, design D1).
+
+    Square real ``M``.  Write ``K = U^T dM V``.  For ``i != j`` the common
+    rotation ``Sigma = (Omega_U + Omega_V)/2`` is ``(K_ij + K_ji) / (2 (s_j -
+    s_i))`` (singular at a pair) and the opposite one ``Delta = (Omega_U -
+    Omega_V)/2`` is ``(K_ij - K_ji) / (2 (s_i + s_j))`` (finite).  The
+    projectors use ``V`` as ``V S^{-1/2}`` and ``U`` as ``S^{-1/2} U^T``, so on
+    the kept bond ``Sigma`` acts as ``g + r``: a skew ``g`` (a unitary bond
+    rotation, carrying the whole ``1/gap``) plus the finite remainder
+
+        r_ij = -(K_ij + K_ji) / (4 sqrt(s_i s_j)).
+
+    The #1136 alignment ``V``, differentiated implicitly, absorbs any unitary
+    rotation of the bond, so the kept-kept ``Sigma`` is replaced by the part
+    that gives ``r`` on both projectors: ``-(K_ij + K_ji) / (4 s_i)`` on both
+    ``U`` and ``V`` (``U`` enters the projector transposed, so this entry gives
+    ``S^{-1/2} Omega_U^T S^{1/2} = r``).  Kept/discarded entries keep the exact
+    ``Sigma``.  Only the kept columns are returned (the rest are zero).
+    """
+    n = s.shape[0]
+    V = Vh.T
+    K = U.T @ dM @ V
+    Kp, Km = K + K.T, K - K.T
+    si, sj = s[:, None], s[None, :]
+    tiny = jnp.finfo(s.dtype).tiny
+    kept = jnp.arange(n) < k
+    both = kept[:, None] & kept[None, :]
+    off = ~jnp.eye(n, dtype=bool)
+
+    def safe_div(a, b):
+        ok = jnp.abs(b) > tiny
+        return jnp.where(ok, a / jnp.where(ok, b, 1.0), 0.0)
+
+    Delta = jnp.where(off, safe_div(Km, 2 * (si + sj)), 0.0)
+    Sig_exact = jnp.where(off & ~both, safe_div(Kp, 2 * (sj - si)), 0.0)
+    Sig_U = Sig_exact - jnp.where(off & both, safe_div(Kp, 4 * si), 0.0)
+    Sig_V = Sig_exact - jnp.where(off & both, safe_div(Kp, 4 * si), 0.0)
+    col = kept[None, :]
+    Om_U = jnp.where(col, Sig_U + Delta, 0.0)
+    Om_V = jnp.where(col, Sig_V - Delta, 0.0)
+    ds = jnp.where(kept, jnp.diag(K), 0.0)
+    return U @ Om_U, ds, (V @ Om_V).T
+
+
+@jax.custom_vjp
+def _quarter_roots(M: jax.Array):
+    """``((M M^T)^{1/4}, (M^T M)^{1/4}) = (U sqrt(S) U^T, V sqrt(S) V^T)`` of a
+    real square ``M``, with ``S`` Fishman-truncated (#1275, design D3).
+
+    The 2x2 projector reads its halves only through a square-root factor whose
+    rotation cancels in ``P``.  These roots are that factor times an
+    orthogonal matrix, so ``P`` is unchanged, but they are functions of ``M``
+    alone.  Their Daleckii-Krein backward has the divided difference
+
+        Gamma_ij = (r_i - r_j) / (s_i^2 - s_j^2) = 1 / ((r_i + r_j)(s_i + s_j)),
+
+    ``r = sqrt(s)``, which is finite at a pair.  ``s`` is floored at the
+    truncation threshold in ``Gamma``, and two truncated values give 0.
+    """
+    return _quarter_roots_fwd(M)[0]
+
+
+def _quarter_roots_parts(M):
+    U, s, Vh = _dense_svd(M, full_matrices=False)
+    s_t = _fishman_truncate_S(s, 1e-12)
+    return U, s_t, Vh
+
+
+def _quarter_roots_fwd(M):
+    U, s, Vh = _quarter_roots_parts(M)
+    r = jnp.sqrt(s)
+    out = ((U * r[None, :]) @ U.T, (Vh.T * r[None, :]) @ Vh)
+    return out, (M, U, s, Vh)
+
+
+def _quarter_roots_bwd(res, g):
+    M, U, s, Vh = res
+    gL, gR = g
+    V = Vh.T
+    floor = 1e-12 * jnp.max(s)
+    s_f = jnp.maximum(s, floor)
+    r_f = jnp.sqrt(s_f)
+    den = (r_f[:, None] + r_f[None, :]) * (s_f[:, None] + s_f[None, :])
+    both_cut = (s[:, None] == 0) & (s[None, :] == 0)
+    Gam = jnp.where(both_cut, 0.0, 1.0 / den)
+    symL = 0.5 * (gL + gL.T)
+    symR = 0.5 * (gR + gR.T)
+    AL = U @ (Gam * (U.T @ symL @ U)) @ U.T
+    AR = V @ (Gam * (V.T @ symR @ V)) @ V.T
+    # (M M^T)^{1/4} = f(M M^T): d = 2 sym(AL) M dM^T ... -> M-cotangent 2 AL M.
+    return (2.0 * AL @ M + 2.0 * M @ AR,)
+
+
+_quarter_roots.defvjp(_quarter_roots_fwd, _quarter_roots_bwd)
+
+
+@partial(jax.custom_vjp, nondiff_argnums=(2,))
+def _covariant_dense_svd(M: jax.Array, covariant: jax.Array, k: int):
+    """``_dense_svd`` of a square real ``M``; the backward is the shipped
+    Lorentzian one, or, where ``covariant`` is true, the transpose of
+    :func:`_covariant_tangent` (#1275).  ``covariant`` is a traced flag: the
+    sweep's ``has_exact_pair`` decision, which also gates the alignment."""
+    U, s, Vh = _dense_svd(M, full_matrices=False)
+    return U, s, Vh
+
+
+def _covariant_dense_svd_fwd(M, covariant, k):
+    U, s, Vh = _dense_svd(M, full_matrices=False)
+    return (U, s, Vh), (U, s, Vh, covariant)
+
+
+def _covariant_dense_svd_bwd(k, residuals, g):
+    from tenax.algorithms._ad_primitives import _svd_sector_backward
+
+    U, s, Vh, covariant = residuals
+    dU, ds, dVh = g
+    shipped = _svd_sector_backward(U, s, Vh, dU, ds, dVh)
+    _, transpose = jax.vjp(
+        lambda dM: _covariant_tangent(U, s, Vh, dM, k), jnp.zeros_like(U)
+    )
+    (cov,) = transpose((dU, ds, dVh))
+    return jnp.where(covariant, cov, shipped), None
+
+
+_covariant_dense_svd.defvjp(_covariant_dense_svd_fwd, _covariant_dense_svd_bwd)
+
+
 def _gauge_reference_vector(n_rows: int) -> np.ndarray:
     """Fixed, generic reference weights ``w`` for the swap-robust gauge (#841).
 
@@ -285,6 +416,7 @@ def _gauge_fixed_svd(
     regularized: bool = False,
     split: bool = False,
     swap_block: int | None = None,
+    covariant: tuple | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Reconstruction-preserving gauge-fixed SVD for the 2x2 projector.
 
@@ -316,6 +448,8 @@ def _gauge_fixed_svd(
             differentiated (#983), since the Fishman halves are routinely
             rank deficient.
         split: Route the *backward* through :func:`_split_dense_svd` instead.
+        covariant: ``(flag, k)`` with ``regularized``: route the backward through
+            :func:`_covariant_dense_svd` (traced ``flag``, ``k`` kept values; #1275).
         swap_block: Rows of ``M`` are ``(chi, D^2)`` row-major with
             ``swap_block = D^2``: the ket<->bra swap permutes rows within each
             consecutive block of this many rows.  Pass it for the double
@@ -325,6 +459,8 @@ def _gauge_fixed_svd(
     """
     if split:
         U, s, Vh = _split_dense_svd(M)
+    elif regularized and covariant is not None:
+        U, s, Vh = _covariant_dense_svd(M, covariant[0], covariant[1])
     elif regularized:
         U, s, Vh = _regularized_dense_svd(M)
     else:
@@ -695,6 +831,7 @@ def _compute_2x2_projector(
     base_charges: np.ndarray | None = None,
     projector_backward: str = "auto",
     incoming_chi_charges: np.ndarray | None = None,
+    covariant_pairs: bool | None = None,
 ) -> tuple[Tensor, Tensor, jax.Array]:
     r"""Fishman 2x2 plaquette cross-projector for the multisite CTM move.
 
@@ -955,6 +1092,33 @@ def _compute_2x2_projector(
         second_chi_idx, second_D2_idx = chi_M2_row_idx, D2_M2_row_idx
         prime_order = "first_second"  # M_prime = first_half @ second_half
 
+    # #1275 (D3): on an aligned sweep, read the halves through the roots
+    # ``(M M^T)^{1/4}`` / ``(M^T M)^{1/4}``.  They are the factor above times
+    # an orthogonal matrix, so ``P`` is unchanged, and their backward is finite
+    # at the halves' pairs (see ``_quarter_roots``).  Real square halves only.
+    # The forward must not depend on ``projector_backward``: the roots follow
+    # the aligned branch alone, for every backward mode.
+    if (
+        covariant_pairs is not None
+        and not jnp.iscomplexobj(M1)
+        and not jnp.iscomplexobj(M2)
+        and M1.shape[0] == M1.shape[1]
+        and M2.shape[0] == M2.shape[1]
+    ):
+        left_side = direction in ("left", "bottom")
+
+        def _roots(halves):
+            L1, R1 = _quarter_roots(M1)
+            L2, R2 = _quarter_roots(M2)
+            return (L1, R2) if left_side else (R1, L2)
+
+        shapes_match = (M1.shape[0], M1.shape[0]) == first_half.shape and (
+            M2.shape[1],
+            M2.shape[1],
+        ) == second_half.shape
+        if shapes_match:
+            first_half, second_half = _roots((first_half, second_half))
+
     # variPEPS-style normalization for stability.
     first_norm = jnp.linalg.norm(first_half) + 1e-30
     second_norm = jnp.linalg.norm(second_half) + 1e-30
@@ -975,7 +1139,20 @@ def _compute_2x2_projector(
         # P_second ~ second @ V_M S^-1/2 (row side -> chi_new)
         M_prime = first_half @ second_half
 
-    U_M, S_M, V_M_h = _gauge_fixed_svd(M_prime, regularized=_reg, split=_split)
+    # ``covariant_pairs`` (#1275): the sweep aligns this bond and
+    # differentiates the alignment, so the backward may drop the bond's
+    # unitary rotation (see ``_covariant_tangent``).  Real square M' only.
+    _cov = None
+    if (
+        covariant_pairs is not None
+        and _reg
+        and not jnp.iscomplexobj(M_prime)
+        and M_prime.shape[0] == M_prime.shape[1]
+    ):
+        _cov = (covariant_pairs, min(chi, M_prime.shape[0]))
+    U_M, S_M, V_M_h = _gauge_fixed_svd(
+        M_prime, regularized=_reg, split=_split, covariant=_cov
+    )
     k = min(chi, S_M.shape[0])
     # ε_T from the FULL spectrum (before truncation) — variPEPS §2.8.2
     # indicator that drives ``chi_auto_bump``.  Issue #474.

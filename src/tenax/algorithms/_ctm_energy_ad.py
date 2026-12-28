@@ -27,7 +27,7 @@ from tenax.algorithms._ctm_loop_core import (
     _run_ctm_loop_with_bump,
     _validate_chi_bump_args,
 )
-from tenax.algorithms._ctm_projector_align import aligns
+from tenax.algorithms._ctm_projector_align import align_kwargs
 from tenax.algorithms._ctm_python_loop import (
     Coord,
     _cycle_margin_fn,
@@ -1192,7 +1192,7 @@ def _sigma_gauged_ctm_converge(
     jit_step = partial(
         jit_step_raw,
         chunk_size=ctm_chunk_size,
-        align_projectors=aligns(forward_gauge, recipe),
+        **align_kwargs(forward_gauge, recipe, conv_tol),
     )
     envs = (
         env_init
@@ -1875,7 +1875,7 @@ def _make_implicit_vjp_fn(
             neighbors, recipe, device_mesh=device_mesh, ctm_chunk_size=ctm_chunk_size
         ),
         chunk_size=ctm_chunk_size,
-        align_projectors=aligns(forward_gauge, recipe),
+        **align_kwargs(forward_gauge, recipe, conv_tol),
     )
 
     def _run_forward(site_tensors):
@@ -2163,7 +2163,7 @@ def _make_implicit_vjp_fn(
     # docs/superpowers/handoffs/2026-07-01-chunk-ctm-absorb-increment2-backward-gate.md.
     jit_step_bwd = partial(
         _make_jit_ctm_step(neighbors, recipe),
-        align_projectors=aligns(forward_gauge, recipe),
+        **align_kwargs(forward_gauge, recipe, conv_tol),
     )
 
     # --- JIT'd building blocks for the backward ---

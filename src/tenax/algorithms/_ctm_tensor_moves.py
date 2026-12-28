@@ -489,6 +489,7 @@ def _compute_plaquette_projector_pair(
     base_charges: np.ndarray | None = None,
     projector_backward: str = "auto",
     incoming_chi_charges: np.ndarray | None = None,
+    covariant_pairs=None,
 ) -> tuple[Tensor, Tensor, jax.Array, jax.Array]:
     """Compute the (P_top, P_bot, eps_T, smallest_S) projector quad for a 2x2 plaquette.
 
@@ -609,6 +610,7 @@ def _compute_plaquette_projector_pair(
             base_charges=base_charges,
             projector_backward=projector_backward,
             incoming_chi_charges=incoming_chi_charges,
+            covariant_pairs=covariant_pairs,
         )
     return (
         _ej.call(_half_to_chi_new_top, P_top_raw),
