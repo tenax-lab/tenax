@@ -30,6 +30,7 @@ from tenax.algorithms._ctm_loop_core import (
 from tenax.algorithms._ctm_projector_align import aligns
 from tenax.algorithms._ctm_python_loop import (
     Coord,
+    _cycle_margin_fn,
     _make_jit_ctm_step,
     python_loop_ctm_converge,
 )
@@ -1269,6 +1270,14 @@ def _sigma_gauged_ctm_converge(
         plateau_patience=plateau_patience,
         mixing=mixing,
         anderson_depth=anderson_depth,
+        cycle_margin_fn=_cycle_margin_fn(
+            site_tensors,
+            jit_step=jit_step,
+            recipe=recipe,
+            projector_method=projector_method,
+            renormalize=renormalize,
+            projector_backward=projector_backward,
+        ),
     )
     # #841: return the loop's convergence verdict instead of discarding it.
     # Callers on the implicit-AD path linearize the gauged step around
@@ -1290,6 +1299,7 @@ def _sigma_gauged_ctm_converge(
                 final_chi=result.final_chi,
                 best_iteration=warmup + result.best_iteration,
                 step_multiplier=result.step_multiplier,
+                stop_reason=result.stop_reason,
             ),
         )
     return result.envs, result.final_chi, result.converged

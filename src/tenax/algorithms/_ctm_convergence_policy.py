@@ -53,6 +53,10 @@ class CTMConvergeInfo(NamedTuple):
     # True when Anderson stalled near the fixed point and the loop finished
     # with plain steps (#1264).
     anderson_stalled: bool = False
+    # Why the CTM loop stopped (#1306): "converged", "max_iter", "plateau"
+    # (the ``plateau_patience`` bail) or "cycle" (a period-2 orbit, which
+    # also warns).  "" from a driver that does not report it.
+    stop_reason: str = ""
 
 
 class GradientForwardInfo(NamedTuple):
