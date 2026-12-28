@@ -740,6 +740,9 @@ _FILE_MARKERS = {
     # examples/, not the library.  A real D=2 ground state (chi 8 then 16) and a
     # recorder in place of compute_spectrum: ~30 s.
     "test_heisenberg_excitations_example.py": "algorithm",
+    # ExcitationConfig warns on a field it does not read (#1297).  No
+    # computation, well under a second.
+    "test_excitation_config_unread.py": "core",
     # Multi-GPU dense CTM parity on fake CPU devices.  Dense multi-GPU CTM is
     # deferred post-1.0 (#632), so the file is ``diagnostic`` (module-level
     # ``pytestmark``): ``slow`` here, skipped unless TENAX_RUN_DIAGNOSTIC=1.
