@@ -26,6 +26,9 @@ _FILE_MARKERS = {
     # #1059 findings 2 and 3 + fermionic gate on non-fermionic sites: the
     # refusals fire before any tensor work, and the branch targets are spies.
     "test_fermionic_refusals_1059.py": "core",
+    # dense_rdm refuses a fermionic bra leg that flows IN (#1297).  Tiny
+    # rank-2 and rank-4 tensors, well under a second.
+    "test_dense_rdm_flow.py": "core",
     # Eager-CTM jit helper: pure mechanism (jit only for concrete inputs), no CTM.
     "test_ctm_eager_jit.py": "core",
     "test_ctm_eager_sweep_jit.py": "algorithm",
@@ -40,6 +43,7 @@ _FILE_MARKERS = {
     # The benchmark's state parser and U(1) scan: no CTM.
     "test_ipeps_spectrum_benchmark.py": "core",
     "test_tensor.py": "core",
+    "test_inner_by_label.py": "core",
     "test_dense_svd_gpu_algorithm.py": "core",
     # CPU gesdd -> gesvd fallback: faked failures + one 54x54 matrix.
     "test_cpu_svd_gesdd_fallback.py": "core",
@@ -127,6 +131,7 @@ _FILE_MARKERS = {
     "test_auto_mpo.py": "algorithm",
     "test_ad_utils.py": "algorithm",
     "test_fermionic_ipeps.py": "algorithm",
+    "test_ipeps_fermionic_energy_refused.py": "core",
     "test_fpeps_ad.py": "algorithm",
     # #1035 follow-up: unpinned 2-site SU + bond_layout; runs the checkerboard
     # sweep to convergence twice (pinned and unpinned), each 160 phases (40
@@ -144,6 +149,7 @@ _FILE_MARKERS = {
     "test_ipeps_excitations.py": "algorithm",
     "test_code_review_regressions.py": "core",
     "test_tensor_utils.py": "core",
+    "test_add_charge_order.py": "core",
     "test_split_ctm_tensor.py": "algorithm",
     "test_split_ctm_2site.py": "algorithm",
     # 2-site split-CTM SymmetricTensor (#463 Phase 3): forward/energy-parity
@@ -374,6 +380,7 @@ _FILE_MARKERS = {
     # 1-site DMRG reaches the ground state (the R->L sweep starts at L-1).
     # L <= 8 Heisenberg runs against exact diagonalization, a few seconds.
     "test_dmrg_one_site_sweep.py": "core",
+    "test_mpo_heisenberg_dtype.py": "core",
     # Knobs the root-implicit path accepted and then ignored (#792).  Mostly
     # config validation and one warning: milliseconds, no CTM.  The masked-
     # gradient convergence-flag test does converge one final D=2/chi=4 env
@@ -638,6 +645,7 @@ _FILE_MARKERS = {
     "test_ctm_symmetric_layout_adapts_1098.py": "algorithm",
     # #1098: hand-built envs for the eager phase's _chi_layout criterion, ~1 s.
     "test_ctm_chi_layout_1098.py": "core",
+    "test_ctm_layout_cycle_tie_1101.py": "core",
     # Layout re-check between optimizer steps: probe tie margin, config, gates.
     "test_layout_recheck_core.py": "core",
     "test_rsvd.py": "core",
@@ -669,8 +677,12 @@ _FILE_MARKERS = {
     # DMRG3S post-expansion and the block-sparse symmetric path (#1297):
     # L=8 1-site sweeps against exact diagonalization, about a minute.
     "test_dmrg3s_post_expansion.py": "algorithm",
+    # The DMRG JIT sweeps do not drop svd_trunc_err / lanczos_tol without a
+    # word (#1297).  Mocked dispatch plus two L=6 dense sweeps, seconds.
+    "test_dmrg_jit_dropped_options.py": "core",
     "test_dmrg_cython.py": "algorithm",
     "test_ipeps_config.py": "core",
+    "test_no_effect_options_deprecated.py": "core",
     "test_pess.py": "algorithm",
     "test_pess_ad.py": "algorithm",
     # #1002: optimize_pess_ad warns on the Convention-C loss; loss stubbed.
@@ -816,6 +828,7 @@ _FILE_MARKERS = {
     "test_gmres_lax.py": "core",
     "test_ipeps_tree_dot.py": "core",
     "test_line_search.py": "core",
+    "test_line_search_unexpected_errors.py": "core",
     "test_lorentzian_eigh_kernel.py": "core",
     "test_projector_backward_dispatch.py": "core",
     "test_svd_adjoint_fd_750.py": "core",
@@ -940,6 +953,8 @@ _FILE_MARKERS = {
     # The degenerate D=3 state end to end: SU, 2 x 250 sweeps, a converged
     # loop, an implicit-AD forward and one gradient, ~2 min CPU.
     "test_ctm_projector_align_degenerate_1136.py": "algorithm",
+    # #1274: a bosonic symmetric env with in-block corner pairs is aligned.
+    "test_ctm_projector_align_symmetric_1274.py": "algorithm",
     # PESS losses hand ctm_mixing to ctm_energy_implicit (#1060, Codex on
     # #1069).  Spy on the energy entry point; no CTM runs, ~3s for the file.
     "test_pess_loss_threads_mixing.py": "core",
@@ -958,6 +973,9 @@ _FILE_MARKERS = {
     "test_ctm_2x2_projector_backward_983.py": "core",
     "test_projector_backward_default_1028.py": "core",
     "test_flow_slope_check_1111.py": "core",
+    # #1275: a plateaued flowing adjoint is kept after the slope check.
+    "test_flow_plateau_1275.py": "core",
+    "test_flow_plateau_degenerate_1275.py": "slow",
     # #1116 item 2: the slope-check probe must not recompile the warm
     # forward inside the backward (abstract-mesh cache key).  ~20 s CPU.
     "test_probe_mesh_context_1116.py": "core",

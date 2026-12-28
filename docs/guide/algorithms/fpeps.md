@@ -164,7 +164,13 @@ H = spinless_fermion_gate(config)  # -t(c†c+h.c.) + V n_i n_j - (mu/4)(n_i+n_j
 - ``compute_energy_ctm_tensor_2site(..., nan_on_invalid_rdm=..., psd_tol=...)``
   — 2-site energy with the opt-in invalid-RDM gate, below.
 - ``su_grow_layout(H, cfg, key=key)`` / ``bond_layout(A, B)`` — grow and read the
-  χ-sector layout for a frozen-layout AD seed, below.
+  χ-sector layout for a frozen-layout AD seed, below.  ``su_grow_layout``
+  returns a ``FrozenSU`` named tuple: ``A`` and ``B`` (the physical,
+  λ-absorbed site tensors), ``layout`` (``bond_layout`` at the end of the
+  run), ``stages`` (``bond_layout`` at the end of each growth stage, from
+  ``D_start`` up to ``cfg.D``) and ``frozen``.  ``frozen=False`` means the
+  sector split still moved after the final stage's first cycle; then do not
+  use ``layout`` as a fixed point.
 - ``FPEPSConfig`` — configuration dataclass.
 - ``optimize_fpeps_ad(hamiltonian_gate, A_init, config, fpeps_config=None, *,
   envs_init=None)`` — AD-based ground-state optimization. It is

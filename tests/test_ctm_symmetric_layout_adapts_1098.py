@@ -147,8 +147,10 @@ def case(request):
     chi = CHI[request.param]
     Ad = DenseTensor(A.todense(), A.indices)
     Bd = DenseTensor(B.todense(), B.indices)
-    # 200 dense sweeps: the energy equals the 1000-sweep value to 1e-16 here
-    # (measured; the dense criterion never certifies on this fixture).
+    # Dense reference: since #1273 aligns the projector bases on the dense
+    # corners' exact pairs, the dense loop certifies in 20 (U(1)) and 26 (Z2)
+    # sweeps; before it, the loop never certified, and 200 sweeps gave the
+    # 1000-sweep energy to every printed digit (measured on both commits).
     envs_d, _ = _run(Ad, Bd, chi, max_iter=200)
     envs, info = _run(A, B, chi)
     # The traced-only (pre-fix, ``eager_layout_sweeps=0``) fixed point.  Eight
@@ -391,8 +393,11 @@ def test_the_dense_path_never_enters_the_eager_phase(case, monkeypatch):
     n_compiled = step._cache_size()
     envs_off, info_off = _run(Ad, Bd, case.chi, max_iter=200, eager_layout_sweeps=0)
     assert _energy(Ad, Bd, envs) == E_dense == _energy(Ad, Bd, envs_off)
-    assert info.iterations == info_off.iterations == 200
-    assert info.best_iteration == 200, info
+    # The default run sweeps exactly as the opt-out run does.  The count is
+    # not pinned to the budget: the dense loop certifies here since #1273.
+    assert info.converged and info_off.converged, (info, info_off)
+    assert info.iterations == info_off.iterations < 200, (info, info_off)
+    assert info.best_iteration == info.iterations, info
     # The opt-out (pre-#1098) run reuses every executable the default run
     # compiled: no probe step, no new trace.
     assert step._cache_size() == n_compiled, (n_compiled, step._cache_size())

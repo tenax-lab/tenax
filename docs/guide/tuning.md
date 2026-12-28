@@ -31,7 +31,7 @@ for p in params_by_category(TuningCategory.ACCURACY):
 | AD forward is slow | `CTMConfig.chi_ramp` | loosen `conv_tol` | reduce `chi` |
 | AD backward `Krylov failed to converge` | `adjoint_tikhonov` → `1e-4` | `adjoint_maxiter` ↑ | loosen `adjoint_tol` |
 | L-BFGS stalls at a plateau | `gs_stall_recovery="reset"` | `su_init=False` | `gs_metric_precond=False` |
-| NaN during optimization | `ad_regularize_svd=True` (default) | `forward_gauge="phase"` | check for degenerate singular values |
+| NaN during optimization | `projector_backward="lorentzian"` | `forward_gauge="phase"` | check for degenerate singular values |
 | Benchmark for paper | `gs_num_steps ≥ 2000` | `adjoint_tikhonov=0` | tighten `conv_tol` to `1e-10` |
 
 ---
@@ -115,14 +115,11 @@ Values: `"auto"` (default), `"phase"`, `"bond_phase"`, `"qr"`, `"sigma"`,
 you pass `"qr"` you get `"qr"`.  Set `forward_gauge` explicitly to
 override the default.
 
-### `CTMConfig.ad_regularize_svd` (default `True`)
+### `CTMConfig.ad_regularize_svd` (deprecated)
 
-Use the Lorentzian-regularized SVD backward pass. Prevents NaN from
-degenerate / near-degenerate singular values in the projector
-computation. **Do not turn off** unless you're deliberately debugging
-a numerical issue.
-
-Reference: Francuz et al., arXiv:2311.11894.
+Deprecated, no effect: no optimizer or CTM entry point reads it, and a non-default value warns. The SVD backward is chosen by `projector_backward`
+(`"lorentzian"` is the Lorentzian-regularized one; Francuz et al.,
+arXiv:2311.11894).
 
 ### `CTMConfig.adjoint_tikhonov` (default `1e-6`)
 
@@ -401,10 +398,9 @@ Reference: Fishman et al., arXiv:1711.01288.
 
 These don't change numerics (within tolerance) but speed things up.
 
-### `CTMConfig.gmres_precondition` (experimental, default `False`)
+### `CTMConfig.gmres_precondition` (deprecated)
 
-Diagonal scaling preconditioner for the GMRES implicit-diff backward.
-Currently experimental — do not turn on for production.
+Deprecated, no effect: no optimizer or CTM entry point reads it, and a non-default value warns.
 
 ### `CTMConfig.gmres_maxiter` (default `200`)
 

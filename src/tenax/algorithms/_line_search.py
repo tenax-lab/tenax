@@ -6,6 +6,7 @@ Reference: Hager & Zhang, SIAM J. Optim. 16(1), 170-192, 2005.
 from __future__ import annotations
 
 import math
+import warnings
 from collections.abc import Callable
 
 
@@ -15,8 +16,46 @@ class LineSearchAborted(Exception):
     ``hager_zhang_line_search`` then returns the best ``phi`` point seen so
     far with ``converged=False``, exactly as when ``max_iter`` runs out.  Any
     other exception from a probe is treated as a bad point (``phi`` -> inf,
-    ``dphi`` -> NaN) and the search continues.
+    ``dphi`` -> NaN) and the search continues.  An exception that is not one
+    of the CTM failures in :func:`_expected_probe_errors` (an OOM, a shape or
+    type error) also warns, so the real error is not lost.
     """
+
+
+def _expected_probe_errors() -> tuple[type[BaseException], ...]:
+    """The failures a CTM probe raises on purpose at a bad step.
+
+    A probe that raises one of these is a rejected point, with no warning.
+    Imported lazily: the CTM modules import this one.
+    """
+    import numpy as np
+
+    from tenax.algorithms._ad_primitives import CTMRGGradientError, RootResidualError
+    from tenax.algorithms._ctm_convergence_policy import CTMNotConvergedError
+    from tenax.algorithms._ctm_diagnostics import (
+        CollapsedEnvironmentError,
+        CollapsedRDMError,
+    )
+
+    return (
+        CTMNotConvergedError,
+        CTMRGGradientError,
+        RootResidualError,
+        CollapsedEnvironmentError,
+        CollapsedRDMError,
+        FloatingPointError,
+        np.linalg.LinAlgError,
+    )
+
+
+def _warn_unexpected_probe_error(which: str, alpha: float, exc: Exception) -> None:
+    warnings.warn(
+        f"Line-search {which}({alpha:.3g}) raised {type(exc).__name__}: {exc}. "
+        f"The search treats it as a rejected step and goes on, but it is not "
+        f"a CTM failure; check for an out-of-memory, shape or type error.",
+        RuntimeWarning,
+        stacklevel=3,
+    )
 
 
 class _CliffReached(Exception):
@@ -97,12 +136,16 @@ def hager_zhang_line_search(
     def _is_finite(x: float) -> bool:
         return math.isfinite(x)
 
+    expected = _expected_probe_errors()
+
     def _safe_phi(alpha: float) -> float:
         try:
             val = float(phi(alpha))
         except LineSearchAborted:
             raise
-        except Exception:
+        except Exception as exc:
+            if not isinstance(exc, expected):
+                _warn_unexpected_probe_error("phi", alpha, exc)
             return float("inf")
         if not _is_finite(val):
             return float("inf")
@@ -115,7 +158,9 @@ def hager_zhang_line_search(
             val = float(dphi(alpha))
         except LineSearchAborted:
             raise
-        except Exception:
+        except Exception as exc:
+            if not isinstance(exc, expected):
+                _warn_unexpected_probe_error("dphi", alpha, exc)
             return float("nan")
         return val
 

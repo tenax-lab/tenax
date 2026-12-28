@@ -20,6 +20,10 @@ Key properties of the Tenax implementation:
   call, eliminating Python loop overhead.
 - **GPU/TPU acceleration** — `DMRGConfig(accelerator="jit")` for JIT-compiled
   sweeps on GPU/TPU; `accelerator="sharded"` for multi-GPU runs via GSPMD.
+  The JIT sweeps keep `max_bond_dim` states at every bond and run
+  `lanczos_max_iter` Lanczos steps: they do not read `svd_trunc_err` or
+  `lanczos_tol`. With `svd_trunc_err` set, the default `accelerator="auto"`
+  uses the Python loop; an explicit `"jit"` or `"sharded"` warns (#1297).
 - Outer sweep loop is a Python for-loop (bond dimensions change dynamically).
 - The effective Hamiltonian matvec is `@jax.jit` compiled.
 
