@@ -215,7 +215,7 @@ converged variational value), scales cleanly to chi=64+, never NaNs.
 - `gs_implicit_ad=False` — backprop through unrolled steps (explicit AD; opt-in, the default is `True` / implicit diff).
 - `gs_projector_method="qr"` — QR projectors (recommended for explicit AD).
 - `forward_gauge`: leave it at `"auto"`, the config default.  The explicit
-  energy (`ctm_energy_explicit`, and its split variants) and its warm-start,
+  energy (`ctm_energy_explicit`) and its warm-start,
   probe and final-evaluation forwards apply **no** forward gauge, so
   `optimize_gs_ad` raises `NotImplementedError` for every other value
   (`"phase"`, `"bond_phase"`, `"sigma"`, `"qr"`, `"none"`; #1074) instead of
@@ -258,9 +258,9 @@ constants (#983). `"standard"` and `"lorentzian"` freeze them. `"auto"`
   against 1–5e-6 flowing, with the adjoint residual at ~3e-11. The adjoint is
   solvable because `"bond_phase"` gives the forward an element-wise fixed
   point (#841).
-- **Every other path** (explicit AD, split CTM, `"phase"` gauge,
+- **Every other path** (explicit AD, `"phase"` gauge,
   `ctm_ad_mode` engines): `"auto"` stays frozen. Pass `"flow"` explicitly on
-  explicit AD (`gs_implicit_ad=False`, fused or split). Measured AD-vs-finite-difference on `ctm_energy_explicit` goes from
+  explicit AD (`gs_implicit_ad=False`). Measured AD-vs-finite-difference on `ctm_energy_explicit` goes from
   0.229–0.928 frozen to 0.944–0.994 flowing, and on a single CTM sweep from
   ratios spanning −7.98…+14.95 (wrong by up to 15×, sometimes wrong in sign)
   to 1.000000.
@@ -344,9 +344,8 @@ graph in memory).
   (fused virtual legs, no `chi_ramp`, `ctm_ad_mode=None`) runs
   `"bond_phase"` (#841, below) in the loss and in every warm-start /
   line-search / final-evaluation forward; with `chi_ramp` it silently runs
-  `"phase"` instead, and with split CTM (`fuse_virtual_legs=False`) or a
-  `ctm_ad_mode` engine it resolves to `"phase"` (the split energies apply no
-  forward gauge, #1074).  Set `forward_gauge="phase"` explicitly to opt out of
+  `"phase"` instead, and with a `ctm_ad_mode` engine it resolves to
+  `"phase"`.  Set `forward_gauge="phase"` explicitly to opt out of
   the bond gauge.  These two are the only concrete values this path
   accepts; `validate_ctm_for_implicit_ad` (`ipeps_ad_policy.py`) raises
   `ValueError` for anything else, `"sigma"` included; there is no `sigma`
@@ -398,9 +397,7 @@ rollback.
 
 Between `gmres_tol` and the ceiling the gradient is used, as before. `None`
 turns the check off, and a ceiling below `gmres_tol` raises `ValueError`. Only
-the fused engine of this path reads the setting: the split CTM
-(`fuse_virtual_legs=False`) records no residual, and the other paths do not
-use this backward.
+this path reads the setting; the other paths do not use this backward.
 
 **Arnoldi spectral-radius precheck** (not run by `optimize_gs_ad`):
 
@@ -546,9 +543,7 @@ One run per mode; compile times on that host vary by about ±20%.  With
 the GMRES-path backward compile drops 51%.  Carrying `J_params^T λ` through
 the fused loop instead was measured and rejected: it doubled the fused
 program's compile.  `"separate"` keeps the old programs, for reproducing
-runs from before the flip.  The split CTM (`fuse_virtual_legs=False`) has
-its own chain rule: `"auto"` leaves it alone there and an explicit `"joint"`
-is refused.
+runs from before the flip.
 
 #### Persistent compilation cache
 
@@ -793,7 +788,7 @@ A, env, E = optimize_gs_ad(sublattice_rotate_gate(heisenberg_gate()),
   `ctm_conv_method="sv"`, `projector_backward` `"standard"` or
   `"lorentzian"`, `on_unconverged="warn"`, the χ-changing knobs and
   schedules, `gs_stall_recovery="noise"`, `gs_checkpoint_path`,
-  `gs_recipe="1x1"`, `cg_gates`, `fuse_virtual_legs=False`, `gs_optimizer`
+  `gs_recipe="1x1"`, `cg_gates`, `gs_optimizer`
   other than `"lbfgs"`, `gs_line_search=False`, `ctm_mixing > 0`, `ctm_anderson_depth > 0` and a
   `device_mesh` that is not `None`.
 - Not applied: `gs_metric_precond`, `gs_max_grad_norm`,
@@ -812,7 +807,7 @@ A, env, E = optimize_gs_ad(sublattice_rotate_gate(heisenberg_gate()),
   runs with `max_iter` and `conv_tol`. The settings that act only through
   a refused setting or on another engine are not read either: the
   `chi_auto_bump_*` and `ctmrg_heuristic_increase_chi_*` sub-settings,
-  `chi_max`, `qr_warmup_steps`, `chi_I`, `rel_floor` and `ctm_chunk_size`.
+  `chi_max`, `qr_warmup_steps`, `rel_floor` and `ctm_chunk_size`.
 - A charged C4v site with `unit_cell="2site"` and `gs_c4v=True` is refused:
   the 1x1 charged ansatz is already the 2-sublattice state.
 - `jax.grad` through `ctm_tensor_c4v` itself still raises on charged
@@ -946,7 +941,7 @@ config = iPEPSConfig(
   optimising the wrong model. `root_implicit_symmetric` stays 1×1 only.
 
 - **Rejected rather than silently ignored:** `chi_auto_bump`, `chi_ramp`,
-  `ctmrg_heuristic_increase_chi`, `fuse_virtual_legs=False`,
+  `ctmrg_heuristic_increase_chi`,
   `gs_checkpoint_path`, `cg_gates`, `gs_optimizer="cg"`, `gs_c4v`, and
   `rel_floor` on any variant but dense 1×1 (only that engine takes a
   rank-clamp override). These depend on behaviour this path does not have,
@@ -1130,8 +1125,7 @@ is re-checked:
   D=2 U(1) XXZ point: partner noise up to 1.5e-15, closest real gap 5.6e-5.
   Must be finite and `>= 0`.
 
-The re-check is skipped for a dense seed (no chi layout) and on the split-CTM
-path.  With `return_history=True`, `history["layout_changes"]` lists the steps
+The re-check is skipped for a dense seed (no chi layout).  With `return_history=True`, `history["layout_changes"]` lists the steps
 where the layout changed, and `history["layout_recheck_uncertified"]` the
 steps where a re-check found a different layout but did not certify it (not
 acted on).  A layout that recurs during a run raises a `RuntimeWarning`: the
@@ -1278,9 +1272,9 @@ Their intended use is summarized below:
 
 | Mode | Explicit AD (Path 1) | Implicit AD (Path 2, VJP) | Notes |
 |------|----------------------|----------------------------|-------|
-| ``"auto"`` (default) | Accepted; the explicit energy and its forwards apply no forward gauge (#1074) | Runs ``"bond_phase"``; resolves to ``"phase"`` with ``chi_ramp``, split CTM, or ``ctm_ad_mode`` (the split energies apply no forward gauge, #1074) | Resolved silently at the path entry; never reaches a CTM. The legacy ``ad_utils`` paths run ``"phase"``. |
+| ``"auto"`` (default) | Accepted; the explicit energy and its forwards apply no forward gauge (#1074) | Runs ``"bond_phase"``; resolves to ``"phase"`` with ``chi_ramp`` or ``ctm_ad_mode`` | Resolved silently at the path entry; never reaches a CTM. The legacy ``ad_utils`` paths run ``"phase"``. |
 | ``"phase"`` | Refused (`NotImplementedError`): no gauge is applied here (#1074) | Accepted (explicit opt-out of the bond gauge) | Cheapest gauge fix; Frobenius + differentiable phase fix. Works for 1-site and 2-site. |
-| ``"bond_phase"`` | Refused (`NotImplementedError`) | **Accepted (what ``"auto"`` runs)**, #841 | ``"phase"`` plus one sign/phase per chi index of every bond family, aligned to the previous env. Exact gauge transform. Removes the per-bond-index Z2 sign cycle that keeps ``"phase"`` from an element-wise fixed point (D=3 fermionic t-V, chi=12: stationarity residual 0.805 → ~5e-9). Not with ``chi_ramp``, split CTM, or ``ctm_ad_mode`` set (those engines own their CTM); explicit AD refuses it too. Charge sectors are grouped by block structure, not values: a bond whose stored blocks are numerically disconnected (exact zeros from rank deficiency) is only partly aligned, and the #841 stationarity guard then warns. |
+| ``"bond_phase"`` | Refused (`NotImplementedError`) | **Accepted (what ``"auto"`` runs)**, #841 | ``"phase"`` plus one sign/phase per chi index of every bond family, aligned to the previous env. Exact gauge transform. Removes the per-bond-index Z2 sign cycle that keeps ``"phase"`` from an element-wise fixed point (D=3 fermionic t-V, chi=12: stationarity residual 0.805 → ~5e-9). Not with ``chi_ramp`` or ``ctm_ad_mode`` set (those engines own their CTM); explicit AD refuses it too. Charge sectors are grouped by block structure, not values: a bond whose stored blocks are numerically disconnected (exact zeros from rank deficiency) is only partly aligned, and the #841 stationarity guard then warns. |
 | ``"qr"`` | Refused (`NotImplementedError`, #1074) | Refused (`ValueError`) | Forward-only CTM, notebooks, diagnostics. |
 | ``"sigma"`` | Refused (`NotImplementedError`, #1074) | Refused (`ValueError`) | Power iteration (30 steps) per sweep. |
 | ``"none"`` | Refused (`NotImplementedError`, #1074) | Refused (`ValueError`) | Legacy ``ad_utils`` paths: isolates gauge-fix cost from projector cost. |
@@ -1292,7 +1286,7 @@ the `sigma` row described a configuration that never ran (#808).
 
 **No silent gauge promotion**: only the ``"auto"`` default is resolved.
 On implicit AD ``optimize_gs_ad`` passes an explicit ``ctm.forward_gauge``
-through unchanged (the split energies then apply none, #1074); explicit AD
+through unchanged; explicit AD
 refuses every value but ``"auto"`` (#1074); and an explicit ``"bond_phase"``
 on any other path that cannot honour it raises.  This was
 previously achieved through an auto-promotion of ``"qr"`` → ``"phase"``;
@@ -1502,8 +1496,7 @@ resume is refused if the lattice's site order, bonds or neighbour map
 changed, because the saved per-site tensors and environments follow that
 order. With explicit AD (`gs_implicit_ad=False`)
 the fused gradient forward is checked as well (#1084), on the residual of its
-last differentiated sweep; see Path 1 for its converged warmup. Split CTM
-(`fuse_virtual_legs=False`) does not check convergence yet. Where a forward is
+last differentiated sweep; see Path 1 for its converged warmup. Where a forward is
 not checked, the optimizer continues on an unconverged forward without raising
 or warning.
 

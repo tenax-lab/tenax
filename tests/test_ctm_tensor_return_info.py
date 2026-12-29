@@ -10,7 +10,7 @@ assertion for weeks because nothing in the call chain said otherwise.
 
 ``_ctm_tensor_multisite`` grew a *warning* for this in #910.  ``ctm_tensor``
 takes the opt-in route already established by #839 for :func:`ctm`,
-:func:`ctm_2site` and :func:`ctm_split`: the same ``return_meta`` flag returning
+:func:`ctm_2site` (and the since-removed ``ctm_split``): the same ``return_meta`` flag returning
 the same :class:`CTMConvergenceInfo`.  The default path is unchanged.
 
 Two things are pinned that the shared type does *not* itself guarantee, because

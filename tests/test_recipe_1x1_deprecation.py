@@ -48,10 +48,6 @@ from tenax.algorithms._ctm_tensor_convergence import (
     ctm_tensor,
     ctm_tensor_2site,
 )
-from tenax.algorithms._split_ctm_tensor_convergence import (
-    ctm_split_tensor,
-    ctm_split_tensor_2site,
-)
 from tenax.algorithms.ipeps import heisenberg_gate
 from tenax.algorithms.ipeps_config import iPEPSConfig
 from tenax.core.index import FlowDirection, TensorIndex
@@ -104,27 +100,6 @@ def test_ipeps_config_warns_on_gs_recipe():
     """Raised at config construction, so an optimizer warns once, not per step."""
     with pytest.warns(DeprecationWarning, match=MATCH):
         iPEPSConfig(max_bond_dim=2, gs_recipe="1x1")
-
-
-def test_ctm_split_tensor_warns():
-    """The split path is not exempt (#911 review).
-
-    ``ctm_split_tensor`` and ``ctm_split_tensor_2site`` are both exported from
-    ``tenax`` and both accept the recipe, and they reuse the *same* legacy
-    single-site projector.  Measured on the D=2 Heisenberg SU state, the split
-    1x1 collapses exactly as the fused one does: corner rank 1 at chi=4/8/16/32
-    with the energy bit-identical to 12 digits (-0.649578563296) across an 8x
-    change in chi, against -0.65782 at full rank on "2x2".
-    """
-    with pytest.warns(DeprecationWarning, match=MATCH):
-        ctm_split_tensor(_site(), chi=4, max_iter=2, recipe="1x1")
-
-
-def test_ctm_split_tensor_2site_warns():
-    with pytest.warns(DeprecationWarning, match=MATCH):
-        ctm_split_tensor_2site(
-            _site(seed=0), _site(seed=1), chi=4, max_iter=2, recipe="1x1"
-        )
 
 
 # ------------------------------------------------------------------ #
@@ -184,16 +159,6 @@ def test_warns_once_per_call_not_once_per_sweep():
                 _site(seed=0), _site(seed=1), chi=4, max_iter=2, recipe="1x1"
             ),
             id="ctm_tensor_2site",
-        ),
-        pytest.param(
-            lambda: ctm_split_tensor(_site(), chi=4, max_iter=2, recipe="1x1"),
-            id="ctm_split_tensor",
-        ),
-        pytest.param(
-            lambda: ctm_split_tensor_2site(
-                _site(seed=0), _site(seed=1), chi=4, max_iter=2, recipe="1x1"
-            ),
-            id="ctm_split_tensor_2site",
         ),
     ],
 )
@@ -374,45 +339,3 @@ def test_a_chi_ramped_call_warns_once_not_once_per_stage():
         f"{len(hits)} (one per ramp stage plus the outer call means the "
         f"per-stage suppression regressed)"
     )
-
-
-def test_the_split_explicit_path_warns_once_not_twice():
-    """#921 review r4.
-
-    ``ctm_energy_split_explicit`` warns and then delegates the same recipe to
-    ``ctm_split_tensor_converge_explicit``, which warns too.  One operation,
-    two full deprecation messages, the second pointing at the internal
-    delegation rather than the user.
-    """
-    from tenax.algorithms._split_ctm_energy_ad import ctm_energy_split_explicit
-
-    gate = heisenberg_gate()
-    hits = _count_1x1_warnings(
-        lambda: ctm_energy_split_explicit(
-            {(0, 0): _site()},
-            SINGLE_SITE_NEIGHBORS,
-            gate,
-            chi=4,
-            warmup_steps=1,
-            backprop_steps=1,
-            recipe="1x1",
-        )
-    )
-    assert len(hits) == 1, f"expected one deprecation per operation, got {len(hits)}"
-
-
-def test_the_delegate_still_warns_when_called_directly():
-    """The negative half: suppression must be scoped to the internal call.
-
-    ``ctm_split_tensor_converge_explicit`` is itself a public entry point, so
-    silencing it outright would open exactly the gap the coverage rule exists
-    to close.
-    """
-    from tenax.algorithms.ad_utils import ctm_split_tensor_converge_explicit
-
-    hits = _count_1x1_warnings(
-        lambda: ctm_split_tensor_converge_explicit(
-            _site(), chi=4, num_steps=1, warmup_steps=1, recipe="1x1"
-        )
-    )
-    assert len(hits) == 1, f"direct callers must still be warned, got {len(hits)}"

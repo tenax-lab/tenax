@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Gradient-free spinless-fermion (t-V) forward-CTM pipeline.
 
-Goal: 2-site checkerboard simple update -> forward FermionParity split-CTM ->
+Goal: 2-site checkerboard simple update -> forward FermionParity (fused) CTM ->
 energy, with NO autodiff (sidesteps the large-D symmetric-AD wall).
 
 This script started life as the reproducer for #878, where the fermionic simple
@@ -58,7 +58,7 @@ from tenax.algorithms.fermionic_ipeps import (  # noqa: E402
 
 
 def run(H, cfg, steps, key):
-    """Run `steps` of 2-site fermionic SU, then forward split-CTM + energy.
+    """Run `steps` of 2-site fermionic SU, then forward CTM + energy.
 
     Returns ``(energy, gap)``.
     """
@@ -98,7 +98,7 @@ def main() -> None:
     H = spinless_fermion_gate(cfg)
     key = jax.random.PRNGKey(args.seed)
 
-    print("\nSpinless t-V forward split-CTM, 2-site checkerboard")
+    print("\nSpinless t-V forward CTM, 2-site checkerboard")
     print(f"D={args.D}  t={args.t}  V={args.V}  dt={args.dt}  chi={args.chi}")
     print("-" * 56)
     print(f"{'SU steps':>8}  {'E':>12}  {'CDW gap':>9}")

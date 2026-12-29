@@ -66,8 +66,7 @@ def _as_dense_env(env) -> CTMEnvironment:
     if len(fields) != 8:
         raise ValueError(
             "Expected an 8-tensor CTM environment (4 corners + 4 edges); got "
-            f"{len(fields)} fields. Split-CTM environments are not supported "
-            "on this raw-array path."
+            f"{len(fields)} fields."
         )
     if isinstance(env, CTMTensorEnv):
         # ``.todense()`` goes by position, and the 2x2 sweep stores each corner

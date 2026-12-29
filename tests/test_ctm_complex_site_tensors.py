@@ -10,10 +10,10 @@ it outright::
     have equal types
 
 ``ctm`` had already been fixed, in the same file, 150 lines up, with a comment
-describing this exact failure.  ``ctm_split`` is a Python loop seeded with
-``prev_sv = None``, so it never had the constraint.
+describing this exact failure.  (``ctm_split``, a Python loop seeded with
+``prev_sv = None``, never had the constraint; it has since been removed.)
 
-These tests cover all three entry points rather than only the one that was
+These tests cover both entry points rather than only the one that was
 broken: the defect is a property of the seed pattern, not of ``ctm_2site``,
 and fixing one of two identical loops is how it survived the first time.
 Real states are unaffected either way -- which is why nothing caught it.
@@ -33,11 +33,11 @@ import pytest
 
 from tenax.algorithms.ipeps import heisenberg_gate, ipeps, sublattice_rotate_gate
 from tenax.algorithms.ipeps_config import CTMConfig, iPEPSConfig
-from tenax.algorithms.ipeps_ctm_convergence import ctm, ctm_2site, ctm_split
+from tenax.algorithms.ipeps_ctm_convergence import ctm, ctm_2site
 
 D = 2
 DPHYS = 2
-CFG = CTMConfig(chi=4, chi_I=4, max_iter=6, conv_tol=1e-10)
+CFG = CTMConfig(chi=4, max_iter=6, conv_tol=1e-10)
 
 
 def _site(seed: int, *, dtype) -> jax.Array:
@@ -67,9 +67,9 @@ def test_ctm_2site_accepts_a_complex_site_tensor():
         assert jnp.isfinite(jnp.abs(env.T1)).all()
 
 
-@pytest.mark.parametrize("entry", ["ctm", "ctm_2site", "ctm_split"])
+@pytest.mark.parametrize("entry", ["ctm", "ctm_2site"])
 def test_every_dense_ctm_entry_point_accepts_complex(entry):
-    """All three, not just the one that was broken.
+    """Both, not just the one that was broken.
 
     #842 exists because a fix landed on one of two identical loops.  A test
     that only covers ``ctm_2site`` sets the same trap for whoever adds the
@@ -80,10 +80,8 @@ def test_every_dense_ctm_entry_point_accepts_complex(entry):
 
     if entry == "ctm":
         ctm(A, CFG)
-    elif entry == "ctm_2site":
-        ctm_2site(A, B, CFG)
     else:
-        ctm_split(A, CFG)
+        ctm_2site(A, B, CFG)
 
 
 def test_complex_input_is_not_silently_realified():

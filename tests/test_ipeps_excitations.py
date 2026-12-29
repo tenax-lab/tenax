@@ -465,15 +465,15 @@ class TestTensorInputAcceptance:
         )
         np.testing.assert_allclose(res.energies, ref.energies, atol=1e-10, rtol=0)
 
-    def test_split_env_rejected_with_clear_error(
+    def test_non_8_tensor_env_rejected_with_clear_error(
         self, small_peps_and_env, heisenberg_gate
     ):
-        """A non-8-tensor (e.g. split) environment must raise a clear error
-        rather than fail deep in the contraction."""
+        """A non-8-tensor environment must raise a clear error rather than
+        fail deep in the contraction."""
         from tenax.algorithms._ctm_env_dense import _as_dense_env
 
         A, env, d = small_peps_and_env
-        twelve_field_env = tuple(env) + tuple(env[:4])  # 12 fields, like split CTM
+        twelve_field_env = tuple(env) + tuple(env[:4])  # 12 fields
         with pytest.raises(ValueError, match="8-tensor CTM environment"):
             _as_dense_env(twelve_field_env)
 

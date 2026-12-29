@@ -56,10 +56,8 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "iPEPSConfig": ("tenax.algorithms.ipeps_config", "iPEPSConfig"),
     "CTMConfig": ("tenax.algorithms.ipeps_config", "CTMConfig"),
     "CTMEnvironment": ("tenax.algorithms.ipeps_config", "CTMEnvironment"),
-    "SplitCTMEnvironment": ("tenax.algorithms.ipeps_config", "SplitCTMEnvironment"),
     "ctm": ("tenax.algorithms.ipeps_ctm", "ctm"),
     "ctm_2site": ("tenax.algorithms.ipeps_ctm", "ctm_2site"),
-    "ctm_split": ("tenax.algorithms.ipeps_ctm", "ctm_split"),
     # Honeycomb CTM (native rank-4, 6-corner, 3-direction, 2-sublattice)
     "honeycomb_ctm_energy_implicit": (
         "tenax.algorithms.honeycomb_ctm",
@@ -112,10 +110,6 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "compute_energy_ctm_2site": (
         "tenax.algorithms.ipeps_rdm",
         "compute_energy_ctm_2site",
-    ),
-    "compute_energy_split_ctm": (
-        "tenax.algorithms.ipeps_rdm",
-        "compute_energy_split_ctm",
     ),
     "TRGConfig": ("tenax.algorithms.trg", "TRGConfig"),
     "compute_ising_tensor": ("tenax.algorithms.trg", "compute_ising_tensor"),
@@ -234,10 +228,7 @@ __all__ = [
     "BPGaugeInfo",
     "ctm",
     "ctm_2site",
-    "SplitCTMEnvironment",
     "compute_energy_ctm_2site",
-    "compute_energy_split_ctm",
-    "ctm_split",
     "optimize_gs_ad",
     # CTM multisite
     "ctm_multisite",

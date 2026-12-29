@@ -758,9 +758,9 @@ def test_a_rejection_names_the_noise_floor_it_was_fitted_above():
 
 
 def _site(seed=0, D=2, d=2):
-    from tests._split_ctm_oracle import make_site
+    from tests._dense_site import make_dense_site
 
-    return make_site(D, d, seed)
+    return make_dense_site(D, d, seed)
 
 
 CHI = 4

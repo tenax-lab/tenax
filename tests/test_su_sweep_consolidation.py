@@ -1,7 +1,8 @@
 """The four-phase checkerboard sweep is written once, and behaves identically.
 
 The sweep loop existed in **seven** places, byte-identical in the body and
-differing only in what wrapped it::
+differing only in what wrapped it (the three split-CTM test files have since
+been removed with the split CTM)::
 
     src/tenax/algorithms/ipeps.py            (the shipped ``ipeps()`` path)
     examples/su_symmetric_ctm_e2e.py

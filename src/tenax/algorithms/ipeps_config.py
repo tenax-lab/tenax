@@ -19,7 +19,6 @@ def resolve_forward_gauge(
     forward_gauge: str,
     *,
     implicit_ad: bool,
-    fuse_virtual_legs: bool = True,
     chi_ramp=None,
     ctm_ad_mode: str | None = None,
 ) -> str:
@@ -27,10 +26,9 @@ def resolve_forward_gauge(
 
     The single source of truth for what ``"auto"`` means.  It becomes
     ``"bond_phase"`` (#841) exactly where that gauge is implemented: the
-    implicit-AD fixed point (``implicit_ad=True``) on the fused double layer
-    (``fuse_virtual_legs=True``), with no ``chi_ramp`` and no reference /
-    root-implicit engine (``ctm_ad_mode is None``).  Everywhere else --
-    explicit AD, split CTM, ``chi_ramp``, ``ctm_ad_mode``, the legacy
+    implicit-AD fixed point (``implicit_ad=True``), with no ``chi_ramp`` and
+    no reference / root-implicit engine (``ctm_ad_mode is None``).  Everywhere
+    else -- explicit AD, ``chi_ramp``, ``ctm_ad_mode``, the legacy
     ``ad_utils`` paths -- it becomes ``"phase"``, the historical default, and
     it does so silently: the default must not warn.
 
@@ -41,9 +39,7 @@ def resolve_forward_gauge(
     """
     if forward_gauge != "auto":
         return forward_gauge
-    bond_phase_ok = (
-        implicit_ad and fuse_virtual_legs and chi_ramp is None and ctm_ad_mode is None
-    )
+    bond_phase_ok = implicit_ad and chi_ramp is None and ctm_ad_mode is None
     return "bond_phase" if bond_phase_ok else "phase"
 
 
@@ -134,10 +130,7 @@ class CTMConfig:
                             chi=16 on an A100 the first step compiles 23%
                             faster (7,795 -> 5,977 s) with 12 GB less peak
                             RSS; warm steps unchanged.  ``"auto"`` (default)
-                            runs ``"joint"`` on the fused CTM and leaves the
-                            split CTM (``fuse_virtual_legs=False``), which
-                            has its own chain rule, as it was; an explicit
-                            ``"joint"`` is refused there.  See
+                            runs ``"joint"``.  See
                             ``docs/guide/algorithms/ipeps_ad_paths.md``.
         chi_ramp:           **Deprecated** (#512; emits ``DeprecationWarning``).
                             Staged ``[(chi, num_sweeps), ...]`` CTM
@@ -175,19 +168,15 @@ class CTMConfig:
         chi_max:            Hard ceiling on ``chi`` for the auto-bump
                             mechanism.  ``None`` means unbounded.  When
                             set, must satisfy ``chi_max >= chi``.
-        fuse_virtual_legs:  When ``True`` (default) the CTM uses the fused
-                            double-layer tensor.  When ``False`` the AD path
-                            uses the split ket/bra double layer (χ²·D⁴
-                            memory) instead, for both the single-site
-                            (``unit_cell="1x1"``) and 2-site checkerboard
-                            (``unit_cell="2site"``) optimizers.  The split
-                            CTM is dense-only and experimental:
-                            ``SymmetricTensor`` input (U(1)/Z_n or
-                            fermionic) is refused -- symmetric iPEPS uses
-                            the fused CTM -- and the χ-changing knobs are
-                            rejected.
-                            The memory win over the fused path is a large-D
-                            effect (D≳16, #825).
+        fuse_virtual_legs:  **Deprecated.**  Must be ``True`` (default): the
+                            CTM uses the fused double-layer tensor.
+                            ``False`` selected the split CTM, which was
+                            removed in this release, and now raises
+                            ``ValueError``.  The field goes in a later
+                            release.
+        chi_I:              **Deprecated, no effect.**  The interlayer bond
+                            of the removed split CTM.  A non-``None`` value
+                            warns ``DeprecationWarning``.
         ctm_ad_mode:        ``None`` (default), ``"c4v_reference"`` (dense
                             1-site C4v, Francuz et al. App. C-F, Krylov
                             implicit backward), ``"root_implicit"`` (dense;
@@ -278,12 +267,11 @@ class CTMConfig:
     # SymmetricTensor/block-sparse "qr" and the AD backward are later phases.
     min_iter: int = 10  # minimum CTM sweeps before checking convergence
     qr_warmup_steps: int = 3  # eigh warm-up iterations before QR kicks in
-    chi_I: int | None = None  # interlayer bond dim for split-CTMRG; None => chi_I = chi
-    fuse_virtual_legs: bool = True  # True: fused double-layer (χ²·D⁶, default).
-    # False: split ket/bra double layer (χ²·D⁴): single-site (unit_cell="1x1")
-    # and 2-site checkerboard (unit_cell="2site"); other lattices still raise
-    # NotImplementedError.  Dense-only and experimental (frozen by design):
-    # SymmetricTensor input is refused.
+    # Deprecated, no effect: the split CTM that read it was removed.  A
+    # non-None value warns (``_warn_no_effect``).
+    chi_I: int | None = None
+    # Deprecated: the split CTM (``False``) was removed; ``False`` raises.
+    fuse_virtual_legs: bool = True
     ad_regularize_svd: bool = True  # deprecated, no effect (_NO_EFFECT_CTM_OPTIONS)
     gmres_precondition: bool = False  # deprecated, no effect (_NO_EFFECT_CTM_OPTIONS)
     ad_backward_method: str = "vjp"  # deprecated, no effect (_NO_EFFECT_CTM_OPTIONS)
@@ -306,8 +294,7 @@ class CTMConfig:
     # How the implicit-AD backward forms the chain rule's indirect term
     # J_params^T lambda.
     #   "auto" (default) -- "joint" on the fused implicit path, which is the
-    #     only backward that reads this; the split CTM keeps its own chain
-    #     rule.  An explicit "joint" on the split CTM is refused.
+    #     only backward that reads this.
     #   "separate" -- its own compiled program, ``_jit_chain_rule``:
     #     the params-VJP of the CTM sweep, the largest single compile at D=3
     #     (2,604 s at chi=16 on GPU).
@@ -353,11 +340,11 @@ class CTMConfig:
     # forward_gauge: "auto" (default -- a sentinel, never handed to a CTM;
     # ``resolve_forward_gauge`` turns it into "bond_phase" on the fused
     # implicit-AD path with no ``chi_ramp`` and ``ctm_ad_mode=None``, and
-    # into "phase" on every other path: explicit AD, split CTM, chi_ramp,
+    # into "phase" on every other path: explicit AD, chi_ramp,
     # the reference / root-implicit engines, the legacy ad_utils paths).
     # "phase" (Frobenius-norm phase fix per CTM absorption; applied by the
     # implicit-AD forward and the legacy ad_utils paths, 1-site and 2-site --
-    # the explicit/split energies under optimize_gs_ad apply no forward
+    # the explicit energies under optimize_gs_ad apply no forward
     # gauge, and explicit AD refuses any value but "auto", #1074).  "bond_phase" (implicit
     # AD only: phase + per-chi-index bond signs/phases aligned to the
     # previous env, #841 -- removes the per-index Z2 sign 2-cycle the SVD
@@ -527,9 +514,8 @@ class CTMConfig:
     # ``device_mesh`` (≈÷(N·K)). ``None`` (default) → single monolithic
     # contraction (byte-for-byte unchanged). See the #632 chunk×shard gate.
     # Applies to the implicit-AD **forward** CTM sweep (recipe="1x1", dense)
-    # only. The explicit-AD path (``ctm_energy_explicit``) and the split-CTM
-    # path (``fuse_virtual_legs=False``) do not consult this knob yet
-    # (Increment 2). Use it for large-D forward energy/observables.
+    # only. The explicit-AD path (``ctm_energy_explicit``) does not consult
+    # this knob yet (Increment 2). Use it for large-D forward energy/observables.
     # Appended at the end of the dataclass to preserve positional CTMConfig ABI.
     ctm_chunk_size: int | None = None
     # Relative clamp on the retained CTM spectrum for the root-implicit path.
@@ -611,13 +597,12 @@ class CTMConfig:
         """This config's concrete gauge on an (implicit / other) AD path.
 
         Thin wrapper over :func:`resolve_forward_gauge` reading this config's
-        ``fuse_virtual_legs``, ``chi_ramp`` and ``ctm_ad_mode``; never returns
+        ``chi_ramp`` and ``ctm_ad_mode``; never returns
         ``"auto"``.
         """
         return resolve_forward_gauge(
             self.forward_gauge,
             implicit_ad=implicit_ad,
-            fuse_virtual_legs=self.fuse_virtual_legs,
             chi_ramp=self.chi_ramp,
             ctm_ad_mode=self.ctm_ad_mode,
         )
@@ -644,6 +629,14 @@ class CTMConfig:
         for name, default in _NO_EFFECT_CTM_OPTIONS.items():
             if getattr(self, name) != default:
                 _warn_no_effect("CTMConfig", name)
+        if not self.fuse_virtual_legs:
+            raise ValueError(
+                "CTMConfig.fuse_virtual_legs=False selected the split CTM, "
+                "which was removed in this release. Use the fused CTM (the "
+                "default, fuse_virtual_legs=True) and drop the argument."
+            )
+        if self.chi_I is not None:
+            _warn_no_effect("CTMConfig", "chi_I")
         # Many CTM loops read ``min_iter`` from the config and only two check
         # it, so check it here, for every entry point that takes a config.
         from tenax.algorithms._ctm_tensor_convergence import _check_min_iter
@@ -682,7 +675,7 @@ class CTMConfig:
             # The c4v-reference and root-implicit engines own their CTM and
             # never read ``forward_gauge``, so ``bond_phase`` (#841) would be
             # silently ignored there (Codex P2 on #1057).  Refuse, as on the
-            # explicit and split paths.
+            # explicit path.
             raise NotImplementedError(
                 "forward_gauge='bond_phase' is not supported with "
                 f"ctm_ad_mode={self.ctm_ad_mode!r}: that engine owns its CTM "
@@ -705,11 +698,7 @@ class CTMConfig:
         # already forces phase: fused legs, no chi_ramp, no ctm_ad_mode.  The
         # remaining unknown (implicit vs explicit AD) is re-checked at the
         # optimizer entry and in ``ctm_energy_implicit``.
-        _auto_may_be_bond = (
-            self.fuse_virtual_legs
-            and self.chi_ramp is None
-            and self.ctm_ad_mode is None
-        )
+        _auto_may_be_bond = self.chi_ramp is None and self.ctm_ad_mode is None
         if (self.ctm_mixing > 0.0 or self.ctm_anderson_depth > 0) and (
             not (
                 self.forward_gauge == "bond_phase"
@@ -919,8 +908,8 @@ class iPEPSConfig:
                                ``ctm.forward_gauge`` defaults to ``"auto"``,
                                which resolves to ``"bond_phase"`` on the
                                fused implicit path and to ``"phase"`` on the
-                               explicit path (and on split CTM, ``chi_ramp``
-                               and ``ctm_ad_mode`` runs).  An explicit value
+                               explicit path (and on ``chi_ramp`` and
+                               ``ctm_ad_mode`` runs).  An explicit value
                                is never promoted, and the implicit path
                                validates ``forward_gauge`` in
                                ``("phase", "bond_phase")``.  See
@@ -1352,7 +1341,7 @@ class iPEPSConfig:
         # single-site optimizer the trigger works fine on "svd".
         #
         # A config-time check cannot see which optimizer path will run (CG vs
-        # not, fused vs split, 1-site vs 2-site all resolve later), so it can
+        # not, 1-site vs 2-site all resolve later), so it can
         # only guess -- and a false warning about a dead trigger is worse than
         # none, because it teaches callers to ignore the real ones.  The
         # measured projector-kernel behaviour is documented and pinned in
@@ -1558,28 +1547,3 @@ class CTMEnvironment(NamedTuple):
     T2: jax.Array  # shape (chi, D2, chi) — right edge
     T3: jax.Array  # shape (chi, D2, chi) — bottom edge
     T4: jax.Array  # shape (chi, D2, chi) — left edge
-
-
-class SplitCTMEnvironment(NamedTuple):
-    """Split CTM environment keeping ket and bra layers separate.
-
-    Corners are shared between ket and bra (shape ``(chi, chi)``).
-    Each edge is split into a ket half ``(chi, D, chi_I)`` and a bra
-    half ``(chi_I, D, chi)`` connected by an interlayer bond ``chi_I``.
-
-    This reduces the projector cost from O(chi^3 * D^6) to
-    O(chi^3 * D^3) (arXiv:2502.10298).
-    """
-
-    C1: jax.Array  # (chi, chi)
-    C2: jax.Array  # (chi, chi)
-    C3: jax.Array  # (chi, chi)
-    C4: jax.Array  # (chi, chi)
-    T1_ket: jax.Array  # (chi, D, chi_I)
-    T1_bra: jax.Array  # (chi_I, D, chi)
-    T2_ket: jax.Array  # (chi, D, chi_I)
-    T2_bra: jax.Array  # (chi_I, D, chi)
-    T3_ket: jax.Array  # (chi, D, chi_I)
-    T3_bra: jax.Array  # (chi_I, D, chi)
-    T4_ket: jax.Array  # (chi, D, chi_I)
-    T4_bra: jax.Array  # (chi_I, D, chi)

@@ -111,23 +111,11 @@ research.
   dimension *inside* CTM convergence (`CTMConfig.ctmrg_heuristic_increase_chi`),
   so the environment is always reconverged at the new χ before the optimizer
   sees it.
-- **Split-CTMRG** -- ket/bra-separated environment tensors that cut the
-  projector cost from O(χ³D⁶) to O(χ³D³) (Naumann et al., arXiv:2502.10298).
-  The forward and energy entry points work on both `DenseTensor` and
-  `SymmetricTensor`, for 2-site checkerboard and multisite (kagome PESS) cells.
-  The split **AD ground-state** path is narrower: enable it with
-  `CTMConfig(fuse_virtual_legs=False)` on the single-site (`unit_cell="1x1"`)
-  or 2-site checkerboard (`unit_cell="2site"`) optimizer, on either
-  `gs_recipe` -- the default `"2x2"` since #746, or `"1x1"`. It is
-  dense-bosonic and experimental: bosonic `SymmetricTensor` runs on
-  single-site AD, a traced 2-site `SymmetricTensor` sweep is refused (#1048),
-  fermionic input is refused (#1035), and χ is fixed on this path. Its
-  implicit gradient matches the trusted explicit-AD gradient to ~1e-15 in the
-  non-degenerate regime; the memory win over the fused double layer is a
-  large-D effect (D ≳ 16). See {doc}`algorithms/ctm`.
+- **`recipe="1x1"` (deprecated)** -- the corner-pair CTM recipe of
+  `ctm_tensor`. `optimize_gs_ad` refuses `gs_recipe="1x1"` on every path.
 
   :::{warning}
-  `gs_recipe="1x1"` is **deprecated** (#911) and emits a `DeprecationWarning`.
+  `recipe="1x1"` is **deprecated** (#911) and emits a `DeprecationWarning`.
   It is retained only for regression bisection and **must not be used for
   physics**. Its corner-pair projector collapses the environment to rank-1
   corners, giving a χ_eff = 1 mean-field boundary whose energy is bit-identical
@@ -140,7 +128,7 @@ research.
   collapse is vacuous and `1x1` matches `2x2` exactly -- but the API is still
   being removed.) `eigh`/`qr` escape
   the rank collapse but limit-cycle instead, and C4v-symmetrizing the state does
-  not help. Use `gs_recipe="2x2"`; if you need `projector_method` honoured at
+  not help. Use `recipe="2x2"`; if you need `projector_method` honoured at
   all, use `ctm_tensor_c4v`, since `2x2` hardcodes Fishman SVD.
   :::
 - **Belief-propagation gauge** (`bp_gauge_checkerboard`) -- re-derives
@@ -189,9 +177,6 @@ the most effective tool today.
   D = 2 (faster as χ grows) but is currently slower than the dense path at
   D ≥ 3, where per-block dispatch overhead dominates. For D ≥ 3 bosonic work the
   **dense** path is the pragmatic default.
-- **Large-D dense forward.** The **split-CTM** forward is the lever past the
-  single-GPU χ wall -- roughly an order of magnitude less memory than the fused
-  double layer at large χ.
 - **Multi-GPU CTM-AD.** Sharding gives limited per-device memory relief for the
   CTM-AD backward, because the projector SVD forces the χ²·D⁶ intermediate to be
   replicated; it raises the achievable D by a small amount rather than removing
