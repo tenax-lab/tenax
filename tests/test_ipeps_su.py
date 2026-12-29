@@ -4497,3 +4497,19 @@ def test_product_start_does_not_collapse_at_D4(seed):
     E = _energy_of(state, _CHI[4])
     assert E < -0.666, E
     assert not [w for w in caught if "gauge_fix did not converge" in str(w.message)]
+
+
+@pytest.mark.parametrize("D", [2, 4])
+def test_symmetric_product_start_never_makes_a_site_dense(D, monkeypatch):
+    """Codex on #1313: the search densified both site tensors, d * D**4 entries
+    whatever the block structure.  It reads the stored blocks only."""
+    A, B = _PAIRS["symmetric"](D=D, seed=0)
+    state = _SUState.from_pair(A, B)
+
+    def _no_dense(self):
+        raise AssertionError("todense() on a SymmetricTensor in _product_start")
+
+    monkeypatch.setattr(SymmetricTensor, "todense", _no_dense)
+    start = _product_start(state)
+    monkeypatch.undo()
+    assert set(_rank_per_leg(start.A).values()) == {1}

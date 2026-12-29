@@ -47,7 +47,7 @@ from tenax.algorithms._tensor_utils import absorb_sqrt_singular_values
 from tenax.algorithms.ipeps_gauge import gauge_fix
 from tenax.contraction.contractor import contract, truncated_svd
 from tenax.core._tensor_utils import scale_bond_axis
-from tenax.core.tensor import Tensor
+from tenax.core.tensor import SymmetricTensor, Tensor
 
 #: Canonical leg order of a checkerboard site tensor, shared with
 #: ``ipeps._wrap_as_dense_tensor`` and ``ipeps.heisenberg_u1sz_init_pair``.
@@ -779,44 +779,30 @@ def _product_start(state: _SUState) -> _SUState:
     **Which index.**  Not index 0: on ``heisenberg_u1sz_init_pair`` every leg
     has charge 0 at index 0 and the physical charges are +-1, so keeping index
     0 everywhere leaves no allowed block and the pair is exactly zero.  The
-    four indices are chosen by searching all ``D**4`` choices for the one that
-    keeps the most of the smaller of the two sites, ``min(|A_k| / |A|,
-    |B_k| / |B|)``.  On a U(1) pair with these flows, a nonzero rank-1 pair
-    has opposite physical charges on A and B, so the start is Neel and never
-    the ferromagnet, which the Heisenberg gate cannot entangle.  The search
-    reads one dense copy of each site tensor (``2 D**4`` entries).
+    four indices are the ones that keep the most of the smaller of the two
+    sites, ``min(|A_k|^2 / |A|^2, |B_k|^2 / |B|^2)``, over every stored entry
+    of A.  On a U(1) pair with these flows, a nonzero rank-1 pair has opposite
+    physical charges on A and B, so the start is Neel and never the
+    ferromagnet, which the Heisenberg gate cannot entangle.
+
+    The weights are read from the stored blocks (a dense tensor is one
+    block), so the search costs the size of the stored data and never makes
+    a symmetric site dense (#1313 review).
 
     Raises:
-        ValueError: if every choice leaves a site at zero.
+        ValueError: if no choice keeps both sites nonzero.
     """
-    import itertools
-
-    bonds = tuple(_BOND_ENDS)
-    dense = {
-        "A": np.abs(np.asarray(state.A.todense())),
-        "B": np.abs(np.asarray(state.B.todense())),
-    }
-    labels = {"A": state.A.labels(), "B": state.B.labels()}
-    # Every bond has one end on A, so A's leg gives its dimension.
-    a_leg = {b: leg for (site, leg), b in _BOND_OF_LEG.items() if site == "A"}
-    dims = {b: state.A.indices[labels["A"].index(a_leg[b])].dim for b in bonds}
-    norms = {s: float(np.sqrt(np.sum(dense[s] ** 2))) for s in dense}
-    if min(norms.values()) == 0.0:
+    wA, nA = _entry_weights(state.A)
+    wB, nB = _entry_weights(state.B)
+    if nA == 0.0 or nB == 0.0:
         raise ValueError("_product_start: a site tensor of the input is zero.")
-
-    def _kept(site, choice):
-        idx = []
-        for lab in labels[site]:
-            if lab in _VIRTUAL_LEGS:
-                idx.append(choice[_BOND_OF_LEG[site, lab]])
-            else:
-                idx.append(slice(None))
-        return float(np.sqrt(np.sum(dense[site][tuple(idx)] ** 2))) / norms[site]
-
+    a_bonds = [_BOND_OF_LEG["A", leg] for leg in _VIRTUAL_LEGS]
+    b_bonds = [_BOND_OF_LEG["B", leg] for leg in _VIRTUAL_LEGS]
     best, best_choice = 0.0, None
-    for ks in itertools.product(*(range(dims[b]) for b in bonds)):
-        choice = dict(zip(bonds, ks))
-        score = min(_kept("A", choice), _kept("B", choice))
+    for ka in sorted(wA):
+        choice = dict(zip(a_bonds, ka))
+        kb = tuple(choice[b] for b in b_bonds)
+        score = min(wA[ka] / nA, wB.get(kb, 0.0) / nB)
         if score > best:
             best, best_choice = score, choice
     if best_choice is None:
@@ -826,9 +812,44 @@ def _product_start(state: _SUState) -> _SUState:
         )
     out = {"A": state.A, "B": state.B}
     for (site, leg), bond in _BOND_OF_LEG.items():
-        mask = jnp.zeros(dims[bond]).at[best_choice[bond]].set(1.0)
+        dim = out[site].indices[out[site].labels().index(leg)].dim
+        mask = jnp.zeros(dim).at[best_choice[bond]].set(1.0)
         out[site] = scale_bond_axis(out[site], leg, mask)
     return _SUState.from_pair(out["A"], out["B"])
+
+
+def _entry_weights(t: Tensor) -> tuple[dict[tuple[int, ...], float], float]:
+    """``sum_phys |t|^2`` per virtual index tuple ``(u, d, l, r)``, and ``|t|^2``.
+
+    Read block by block: within a block, the j-th local index on a leg is the
+    j-th occurrence of the block's charge in that leg's charges.  Only
+    nonzero entries are kept.
+    """
+    labels = t.labels()
+    virt = [labels.index(leg) for leg in _VIRTUAL_LEGS]
+    phys = labels.index("phys")
+    if isinstance(t, SymmetricTensor):
+        charges = [np.asarray(ix.charges) for ix in t.indices]
+        items = []
+        for key, block in t.blocks.items():
+            pos = [np.nonzero(charges[ax] == key[ax])[0] for ax in range(len(key))]
+            items.append((pos, np.asarray(block)))
+    else:
+        a = np.asarray(t.todense())
+        items = [([np.arange(n) for n in a.shape], a)]
+    weights: dict[tuple[int, ...], float] = {}
+    total = 0.0
+    for pos, block in items:
+        w = np.sum(np.abs(block) ** 2, axis=phys)
+        # ``w`` keeps the virtual axes in label order, without ``phys``.
+        order = [ax for ax in range(block.ndim) if ax != phys]
+        perm = [order.index(ax) for ax in virt]
+        w = np.transpose(w, perm)
+        for local in zip(*np.nonzero(w)):
+            k = tuple(int(pos[ax][i]) for ax, i in zip(virt, local))
+            weights[k] = weights.get(k, 0.0) + float(w[local])
+        total += float(np.sum(w))
+    return weights, total
 
 
 def _bond_dims(state: _SUState) -> dict[str, int]:
