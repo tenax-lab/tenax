@@ -119,8 +119,10 @@ research.
   It is retained only for regression bisection and **must not be used for
   physics**. Its corner-pair projector collapses the environment to rank-1
   corners, giving a χ_eff = 1 mean-field boundary whose energy is bit-identical
-  across any range of χ. Nothing raises -- the collapsed environment is still
-  finite, Hermitian and PSD. See #723, #726, #746, #747.
+  across any range of χ. The forward `ctm_tensor(..., recipe="1x1")` does not
+  raise -- the collapsed environment is still finite, Hermitian and PSD -- but
+  `optimize_gs_ad` refuses `gs_recipe="1x1"` on every path since the split CTM
+  was removed. See #723, #726, #746, #747.
 
   #911 widened this: for any state with **D > 1** the recipe reaches no fixed
   point in *any* reachable configuration, not only under the default `svd`
