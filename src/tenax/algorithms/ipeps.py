@@ -543,7 +543,8 @@ def ipeps(
                           JAX arrays), evolved as given, or ``None`` for the
                           Neel-like product state: the lowest-energy pair of
                           physical basis states that the bond Hamiltonian
-                          can move, plus 1e-2 of every other physical state,
+                          can move, plus about 1e-2 of every other physical
+                          state (independent on A and B),
                           index 0 on every virtual leg (see ``_neel_pair``);
                           a random pair under ``su_engine="legacy"``.
         config:           iPEPSConfig.
@@ -676,8 +677,10 @@ def ipeps(
     return _measure_pair(A, B, gate_dense, d, config)
 
 
-#: Weight of each other physical state in the default start (``_neel_pair``).
+#: Scale of the other physical states in the default start (``_neel_pair``).
 _NEEL_PERTURBATION = 1e-2
+#: Seed of the default start's perturbation, so the start is deterministic.
+_NEEL_SEED = 0
 
 
 def _neel_pair(D: int, gate_dense: jax.Array) -> tuple[DenseTensor, DenseTensor]:
@@ -685,7 +688,9 @@ def _neel_pair(D: int, gate_dense: jax.Array) -> tuple[DenseTensor, DenseTensor]
 
     ``A`` is mostly physical basis state ``a`` and ``B`` mostly state ``b``,
     with index 0 on every virtual leg, at bond dimension ``D``.  Each other
-    physical state has weight ``_NEEL_PERTURBATION`` (1e-2).
+    physical state has an amplitude of magnitude 0.5 to 1.5 times
+    ``_NEEL_PERTURBATION`` (1e-2) and a random sign, drawn **independently for
+    A and B** from a fixed seed.
 
     ``(a, b)`` is the product of basis states with the lowest bond energy
     ``<ab|H|ab>`` (the first one, on a tie) **among those the bond Hamiltonian
@@ -706,7 +711,12 @@ def _neel_pair(D: int, gate_dense: jax.Array) -> tuple[DenseTensor, DenseTensor]
     The perturbation gives the start an overlap with every sector of a
     conserved quantity, e.g. total ``S^z``, so the evolution is not trapped in
     the sector of ``(a, b)`` when the ground state lies in another one (the
-    ferromagnetic ``xxz_gate(delta < -1)``).
+    ferromagnetic ``xxz_gate(delta < -1)``).  It is independent on the two
+    sublattices so that the start breaks the A <-> B symmetry: with the same
+    perturbation on both, a tie that picks ``a == b`` (X-basis Ising,
+    ``H = X (x) X``) starts A = B, and at ``D=1`` the truncation keeps that
+    symmetric state, E = 0 against the exact -2 (#1314 review).  A sign flip
+    between the sublattices would only move the trap, to ``H = -X (x) X``.
 
     Not a random pair: from a maximally random pair the rewrite collapses at
     ``D >= 4`` to a Neel state times a virtual loop that the gauge cannot
@@ -722,8 +732,11 @@ def _neel_pair(D: int, gate_dense: jax.Array) -> tuple[DenseTensor, DenseTensor]
     candidates = np.flatnonzero(movable) if movable.any() else np.arange(d * d)
     a, b = divmod(int(candidates[np.argmin(diag[candidates])]), d)
 
+    rng = np.random.default_rng(_NEEL_SEED)
+
     def site(k: int) -> DenseTensor:
-        phys = np.full(d, _NEEL_PERTURBATION)
+        mag = _NEEL_PERTURBATION * rng.uniform(0.5, 1.5, size=d)
+        phys = mag * rng.choice([-1.0, 1.0], size=d)
         phys[k] = 1.0
         t = jnp.zeros((D, D, D, D, d)).at[0, 0, 0, 0, :].set(jnp.asarray(phys))
         return _wrap_as_dense_tensor(t)

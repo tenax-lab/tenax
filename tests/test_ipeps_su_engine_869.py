@@ -114,10 +114,13 @@ def _phys_of_start(t, D):
     return v / np.max(np.abs(v))
 
 
-def _expected_phys(k, d=2):
-    v = np.full(d, ip._NEEL_PERTURBATION)
-    v[k] = 1.0
-    return v
+def _assert_mostly(v, k):
+    """``v`` is basis state ``k`` plus a perturbation of size about 1e-2 on
+    every other state, none of them zero."""
+    eps = ip._NEEL_PERTURBATION
+    assert v[k] == pytest.approx(1.0)
+    others = np.delete(np.abs(v), k)
+    assert np.all(others >= 0.5 * eps) and np.all(others <= 1.5 * eps)
 
 
 @pytest.mark.parametrize("D", [2, 3])
@@ -125,12 +128,10 @@ def test_the_default_start_is_the_neel_product_state(D, monkeypatch):
     """From ``initial_peps=None``: A mostly up, B mostly down, index 0 on
     every virtual leg, each other physical state at the perturbation."""
     state = _captured_start(monkeypatch, heisenberg_gate(), max_bond_dim=D)
-    np.testing.assert_allclose(_phys_of_start(state.A, D), _expected_phys(0))
-    np.testing.assert_allclose(_phys_of_start(state.B, D), _expected_phys(1))
-    # Every physical state is present, so a conserved quantity (total Sz)
-    # cannot trap the run in the start's sector.
-    for t in (state.A, state.B):
-        assert np.all(_phys_of_start(t, D) > 0)
+    # Mostly up and mostly down; every other physical state present, so a
+    # conserved quantity (total Sz) cannot trap the run in the start's sector.
+    _assert_mostly(_phys_of_start(state.A, D), 0)
+    _assert_mostly(_phys_of_start(state.B, D), 1)
 
 
 def test_legacy_engine_is_deprecated_and_still_runs(monkeypatch):
@@ -205,8 +206,8 @@ def test_a_rotated_gate_starts_from_its_own_neel_state(monkeypatch):
 
     H = sublattice_rotate_gate(heisenberg_gate())
     state = _captured_start(monkeypatch, H)
-    np.testing.assert_allclose(_phys_of_start(state.A, 2), _expected_phys(0))
-    np.testing.assert_allclose(_phys_of_start(state.B, 2), _expected_phys(0))
+    _assert_mostly(_phys_of_start(state.A, 2), 0)
+    _assert_mostly(_phys_of_start(state.B, 2), 0)
 
 
 @pytest.mark.parametrize("delta", [0.0, -0.5])
@@ -218,8 +219,8 @@ def test_an_exact_eigenstate_is_not_the_start(delta, monkeypatch):
     from tenax import xxz_gate
 
     state = _captured_start(monkeypatch, xxz_gate(delta=delta))
-    np.testing.assert_allclose(_phys_of_start(state.A, 2), _expected_phys(0))
-    np.testing.assert_allclose(_phys_of_start(state.B, 2), _expected_phys(1))
+    _assert_mostly(_phys_of_start(state.A, 2), 0)
+    _assert_mostly(_phys_of_start(state.B, 2), 1)
 
 
 def test_a_diagonal_gate_starts_from_its_classical_minimum(monkeypatch):
@@ -228,8 +229,8 @@ def test_a_diagonal_gate_starts_from_its_classical_minimum(monkeypatch):
     Sz = np.diag([0.5, -0.5])
     H = np.kron(Sz, Sz).reshape(2, 2, 2, 2)
     state = _captured_start(monkeypatch, H)
-    np.testing.assert_allclose(_phys_of_start(state.A, 2), _expected_phys(0))
-    np.testing.assert_allclose(_phys_of_start(state.B, 2), _expected_phys(1))
+    _assert_mostly(_phys_of_start(state.A, 2), 0)
+    _assert_mostly(_phys_of_start(state.B, 2), 1)
 
 
 def test_a_resize_the_first_svd_cannot_reach_is_refused():
@@ -248,3 +249,34 @@ def test_a_resize_the_first_svd_cannot_reach_is_refused():
     )
     labels = A2.labels()
     assert {A2.indices[labels.index(x)].dim for x in "udlr"} == {2}
+
+
+def test_the_two_sublattices_are_perturbed_independently(monkeypatch):
+    """Codex on #1314: with one perturbation on both sites, the X-basis Ising
+    gate (all diagonal entries tie, so a == b) started A = B, and at D=1 the
+    run kept that symmetric state: E = 0, not -2.  A and B must differ, and
+    not by a sign flip of the perturbation, which only moves the trap."""
+    X = np.array([[0.0, 1.0], [1.0, 0.0]])
+    state = _captured_start(monkeypatch, np.kron(X, X).reshape(2, 2, 2, 2))
+    vA = _phys_of_start(state.A, 2)
+    vB = _phys_of_start(state.B, 2)
+    assert not np.allclose(vA, vB) and not np.allclose(vA[1], -vB[1])
+
+
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_x_basis_ising_reaches_its_product_minimum_at_D1(sign):
+    """The repro: H = +-X (x) X at D=1, 200 x 0.05 reaches the exact product
+    minimum E = -2 (the rewrite started symmetric gave 0 for +X X)."""
+    X = np.array([[0.0, 1.0], [1.0, 0.0]])
+    H = (sign * np.kron(X, X)).reshape(2, 2, 2, 2)
+    E, _, _ = ipeps(
+        H,
+        None,
+        iPEPSConfig(
+            max_bond_dim=1,
+            num_imaginary_steps=200,
+            dt=0.05,
+            ctm=CTMConfig(chi=8, max_iter=100),
+        ),
+    )
+    assert E == pytest.approx(-2.0, abs=1e-6)
