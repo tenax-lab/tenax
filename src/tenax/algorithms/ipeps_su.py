@@ -754,6 +754,83 @@ def _su_step(state: _SUState, gate: Tensor, max_D: int, bond: str) -> _SUState:
     return _SUState(A=out["A"], B=out["B"])
 
 
+def _product_start(state: _SUState) -> _SUState:
+    """A product-state start for :func:`_su_evolve`: one index kept per bond.
+
+    Every bond keeps a single virtual index, on both of its ends, and the
+    others are set to zero.  The bond dimension, labels, flows and blocks are
+    unchanged, so the result is a valid ``max_D`` pair at Schmidt rank 1, and
+    the gates build all of the entanglement.
+
+    **Why (#869).**  From ``ipeps()``'s maximally random start the engine
+    converges to the product state at ``D >= 4`` and stays there.  Measured,
+    D=4 seed 0, rotated Heisenberg, dt=0.05: the collapsed site factorises
+    as Neel (x) V (phys x virtual ``sigma_2/sigma_1`` = 0.009), and the bond
+    spectrum ``[1, 0.61, 0.48, 0.36]`` belongs to V alone -- loop
+    correlations in the virtual legs, which BP gauging cannot remove.  One
+    gate adds the directions ``eps * s`` with ``eps = 0.025``, which truncation
+    to D=4 discards.  That fixed point is stable for dt <= 0.3 and unstable
+    for dt >= 0.4.  A rank-1 start has no V to trap the run.  Measured over
+    seeds 0-3 at D=4 (800 steps, dt=0.05): this start reaches -0.667011 to
+    -0.667012 on all four with no BP warning; damping the subleading
+    directions by 0.3 failed on seed 1 (-0.658878, 796 warnings), and 60
+    warm-up steps at dt=0.5 collapsed on seed 2.
+
+    **Which index.**  Not index 0: on ``heisenberg_u1sz_init_pair`` every leg
+    has charge 0 at index 0 and the physical charges are +-1, so keeping index
+    0 everywhere leaves no allowed block and the pair is exactly zero.  The
+    four indices are chosen by searching all ``D**4`` choices for the one that
+    keeps the most of the smaller of the two sites, ``min(|A_k| / |A|,
+    |B_k| / |B|)``.  On a U(1) pair with these flows, a nonzero rank-1 pair
+    has opposite physical charges on A and B, so the start is Neel and never
+    the ferromagnet, which the Heisenberg gate cannot entangle.  The search
+    reads one dense copy of each site tensor (``2 D**4`` entries).
+
+    Raises:
+        ValueError: if every choice leaves a site at zero.
+    """
+    import itertools
+
+    bonds = tuple(_BOND_ENDS)
+    dense = {
+        "A": np.abs(np.asarray(state.A.todense())),
+        "B": np.abs(np.asarray(state.B.todense())),
+    }
+    labels = {"A": state.A.labels(), "B": state.B.labels()}
+    # Every bond has one end on A, so A's leg gives its dimension.
+    a_leg = {b: leg for (site, leg), b in _BOND_OF_LEG.items() if site == "A"}
+    dims = {b: state.A.indices[labels["A"].index(a_leg[b])].dim for b in bonds}
+    norms = {s: float(np.sqrt(np.sum(dense[s] ** 2))) for s in dense}
+    if min(norms.values()) == 0.0:
+        raise ValueError("_product_start: a site tensor of the input is zero.")
+
+    def _kept(site, choice):
+        idx = []
+        for lab in labels[site]:
+            if lab in _VIRTUAL_LEGS:
+                idx.append(choice[_BOND_OF_LEG[site, lab]])
+            else:
+                idx.append(slice(None))
+        return float(np.sqrt(np.sum(dense[site][tuple(idx)] ** 2))) / norms[site]
+
+    best, best_choice = 0.0, None
+    for ks in itertools.product(*(range(dims[b]) for b in bonds)):
+        choice = dict(zip(bonds, ks))
+        score = min(_kept("A", choice), _kept("B", choice))
+        if score > best:
+            best, best_choice = score, choice
+    if best_choice is None:
+        raise ValueError(
+            "_product_start: every choice of one index per bond leaves a site "
+            "at zero, so the pair has no product-state component."
+        )
+    out = {"A": state.A, "B": state.B}
+    for (site, leg), bond in _BOND_OF_LEG.items():
+        mask = jnp.zeros(dims[bond]).at[best_choice[bond]].set(1.0)
+        out[site] = scale_bond_axis(out[site], leg, mask)
+    return _SUState.from_pair(out["A"], out["B"])
+
+
 def _bond_dims(state: _SUState) -> dict[str, int]:
     """Every virtual leg's dimension, keyed ``"<bond>@<site>.<leg>"``.
 
@@ -900,7 +977,9 @@ def _su_evolve(state: _SUState, gate: Tensor, max_D: int, steps: int) -> _SUStat
     ``test_su_evolve_collapses_from_a_maximally_random_init`` pinning what
     happens from the shipped one.  **Anything wiring this engine to a public
     entry point has to supply the starting point too** -- ``ipeps()``'s current
-    default would collapse at ``D >= 4``.
+    default would collapse at ``D >= 4``.  :func:`_product_start` is that
+    starting point: it reduces a pair to one index per bond, and from it the
+    run reaches -0.667011 to -0.667012 at ``D=4`` on seeds 0-3 (#869).
 
     ``steps`` counts **bonds**, not cycles, matching the shipped convention
     (``ipeps_simple_update.py:276``, "Number of phases to run (not cycles)"), so
