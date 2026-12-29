@@ -66,6 +66,11 @@ EXEMPT: dict[str, str] = {
         "a predicate, no sweep: returns False for recipe='1x1'; called only "
         "by python_loop_ctm_converge (which warns) and _end_of_call_layout_check"
     ),
+    "algorithms/_ctm_python_loop.py::_converge_with_layout": (
+        "the #1098 layout phase and loop shared by python_loop_ctm_converge "
+        "(which warns) and _sigma_gauged_ctm_converge (under "
+        "ctm_energy_implicit, which warns) (#1306)"
+    ),
     "algorithms/_ctm_python_loop.py::_cycle_margin_fn": (
         "a factory, no sweep (#1306): returns None for recipe='1x1' through "
         "_probe_can_certify; called by python_loop_ctm_converge (which warns) "

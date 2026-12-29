@@ -66,8 +66,9 @@ def test_the_chi8_tv_cycle_stops_and_warns_with_the_cut_margin():
 
 
 def test_the_implicit_forward_reports_its_stop_reason():
-    # Until #1306 defect 1 is fixed this forward keeps the cold layout, where
-    # the same state converges (65 sweeps): no cycle, but the reason travels.
+    # A cold start now runs the #1098 layout phase here too (#1306 part 2), so
+    # the forward reaches the same eager layout as the python loop, and the
+    # same period-2 cycle.  The reason travels through the implicit forward.
     from tenax.algorithms._ctm_energy_ad import _sigma_gauged_ctm_converge
 
     _, _, info = _sigma_gauged_ctm_converge(
@@ -86,5 +87,6 @@ def test_the_implicit_forward_reports_its_stop_reason():
         min_iter=4,
         return_info=True,
     )
-    assert info.converged
-    assert info.stop_reason == "converged"
+    assert info.layout_certified
+    assert not info.converged
+    assert info.stop_reason == "cycle"

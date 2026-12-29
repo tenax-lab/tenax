@@ -29,7 +29,9 @@ from tenax.algorithms._ctm_loop_core import (
 )
 from tenax.algorithms._ctm_projector_align import align_kwargs
 from tenax.algorithms._ctm_python_loop import (
+    _PROBE_TIE_RTOL,
     Coord,
+    _converge_with_layout,
     _cycle_margin_fn,
     _make_jit_ctm_step,
     python_loop_ctm_converge,
@@ -1155,6 +1157,8 @@ def _sigma_gauged_ctm_converge(
     return_info: bool = False,
     mixing: float = 0.0,
     anderson_depth: int = 0,
+    eager_layout_sweeps: int = 20,
+    layout_tie_rtol: float = _PROBE_TIE_RTOL,
 ):
     """CTM convergence with sigma gauge fixing for element-wise fixed point.
 
@@ -1175,6 +1179,17 @@ def _sigma_gauged_ctm_converge(
     With ``return_info=True`` the third element is instead the loop's full
     ``CTMConvergeInfo`` (sweeps incl. warmup, the loop's own ``sv_diff``,
     ``best_iteration``), so the #1059 site-1 error can report them.
+
+    **Chi layout (#1306).**  On a cold start (``env_init=None``) of a
+    symmetric state that the layout probe can read, the #1098 layout phase
+    runs first (at most ``eager_layout_sweeps`` eager sweeps) and the
+    end-of-call check after the loop, as in ``python_loop_ctm_converge``
+    (shared helper ``_converge_with_layout``).  Before #1306 this forward
+    kept the cold-init tiling: on the #1098 fixture its energy was 8.3e-5
+    (Z2, chi=8) and 6.6e-6 (U(1), chi=6) above the dense one.  A warm start
+    keeps its layout: within one optimizer step the layout is frozen (#1098
+    rulings R21/R23), and the step-boundary recheck moves it.  Dense input
+    and states the probe cannot read run as before.
     """
     # ---- validation (mirror python_loop_ctm_converge) ----
     chi_current = _validate_chi_bump_args(
@@ -1250,34 +1265,61 @@ def _sigma_gauged_ctm_converge(
         )
 
     # ---- delegate to shared helper ----
-    result = _run_ctm_loop_with_bump(
-        jit_step,
-        site_tensors,
-        envs,
-        chi_current=chi_current,
-        chi_max=chi_max,
-        bump_enabled=ctmrg_heuristic_increase_chi,
-        bump_threshold=ctmrg_heuristic_increase_chi_threshold,
-        bump_step_size=ctmrg_heuristic_increase_chi_step_size,
-        projector_method=projector_method,
-        renormalize=renormalize,
-        projector_backward=projector_backward,
-        gauge_fix_fn=_gauge_pair,
-        max_iter=max_iter - warmup,
-        min_iter=max(0, min_iter - warmup),
-        conv_tol=conv_tol,
-        conv_method=conv_method,
-        plateau_patience=plateau_patience,
-        mixing=mixing,
-        anderson_depth=anderson_depth,
-        cycle_margin_fn=_cycle_margin_fn(
+    def _run_loop(envs_start, chi_start, loop_max_iter, loop_min_iter):
+        return _run_ctm_loop_with_bump(
+            jit_step,
             site_tensors,
-            jit_step=jit_step,
-            recipe=recipe,
+            envs_start,
+            chi_current=chi_start,
+            chi_max=chi_max,
+            bump_enabled=ctmrg_heuristic_increase_chi,
+            bump_threshold=ctmrg_heuristic_increase_chi_threshold,
+            bump_step_size=ctmrg_heuristic_increase_chi_step_size,
             projector_method=projector_method,
             renormalize=renormalize,
             projector_backward=projector_backward,
-        ),
+            gauge_fix_fn=_gauge_pair,
+            max_iter=loop_max_iter,
+            min_iter=loop_min_iter,
+            conv_tol=conv_tol,
+            conv_method=conv_method,
+            plateau_patience=plateau_patience,
+            mixing=mixing,
+            anderson_depth=anderson_depth,
+            cycle_margin_fn=_cycle_margin_fn(
+                site_tensors,
+                jit_step=jit_step,
+                recipe=recipe,
+                projector_method=projector_method,
+                renormalize=renormalize,
+                projector_backward=projector_backward,
+            ),
+        )
+
+    # #1306: the #1098 layout phase on a cold start only (see docstring).
+    result, total, layout_certified = _converge_with_layout(
+        site_tensors,
+        envs,
+        env_init=env_init,
+        jit_step=jit_step,
+        gauge_pair=_gauge_pair,
+        run_loop=_run_loop,
+        neighbors=neighbors,
+        recipe=recipe,
+        device_mesh=device_mesh,
+        projector_method=projector_method,
+        renormalize=renormalize,
+        projector_backward=projector_backward,
+        ctm_chunk_size=ctm_chunk_size,
+        chi=chi_current,
+        max_iter=max_iter,
+        min_iter=min_iter,
+        warmup=warmup,
+        qr_warmup_steps=qr_warmup_steps,
+        eager_layout_sweeps=eager_layout_sweeps if env_init is None else 0,
+        layout_tie_rtol=layout_tie_rtol,
+        require_probe=True,
+        caller="_sigma_gauged_ctm_converge",
     )
     # #841: return the loop's convergence verdict instead of discarding it.
     # Callers on the implicit-AD path linearize the gauged step around
@@ -1292,13 +1334,14 @@ def _sigma_gauged_ctm_converge(
             result.final_chi,
             CTMConvergeInfo(
                 converged=result.converged,
-                iterations=warmup + result.iterations,
+                iterations=total,
                 sv_diff=result.sv_diff,
                 max_truncation_error=result.max_truncation_error,
                 max_smallest_S=result.max_smallest_S,
                 final_chi=result.final_chi,
-                best_iteration=warmup + result.best_iteration,
+                best_iteration=total - (result.iterations - result.best_iteration),
                 step_multiplier=result.step_multiplier,
+                layout_certified=layout_certified,
                 stop_reason=result.stop_reason,
             ),
         )

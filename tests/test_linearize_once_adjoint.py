@@ -503,7 +503,8 @@ def _fermionic_su_pair():
     and the forward CTM never converged, so both tests compared solvers on a
     zero environment.  Opposite occupation tilts seed the CDW (the #999 fix),
     and the pair is converted to physical tensors before the CTM.  Measured:
-    weights [0.29, 1], E = -1.1476, forward converged in 57 sweeps at chi=8.
+    weights [0.29, 1], E = -1.1476, forward converged in 57 sweeps at chi=8
+    (cold-init layout; the tests now run at chi=6, see #1306).
     """
     from tenax.algorithms._tensor_utils import scale_bond_axis
     from tenax.algorithms.fermionic_ipeps import (
@@ -533,7 +534,10 @@ def _fermionic_energy(p, H, mode, **kw):
             {(0, 0): p[0], (1, 0): p[1]},
             CHECKERBOARD_NEIGHBORS,
             H,
-            chi=8,
+            # chi=6, not 8 (#1306): since the implicit forward adapts the chi
+            # layout, chi=8 cuts a near-tied tail of this state's spectrum and
+            # the CTM has a period-2 cycle (residual 0.42); chi=6 converges.
+            chi=6,
             max_iter=200,
             conv_tol=1e-10,
             gmres_tol=1e-11,

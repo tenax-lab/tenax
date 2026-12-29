@@ -954,6 +954,7 @@ _FILE_MARKERS = {
     "test_ctm_anderson_1264.py": "core",
     "test_ctm_cycle_1306.py": "core",
     "test_ctm_cycle_fermionic_1306.py": "algorithm",
+    "test_ctm_implicit_eager_layout_1306.py": "algorithm",
     # #1136: projector alignment of the 2x2 sweep.  ``core``: the mechanism
     # (a known gauge plus tensor signs must be undone; what may and may not
     # pin a family), D=2 chi=6 envs and single sweeps, ~35s CPU.
