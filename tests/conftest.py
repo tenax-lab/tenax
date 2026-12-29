@@ -680,6 +680,9 @@ _FILE_MARKERS = {
     # microseconds, so it belongs in the required gate.
     "test_cython_lanczos_block_keys.py": "core",
     "test_dmrg3s.py": "algorithm",
+    # DMRG3S post-expansion and the block-sparse symmetric path (#1297):
+    # L=8 1-site sweeps against exact diagonalization, about a minute.
+    "test_dmrg3s_post_expansion.py": "algorithm",
     # The DMRG JIT sweeps do not drop svd_trunc_err / lanczos_tol without a
     # word (#1297).  Mocked dispatch plus two L=6 dense sweeps, seconds.
     "test_dmrg_jit_dropped_options.py": "core",

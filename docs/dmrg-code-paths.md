@@ -138,8 +138,8 @@ require them to be uniform, and route to `_dense_ops()` or
 | Sweep width          | `two_site`                     | `True`     | `False` = 1-site sweep                       |
 | Subspace expansion   | `subspace_expansion`           | `False`    | DMRG3S; 1-site only                          |
 | Mixing factor        | `mixing_factor`                | —          | DMRG3S / 1-site iDMRG perturbation           |
-| Expansion extras     | `expansion_num_extra`          | —          | extra states kept during DMRG3S              |
-| Hybrid mixing        | `hybrid_mixing`                | —          | DMRG3S hybrid schedule                       |
+| Expansion extras     | `expansion_num_extra`          | `0`        | Delta per post-expansion step (0 = chi//10)  |
+| Hybrid mixing        | `hybrid_mixing`                | `True`     | DMRG3S McCulloch post-expansion (else alpha) |
 | Target charge        | `target_charge`                | `None`     | U(1) sector for SymmetricTensor MPS          |
 | Lanczos iters        | `lanczos_max_iter`             | —          | per site eigenproblem                        |
 | Lanczos tol          | `lanczos_tol`                  | —          | Krylov residual                              |
