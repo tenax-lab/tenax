@@ -1286,6 +1286,28 @@ class iPEPSConfig:
     # *and* dropped the CTM settings, with no exception raised.
     _: KW_ONLY
 
+    #: Which simple-update engine :func:`~tenax.algorithms.ipeps.ipeps` runs
+    #: (#869).
+    #:
+    #: ``"rewrite"`` (the default) is :mod:`~tenax.algorithms.ipeps_su`: it
+    #: stores no bond spectrum, and it re-derives the gauge of each of the four
+    #: bonds with ``gauge_fix`` before every bond step.  ``"legacy"`` is the
+    #: engine of 0.9.x and before (``ipeps_simple_update``), which stores two
+    #: spectra for the four bonds and updates them in place.  It is
+    #: **deprecated**: it warns and will be removed.
+    #:
+    #: The two engines have the same ``dt -> 0`` limit, and the difference is
+    #: linear in ``dt``: at the default ``dt=0.01`` on the Heisenberg model the
+    #: rewrite's energy is higher by 2.6e-5 (D=2), 3.8e-6 (D=3) and 1.1e-5
+    #: (D=4).  Fermionic sites always run on the legacy engine, with no
+    #: warning, because the rewrite has no fermionic grading yet.
+    su_engine: Literal["rewrite", "legacy"] = "rewrite"
+
+    #: **Deprecated** (#869): use the default ``su_engine="rewrite"``, which
+    #: stores no spectrum and gauges each of the four bonds on its own, so it
+    #: can follow a dimerised state without this flag.  Setting it to ``True``
+    #: warns; it acts only with ``su_engine="legacy"``.
+    #:
     #: Track a separate Schmidt spectrum for each of the checkerboard's **four**
     #: bonds instead of one horizontal and one vertical for all four (#851).
     #:
@@ -1325,6 +1347,29 @@ class iPEPSConfig:
 
         if self.gate_order != "sequential":
             _warn_no_effect("iPEPSConfig", "gate_order")
+        if self.su_engine not in ("rewrite", "legacy"):
+            raise ValueError(
+                f"su_engine must be 'rewrite' or 'legacy', got {self.su_engine!r}"
+            )
+        if self.su_engine == "legacy":
+            warnings.warn(
+                "iPEPSConfig.su_engine='legacy' is deprecated and will be "
+                "removed: the legacy simple update stores two bond spectra for "
+                "the four bonds (#851, #869).  The default su_engine='rewrite' "
+                "has the same dt -> 0 limit.",
+                DeprecationWarning,
+                stacklevel=3,
+            )
+        if self.su_independent_bond_lambdas:
+            warnings.warn(
+                "iPEPSConfig.su_independent_bond_lambdas is deprecated and will "
+                "be removed.  The default su_engine='rewrite' stores no bond "
+                "spectrum and gauges each of the four bonds on its own, so it "
+                "needs no flag for a dimerised state; the flag acts only with "
+                "su_engine='legacy'.",
+                DeprecationWarning,
+                stacklevel=3,
+            )
         if self.gs_explicit_ad is not None:
             warnings.warn(
                 "gs_explicit_ad is deprecated; use gs_implicit_ad instead "
@@ -1583,3 +1628,21 @@ class SplitCTMEnvironment(NamedTuple):
     T3_bra: jax.Array  # (chi_I, D, chi)
     T4_ket: jax.Array  # (chi, D, chi_I)
     T4_bra: jax.Array  # (chi_I, D, chi)
+
+
+def _su_warm_start_config(**kwargs) -> iPEPSConfig:
+    """An ``iPEPSConfig`` for an optimizer's simple-update warm start.
+
+    It forwards the caller's ``su_engine`` and ``su_independent_bond_lambdas``,
+    which the caller's own config has already warned about, so their
+    deprecation warnings are not repeated here.
+    """
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore",
+            message=r"iPEPSConfig\.su_(engine|independent_bond_lambdas)",
+            category=DeprecationWarning,
+        )
+        return iPEPSConfig(**kwargs)

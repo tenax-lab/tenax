@@ -36,6 +36,7 @@ from tenax.algorithms.ipeps_simple_update import (
     _simple_update_checkerboard_sweep,
     _to_physical_pair,
 )
+from tenax.algorithms.ipeps_su import _su_evolve, _SUState
 from tenax.core import EPS
 from tenax.core.index import FlowDirection, TensorIndex
 from tenax.core.symmetry import U1Symmetry, ZnSymmetry
@@ -445,8 +446,9 @@ def _validate_initial_bond_dim(t: Tensor, name: str, D: int) -> None:
     signature and docstring gave no hint the two had to agree; raise a clear
     error at the boundary instead.
 
-    ``su_independent_bond_lambdas=True`` is exempt: it re-dimensions over a full
-    four-bond cycle and is validated by the caller only when it is off.
+    The callers that can re-dimension skip this check: the rewrite engine
+    when ``num_imaginary_steps`` is a positive multiple of four (whole cycles,
+    #897), and the legacy engine with ``su_independent_bond_lambdas=True``.
     """
     labels = t.labels()
     virt = {
@@ -464,9 +466,9 @@ def _validate_initial_bond_dim(t: Tensor, name: str, D: int) -> None:
         raise ValueError(
             f"ipeps(): initial_peps site {name} has virtual bond dimensions "
             f"{virt}, which disagree with config.max_bond_dim={D}. The default "
-            f"simple-update path cannot re-dimension a supplied state (#890) -- "
-            f"{hint}, or pass su_independent_bond_lambdas=True, which "
-            f"re-dimensions over a full bond cycle."
+            f"simple update re-dimensions a supplied state only over whole "
+            f"four-bond cycles (#890, #897) -- {hint}, or set "
+            f"num_imaginary_steps to a positive multiple of 4."
         )
 
 
@@ -516,8 +518,13 @@ def ipeps(
 
     Algorithm overview:
 
-    1. Simple update (imaginary time evolution) -- apply ``exp(-dt * H_bond)``
-       on each bond, SVD-truncate to D, update lambda matrices.
+    1. Simple update (imaginary time evolution) -- before each bond step,
+       re-derive the gauge of the four bonds (``gauge_fix``), apply
+       ``exp(-dt * H_bond)`` on the bond and SVD-truncate to D.  No bond
+       spectrum is stored between steps (:mod:`~tenax.algorithms.ipeps_su`,
+       #869).  ``config.su_engine="legacy"`` runs the deprecated engine of
+       0.9.x, which stores two spectra; fermionic states always run on it,
+       since the new one has no fermionic grading.
     2. CTM environments of the pair -- the 2x2 recipe of
        :func:`ctm_tensor_2site`, with ``config.ctm``'s ``chi``, ``max_iter``,
        ``conv_tol``, ``renormalize`` and ``min_iter``.
@@ -531,7 +538,11 @@ def ipeps(
         hamiltonian_gate: The 2-site Hamiltonian as a 4-leg tensor of shape
                           ``(d, d, d, d)`` representing H on a bond.
         initial_peps:     Tuple ``(A, B)`` of site tensors (Tensor or raw
-                          JAX arrays), or ``None`` for random initialization.
+                          JAX arrays), evolved as given, or ``None`` for the
+                          Neel product state: the pair of physical basis
+                          states with the lowest bond energy, index 0 on
+                          every virtual leg (see ``_neel_pair``); a random
+                          pair under ``su_engine="legacy"``.
         config:           iPEPSConfig.
         compute_energy:   When ``False``, return right after simple update:
                           ``(None, (A, B), None)``.  The state never depends
@@ -555,7 +566,9 @@ def ipeps(
             would drop the fermionic signs.  Use :func:`fpeps`, or pass
             ``compute_energy=False`` (the simple update is graded).
         ValueError: If a site of ``initial_peps`` has virtual bonds other than
-            ``config.max_bond_dim`` on the default simple-update path (#890).
+            ``config.max_bond_dim`` and ``num_imaginary_steps`` is not a
+            positive multiple of 4 (on the legacy engine: unless
+            ``su_independent_bond_lambdas=True``), #890.
             Also on CPU with ``compute_energy=True``, before the simple
             update, if the largest array of the energy step,
             max(D^8 d^2, chi^2 D^6, chi^2 D^2 d^2, d^4) entries for
@@ -586,11 +599,22 @@ def ipeps(
         A_raw, B_raw = initial_peps
         A = A_raw if isinstance(A_raw, Tensor) else _wrap_as_dense_tensor(A_raw)
         B = B_raw if isinstance(B_raw, Tensor) else _wrap_as_dense_tensor(B_raw)
-        # The default SU path cannot re-dimension a supplied state; validate
-        # the bonds up front rather than fail deep in the sweep (#890).
-        if not config.su_independent_bond_lambdas:
+    legacy = _runs_legacy_engine(hamiltonian_gate, initial_peps, config)
+    if initial_peps is not None:
+        # Re-dimensioning a supplied state needs whole cycles on the rewrite
+        # and independent spectra on the legacy engine; otherwise validate the
+        # bonds up front rather than fail deep in the sweep (#890).
+        steps = config.num_imaginary_steps
+        can_resize = (
+            config.su_independent_bond_lambdas
+            if legacy
+            else (steps > 0 and steps % 4 == 0)
+        )
+        if not can_resize:
             _validate_initial_bond_dim(A, "A", D)
             _validate_initial_bond_dim(B, "B", D)
+    elif not legacy:
+        A, B = _neel_pair(D, gate_dense)
     else:
         key_A, key_B = jax.random.split(jax.random.PRNGKey(0))
         A_data = jax.random.normal(key_A, (D, D, D, D, d))
@@ -626,6 +650,69 @@ def ipeps(
     # Build Trotter gate via Tensor protocol
     gate = _make_trotter_gate_tensor(hamiltonian_gate, config.dt, site_tensor=A)
 
+    if not legacy:
+        # The rewrite (#869): no stored spectrum, a fresh gauge per bond step,
+        # and the pair in absorbed form -- the form this function returns.
+        # The default start is the Neel product state (_neel_pair); a supplied
+        # pair is evolved as given, so a warm start keeps its state.
+        state = _SUState.from_pair(A, B)
+        state = _su_evolve(state, gate, D, config.num_imaginary_steps)
+        A, B = state.A, state.B
+    else:
+        A, B = _legacy_simple_update(A, B, gate, D, config)
+
+    # The state is complete here; the CTM below exists only to measure it.
+    if not compute_energy:
+        return None, (A, B), None
+
+    return _measure_pair(A, B, gate_dense, d, config)
+
+
+def _neel_pair(D: int, gate_dense: jax.Array) -> tuple[DenseTensor, DenseTensor]:
+    """The default start of the rewrite engine: the Neel product state.
+
+    ``A`` is physical basis state ``a`` and ``B`` state ``b``, with index 0 on
+    every virtual leg, at bond dimension ``D``.  ``(a, b)`` is the product of
+    basis states with the lowest bond energy ``<ab|H|ab>`` (the first one, on a
+    tie).  On the Heisenberg gate that is ``(0, d - 1)``: up and down.  On a
+    sublattice-rotated gate (``sublattice_rotate_gate``, which the 1-site
+    optimizers pass) it is ``(0, 0)``, the same physical Neel state in that
+    frame.  A fixed ``(0, d - 1)`` there is the ferromagnet, an exact eigenstate
+    the evolution never leaves: measured, E = +0.500000 after 200 steps.
+
+    Not a random pair: from a maximally random pair the rewrite collapses at
+    ``D >= 4`` to a Neel state times a virtual loop that the gauge cannot
+    remove (E = -0.5 on the Heisenberg model, #869).  Neel and not a random
+    product state, because a random product state is far from the
+    antiferromagnet, and a short run (the default ``num_imaginary_steps=100``
+    at ``dt=0.01``) ends far from it.
+    """
+    d = gate_dense.shape[0]
+    diag = jnp.real(jnp.diagonal(jnp.asarray(gate_dense).reshape(d * d, d * d)))
+    a, b = divmod(int(np.argmin(np.asarray(diag))), d)
+    A = jnp.zeros((D, D, D, D, d)).at[0, 0, 0, 0, a].set(1.0)
+    B = jnp.zeros((D, D, D, D, d)).at[0, 0, 0, 0, b].set(1.0)
+    return _wrap_as_dense_tensor(A), _wrap_as_dense_tensor(B)
+
+
+def _runs_legacy_engine(hamiltonian_gate, initial_peps, config: iPEPSConfig) -> bool:
+    """``True`` if ``ipeps()`` runs the legacy simple update.
+
+    That is when ``config.su_engine == "legacy"`` (deprecated), and always for
+    a fermionic gate or site: the rewrite has no fermionic grading, and the
+    legacy engine's bond update is graded (``_graded_bond_update``).
+    """
+    if config.su_engine == "legacy":
+        return True
+    from tenax.algorithms._ctm_graded import is_fermionic
+
+    sites = initial_peps if isinstance(initial_peps, tuple) else ()
+    return is_fermionic(hamiltonian_gate) or any(is_fermionic(t) for t in sites)
+
+
+def _legacy_simple_update(A, B, gate, D: int, config: iPEPSConfig):
+    """The legacy (0.9.x) simple update: stored spectra, Vidal form."""
+
     # Simple update iterations — cycle through all FOUR bonds of the
     # checkerboard unit cell, tracking a separate Schmidt spectrum for each.
     #
@@ -652,10 +739,11 @@ def ipeps(
     # (symmetric-gauge) tensor, with each leg's own sqrt(lambda).
     A, B = _to_physical_pair(A, B, lambdas)
 
-    # The state is complete here; the CTM below exists only to measure it.
-    if not compute_energy:
-        return None, (A, B), None
+    return A, B
 
+
+def _measure_pair(A, B, gate_dense, d: int, config: iPEPSConfig):
+    """CTM environments and energy per site of the returned pair."""
     # CTM environments (uses dense arrays): the 2x2 recipe of ctm_tensor_2site,
     # as raw CTMEnvironments in the leg order compute_energy_ctm_2site
     # contracts.  The legacy 2-site sweep it replaced in 0.9.3 gave energies
@@ -701,7 +789,7 @@ def ipeps(
             f"criterion {diff:.3g}). The returned energy is computed from that "
             f"environment{advice}",
             UserWarning,
-            stacklevel=2,
+            stacklevel=3,
         )
 
     # Compute energy
