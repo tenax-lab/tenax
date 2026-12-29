@@ -127,6 +127,10 @@ def test_the_default_start_is_the_neel_product_state(D, monkeypatch):
     state = _captured_start(monkeypatch, heisenberg_gate(), max_bond_dim=D)
     np.testing.assert_allclose(_phys_of_start(state.A, D), _expected_phys(0))
     np.testing.assert_allclose(_phys_of_start(state.B, D), _expected_phys(1))
+    # Every physical state is present, so a conserved quantity (total Sz)
+    # cannot trap the run in the start's sector.
+    for t in (state.A, state.B):
+        assert np.all(_phys_of_start(t, D) > 0)
 
 
 def test_legacy_engine_is_deprecated_and_still_runs(monkeypatch):
