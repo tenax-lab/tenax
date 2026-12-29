@@ -122,7 +122,7 @@ H_bond = (
 config = iPEPSConfig(
     max_bond_dim=2,
     num_imaginary_steps=200,
-    dt=0.05,  # dt=0.01 is still at -0.649916 after 200 steps
+    dt=0.05,  # dt=0.01 is still at -0.649874 after 200 steps
     ctm=CTMConfig(chi=10, max_iter=50),
 )
 
@@ -249,8 +249,16 @@ The checkerboard has **four** inequivalent bonds — `A.r<->B.l`, `B.r<->A.l`,
 before every bond step, so it can follow a state that breaks the AB↔BA
 symmetry (a dimerised or valence-bond phase) with no option.
 
-With `initial_peps=None` the run starts from the Néel product state: `A` is
-physical state 0 and `B` physical state `d - 1`, index 0 on every virtual leg.
+With `initial_peps=None` the run starts from a Néel-like product state, index
+0 on every virtual leg. `A` is mostly physical basis state `a` and `B` mostly
+`b`, where `(a, b)` is the pair with the lowest bond energy ⟨ab|H|ab⟩ among the
+pairs the bond Hamiltonian can move. On `heisenberg_gate()` that is up and
+down; on a sublattice-rotated gate it is the same physical state in that frame.
+The fully polarised pair of `xxz_gate(delta <= 0)` is excluded: it is an exact
+eigenstate, and imaginary time never leaves it. Each other physical state has
+weight 1e-2, so a conserved quantity such as total Sz cannot trap the run in
+the wrong sector: on the ferromagnetic `xxz_gate(delta=-2)` the run reaches
+E = −1.000000 (the polarised ground state) at 4000 steps of `dt=0.05`.
 Not a random pair: from a maximally random pair this engine converges to a
 Néel state times a virtual loop at D ≥ 4 (E = −0.5 on the Heisenberg model,
 #869). A supplied `initial_peps` is evolved as given. A supplied pair at
@@ -277,7 +285,7 @@ The two engines have the same `dt → 0` limit, and their difference is linear i
 β is higher by 2.6e-3·dt (D=2), 3.8e-4·dt (D=3) and 1.1e-3·dt (D=4): 2.6e-5,
 3.8e-6 and 1.1e-5 at `dt=0.01`. At a short β the start decides more than the
 engine: at the default 100 steps of `dt=0.01`, the new engine from the Néel
-start gives −0.6247 (D=2), −0.6254 (D=3) and −0.6261 (D=4); the legacy engine
+start gives −0.6246 (D=2), −0.6253 (D=3) and −0.6259 (D=4); the legacy engine
 from its random start gives +0.4924, −0.4503 and −0.0063.
 
 Neither engine makes the bonds inequivalent in the *Hamiltonian*: `ipeps()`

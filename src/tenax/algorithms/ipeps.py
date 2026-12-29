@@ -467,8 +467,10 @@ def _validate_initial_bond_dim(t: Tensor, name: str, D: int) -> None:
             f"ipeps(): initial_peps site {name} has virtual bond dimensions "
             f"{virt}, which disagree with config.max_bond_dim={D}. The default "
             f"simple update re-dimensions a supplied state only over whole "
-            f"four-bond cycles (#890, #897) -- {hint}, or set "
-            f"num_imaginary_steps to a positive multiple of 4."
+            f"four-bond cycles, and only if each bond's first SVD can reach "
+            f"max_bond_dim: d times the product of a site's other three "
+            f"virtual dims must be at least max_bond_dim (#890, #897) -- "
+            f"{hint}, or set num_imaginary_steps to a positive multiple of 4."
         )
 
 
@@ -539,10 +541,11 @@ def ipeps(
                           ``(d, d, d, d)`` representing H on a bond.
         initial_peps:     Tuple ``(A, B)`` of site tensors (Tensor or raw
                           JAX arrays), evolved as given, or ``None`` for the
-                          Neel product state: the pair of physical basis
-                          states with the lowest bond energy, index 0 on
-                          every virtual leg (see ``_neel_pair``); a random
-                          pair under ``su_engine="legacy"``.
+                          Neel-like product state: the lowest-energy pair of
+                          physical basis states that the bond Hamiltonian
+                          can move, plus 1e-2 of every other physical state,
+                          index 0 on every virtual leg (see ``_neel_pair``);
+                          a random pair under ``su_engine="legacy"``.
         config:           iPEPSConfig.
         compute_energy:   When ``False``, return right after simple update:
                           ``(None, (A, B), None)``.  The state never depends
@@ -608,7 +611,12 @@ def ipeps(
         can_resize = (
             config.su_independent_bond_lambdas
             if legacy
-            else (steps > 0 and steps % 4 == 0)
+            else (
+                steps > 0
+                and steps % 4 == 0
+                and _bonds_can_reach(A, D)
+                and _bonds_can_reach(B, D)
+            )
         )
         if not can_resize:
             _validate_initial_bond_dim(A, "A", D)
@@ -668,31 +676,77 @@ def ipeps(
     return _measure_pair(A, B, gate_dense, d, config)
 
 
-def _neel_pair(D: int, gate_dense: jax.Array) -> tuple[DenseTensor, DenseTensor]:
-    """The default start of the rewrite engine: the Neel product state.
+#: Weight of each other physical state in the default start (``_neel_pair``).
+_NEEL_PERTURBATION = 1e-2
 
-    ``A`` is physical basis state ``a`` and ``B`` state ``b``, with index 0 on
-    every virtual leg, at bond dimension ``D``.  ``(a, b)`` is the product of
-    basis states with the lowest bond energy ``<ab|H|ab>`` (the first one, on a
-    tie).  On the Heisenberg gate that is ``(0, d - 1)``: up and down.  On a
-    sublattice-rotated gate (``sublattice_rotate_gate``, which the 1-site
-    optimizers pass) it is ``(0, 0)``, the same physical Neel state in that
-    frame.  A fixed ``(0, d - 1)`` there is the ferromagnet, an exact eigenstate
-    the evolution never leaves: measured, E = +0.500000 after 200 steps.
+
+def _neel_pair(D: int, gate_dense: jax.Array) -> tuple[DenseTensor, DenseTensor]:
+    """The default start of the rewrite engine: a Neel-like product state.
+
+    ``A`` is mostly physical basis state ``a`` and ``B`` mostly state ``b``,
+    with index 0 on every virtual leg, at bond dimension ``D``.  Each other
+    physical state has weight ``_NEEL_PERTURBATION`` (1e-2).
+
+    ``(a, b)`` is the product of basis states with the lowest bond energy
+    ``<ab|H|ab>`` (the first one, on a tie) **among those the bond Hamiltonian
+    can move**, i.e. ``|ab>`` is not an exact eigenvector of ``H``.  Only if no
+    such pair exists (a diagonal ``H``, where the classical minimum is exact)
+    is the minimum taken over all pairs.
+
+    - On ``heisenberg_gate()`` this is ``(0, d - 1)``: up and down.
+    - On a sublattice-rotated gate (``sublattice_rotate_gate``, which the
+      1-site optimizers pass) it is ``(0, 0)``, the same physical Neel state
+      in that frame.  A fixed ``(0, d - 1)`` there is the ferromagnet, an exact
+      eigenstate: measured, E = +0.500000 after 200 steps.
+    - On ``xxz_gate(delta)`` with ``delta <= 0`` the fully polarised pair has
+      the lowest (or a tied) diagonal energy, but it is an exact eigenstate of
+      every bond gate, so imaginary time never leaves it (measured: E = 0 at
+      ``delta=0``, -0.25 at ``delta=-0.5``; #1314 review).  It is excluded.
+
+    The perturbation gives the start an overlap with every sector of a
+    conserved quantity, e.g. total ``S^z``, so the evolution is not trapped in
+    the sector of ``(a, b)`` when the ground state lies in another one (the
+    ferromagnetic ``xxz_gate(delta < -1)``).
 
     Not a random pair: from a maximally random pair the rewrite collapses at
     ``D >= 4`` to a Neel state times a virtual loop that the gauge cannot
-    remove (E = -0.5 on the Heisenberg model, #869).  Neel and not a random
-    product state, because a random product state is far from the
-    antiferromagnet, and a short run (the default ``num_imaginary_steps=100``
-    at ``dt=0.01``) ends far from it.
+    remove (E = -0.5 on the Heisenberg model, #869).  Not a random product
+    state either: it is far from the ground state, and a short run (the
+    default ``num_imaginary_steps=100`` at ``dt=0.01``) ends far from it.
     """
     d = gate_dense.shape[0]
-    diag = jnp.real(jnp.diagonal(jnp.asarray(gate_dense).reshape(d * d, d * d)))
-    a, b = divmod(int(np.argmin(np.asarray(diag))), d)
-    A = jnp.zeros((D, D, D, D, d)).at[0, 0, 0, 0, a].set(1.0)
-    B = jnp.zeros((D, D, D, D, d)).at[0, 0, 0, 0, b].set(1.0)
-    return _wrap_as_dense_tensor(A), _wrap_as_dense_tensor(B)
+    H = np.asarray(gate_dense).reshape(d * d, d * d)
+    diag = np.real(np.diagonal(H))
+    off = np.linalg.norm(H - np.diag(np.diagonal(H)), axis=0)
+    movable = off > 1e-12 * max(float(np.max(np.abs(H))), 1e-300)
+    candidates = np.flatnonzero(movable) if movable.any() else np.arange(d * d)
+    a, b = divmod(int(candidates[np.argmin(diag[candidates])]), d)
+
+    def site(k: int) -> DenseTensor:
+        phys = np.full(d, _NEEL_PERTURBATION)
+        phys[k] = 1.0
+        t = jnp.zeros((D, D, D, D, d)).at[0, 0, 0, 0, :].set(jnp.asarray(phys))
+        return _wrap_as_dense_tensor(t)
+
+    return site(a), site(b)
+
+
+def _bonds_can_reach(t: Tensor, D: int) -> bool:
+    """``True`` if every bond SVD of a first cycle can give ``D`` values.
+
+    A bond step splits the pair across one bond, and the SVD has at most
+    ``d * (product of the site's other three virtual dims)`` values on each
+    side.  A pair grown from small bonds (D=1 with ``d=2`` to ``max_D=3``)
+    cannot reach ``max_D`` on its first bond, and ``_su_evolve`` would raise
+    at step 0 (#1314 review).  Read from the starting dims; later steps of the
+    cycle only see more.
+    """
+    labels = t.labels()
+    dims = {leg: int(t.indices[labels.index(leg)].dim) for leg in ("u", "d", "l", "r")}
+    d = int(t.indices[labels.index("phys")].dim)
+    return all(
+        d * math.prod(v for k, v in dims.items() if k != leg) >= D for leg in dims
+    )
 
 
 def _runs_legacy_engine(hamiltonian_gate, initial_peps, config: iPEPSConfig) -> bool:

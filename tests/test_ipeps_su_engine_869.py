@@ -89,10 +89,7 @@ def test_a_supplied_pair_is_evolved_as_given(monkeypatch):
         )
 
 
-@pytest.mark.parametrize("D", [2, 3])
-def test_the_default_start_is_the_neel_product_state(D, monkeypatch):
-    """What reaches ``_su_evolve`` from ``initial_peps=None`` is A = up and
-    B = down, index 0 on every virtual leg."""
+def _captured_start(monkeypatch, gate, **cfg):
     seen = {}
     real = ip._su_evolve
 
@@ -101,13 +98,35 @@ def test_the_default_start_is_the_neel_product_state(D, monkeypatch):
         return real(state, *a, **k)
 
     monkeypatch.setattr(ip, "_su_evolve", capture)
-    ipeps(heisenberg_gate(), None, _cfg(max_bond_dim=D), compute_energy=False)
-    for t, phys in ((seen["state"].A, 0), (seen["state"].B, 1)):  # up, down
-        assert t.labels() == ("u", "d", "l", "r", "phys")
-        a = np.asarray(t.todense())
-        want = np.zeros((D, D, D, D, 2))
-        want[0, 0, 0, 0, phys] = 1.0
-        np.testing.assert_allclose(a / np.linalg.norm(a), want, atol=1e-14)
+    ipeps(gate, None, _cfg(**cfg), compute_energy=False)
+    return seen["state"]
+
+
+def _phys_of_start(t, D):
+    """The physical vector of a start site, checking it is index 0 on every
+    virtual leg and zero elsewhere."""
+    assert t.labels() == ("u", "d", "l", "r", "phys")
+    a = np.asarray(t.todense())
+    rest = a.copy()
+    rest[0, 0, 0, 0, :] = 0.0
+    assert a.shape[:4] == (D, D, D, D) and not np.any(rest)
+    v = a[0, 0, 0, 0, :]
+    return v / np.max(np.abs(v))
+
+
+def _expected_phys(k, d=2):
+    v = np.full(d, ip._NEEL_PERTURBATION)
+    v[k] = 1.0
+    return v
+
+
+@pytest.mark.parametrize("D", [2, 3])
+def test_the_default_start_is_the_neel_product_state(D, monkeypatch):
+    """From ``initial_peps=None``: A mostly up, B mostly down, index 0 on
+    every virtual leg, each other physical state at the perturbation."""
+    state = _captured_start(monkeypatch, heisenberg_gate(), max_bond_dim=D)
+    np.testing.assert_allclose(_phys_of_start(state.A, D), _expected_phys(0))
+    np.testing.assert_allclose(_phys_of_start(state.B, D), _expected_phys(1))
 
 
 def test_legacy_engine_is_deprecated_and_still_runs(monkeypatch):
@@ -180,16 +199,48 @@ def test_a_rotated_gate_starts_from_its_own_neel_state(monkeypatch):
     leaves (E = +0.5): the start reads the frame from the gate."""
     from tenax import sublattice_rotate_gate
 
-    seen = {}
-    real = ip._su_evolve
-
-    def capture(state, *a, **k):
-        seen["state"] = state
-        return real(state, *a, **k)
-
-    monkeypatch.setattr(ip, "_su_evolve", capture)
     H = sublattice_rotate_gate(heisenberg_gate())
-    ipeps(H, None, _cfg(), compute_energy=False)
-    for t in (seen["state"].A, seen["state"].B):
-        a = np.asarray(t.todense())
-        assert abs(a[0, 0, 0, 0, 0]) > 0 and np.count_nonzero(a) == 1
+    state = _captured_start(monkeypatch, H)
+    np.testing.assert_allclose(_phys_of_start(state.A, 2), _expected_phys(0))
+    np.testing.assert_allclose(_phys_of_start(state.B, 2), _expected_phys(0))
+
+
+@pytest.mark.parametrize("delta", [0.0, -0.5])
+def test_an_exact_eigenstate_is_not_the_start(delta, monkeypatch):
+    """Codex on #1314 (P1): on ``xxz_gate(delta <= 0)`` the polarised pair has
+    the lowest (or a tied) diagonal energy, but it is an eigenstate of every
+    bond gate, so the run stayed there (E = 0 at delta=0).  The start is the
+    lowest pair the bond Hamiltonian can move: up, down."""
+    from tenax import xxz_gate
+
+    state = _captured_start(monkeypatch, xxz_gate(delta=delta))
+    np.testing.assert_allclose(_phys_of_start(state.A, 2), _expected_phys(0))
+    np.testing.assert_allclose(_phys_of_start(state.B, 2), _expected_phys(1))
+
+
+def test_a_diagonal_gate_starts_from_its_classical_minimum(monkeypatch):
+    """With nothing the bond Hamiltonian can move (a classical gate), the
+    minimum is taken over all pairs: the antiparallel pair of Sz Sz."""
+    Sz = np.diag([0.5, -0.5])
+    H = np.kron(Sz, Sz).reshape(2, 2, 2, 2)
+    state = _captured_start(monkeypatch, H)
+    np.testing.assert_allclose(_phys_of_start(state.A, 2), _expected_phys(0))
+    np.testing.assert_allclose(_phys_of_start(state.B, 2), _expected_phys(1))
+
+
+def test_a_resize_the_first_svd_cannot_reach_is_refused():
+    """Codex on #1314 (P2): a D=1 pair grown to max_bond_dim=3 at d=2 passed
+    the whole-cycle rule, then failed at step 0, since its first SVD has at
+    most 2 values.  It is refused up front, with the #890 message."""
+    import jax.numpy as jnp
+
+    up = jnp.zeros((1, 1, 1, 1, 2)).at[0, 0, 0, 0, 0].set(1.0)
+    dn = jnp.zeros((1, 1, 1, 1, 2)).at[0, 0, 0, 0, 1].set(1.0)
+    with pytest.raises(ValueError, match="#890"):
+        ipeps(heisenberg_gate(), (up, dn), _cfg(max_bond_dim=3), compute_energy=False)
+    # D=1 -> 2 is reachable (d * 1 = 2) and runs.
+    _, (A2, _), _ = ipeps(
+        heisenberg_gate(), (up, dn), _cfg(max_bond_dim=2), compute_energy=False
+    )
+    labels = A2.labels()
+    assert {A2.indices[labels.index(x)].dim for x in "udlr"} == {2}
