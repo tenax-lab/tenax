@@ -20,11 +20,10 @@ _GAUGES = ["phase", "bond_phase", "sigma", "qr", "none"]
 
 
 @pytest.mark.parametrize("gauge", _GAUGES)
-@pytest.mark.parametrize("fuse", [True, False])
-def test_explicit_ad_refuses_every_explicit_gauge(gauge, fuse):
+def test_explicit_ad_refuses_every_explicit_gauge(gauge):
     cfg = iPEPSConfig(
         gs_implicit_ad=False,
-        ctm=CTMConfig(chi=4, forward_gauge=gauge, fuse_virtual_legs=fuse),
+        ctm=CTMConfig(chi=4, forward_gauge=gauge),
     )
     with pytest.raises(NotImplementedError, match=f"forward_gauge='{gauge}'"):
         build_ad_ctm_config(cfg)

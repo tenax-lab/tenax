@@ -27,7 +27,6 @@ from tenax.algorithms.ipeps_config import CTMConfig, iPEPSConfig
         ({"forward_gauge": "bond_phase"}, True, "flow"),
         ({}, False, "auto"),  # explicit AD: no adjoint solve, stays frozen
         ({"forward_gauge": "phase"}, True, "auto"),  # not the measured gauge
-        ({"fuse_virtual_legs": False}, True, "auto"),  # split CTM -> "phase"
         ({"ctm_ad_mode": "root_implicit"}, True, "auto"),
         ({"projector_backward": "standard"}, True, "standard"),  # explicit wins
         ({"projector_backward": "flow"}, False, "flow"),

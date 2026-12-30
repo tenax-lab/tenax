@@ -328,7 +328,7 @@ def check_rdm(
 def _corner_spectrum(env) -> np.ndarray:
     """Normalized singular values of the environment's ``C1`` corner.
 
-    Works for both ``CTMTensorEnv`` and ``SplitCTMTensorEnv`` (both expose
+    Works for ``CTMTensorEnv`` (it exposes
     ``C1``), dense or block-sparse.  The corner is ``chi x chi``, so densifying
     it is cheap even when the rest of the environment is large -- this is not
     the ``todense()`` the symmetric-tensor guidance warns about.
@@ -351,7 +351,7 @@ def ctm_corner_rank(env, tol: float = 1e-10) -> int:
     """Numerical rank of the environment's ``C1`` corner.
 
     Args:
-        env: A ``CTMTensorEnv`` or ``SplitCTMTensorEnv``.
+        env: A ``CTMTensorEnv``.
         tol: Relative singular-value cutoff, against the largest value.
 
     Returns:
@@ -385,7 +385,7 @@ def check_ctm_env(
     convergence success (#747).
 
     Args:
-        env:     A ``CTMTensorEnv`` or ``SplitCTMTensorEnv``.
+        env:     A ``CTMTensorEnv``.
         context: Free-text label included in the message (e.g. ``"D=8 chi=384
                  split"``), so a sweep says *which* cell collapsed.
         tol:     Relative singular-value cutoff.

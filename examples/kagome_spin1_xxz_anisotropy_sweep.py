@@ -7,8 +7,7 @@ expected XY-vs-Ising trend across Δ=1.
 Bond dimension defaults to ``D=4`` (even) because the AD path's
 SVD-projector spectrum is degenerate at odd ``D`` (especially ``D=3``);
 see the odd-D warning in :func:`tenax.algorithms.pess.pess_to_kagome_supersite`.
-Pass ``--D 3`` to deliberately probe the odd-D regime; long-term fix is
-the split-CTM SVD projector tracked in #388.
+Pass ``--D 3`` to deliberately probe the odd-D regime (#388).
 
 Per-site ⟨S^z⟩ is averaged over the three sublattices ``(R_a, R_b,
 R_c)`` of the up-triangle supersite (the iPESS unit cell). At Δ=0 the

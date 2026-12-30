@@ -417,8 +417,8 @@ def _remeasure_certified(site1_ok: bool | None, env_cache: dict) -> bool:
     and the original ``best_params`` would be lost.  Uses this step's site-1
     verdict when one was written (fused implicit or explicit AD, #1084);
     otherwise the env refresh's verdict, accepting anything not positively
-    unconverged (the split paths record none).  A LOWER re-measure is accepted by the normal
-    rule regardless.
+    unconverged.  A LOWER re-measure is accepted by the normal rule
+    regardless.
     """
     if site1_ok is not None:
         return site1_ok
@@ -710,8 +710,8 @@ class _AcceptedProbeEval:
         # optimizer passes it, multisite since #1228).
         self._check_policy = self._diag and check_policy
         # Apply ``adjoint_residual_ceiling`` to the probe's backward (#1004):
-        # only where the fused engine runs, since the split CTM's backward
-        # records no residual and a stale one may sit in the diagnostics.
+        # only where the caller asks for it, since a backward that records no
+        # residual may leave a stale one in the diagnostics.
         self._check_adjoint = enabled and check_adjoint
         self._probe = None
         self._carry = None
@@ -792,7 +792,7 @@ class _AcceptedProbeEval:
             dt = _time.perf_counter() - t0
             self._probe = (alpha, trial, cfg, energy, grads, dt, diag)
         if plog is not None:
-            # The split paths write no forward diagnostics (diag stays None: n/a).
+            # A path that writes no forward diagnostics leaves diag None (n/a).
             plog.log_dphi(energy, seed_env, diag)
         return grads
 
@@ -1493,7 +1493,7 @@ def optimize_gs_ad(
     ``chi_auto_bump``, ``ctmrg_heuristic_increase_chi``, the
     ``gs_chi_schedule_steps`` and ``gs_ctm_*`` / ``gs_plateau_*``
     schedules, ``gs_stall_recovery="noise"``, ``gs_checkpoint_path``,
-    ``gs_recipe="1x1"``, ``cg_gates``, ``fuse_virtual_legs=False``, a
+    ``gs_recipe="1x1"``, ``cg_gates``, a
     ``gs_optimizer`` other than ``"lbfgs"``, ``gs_line_search=False``,
     ``ctm_mixing > 0``, ``ctm_anderson_depth > 0`` and a ``device_mesh``
     that is not ``None``.  It does
@@ -1509,7 +1509,7 @@ def optimize_gs_ad(
     ``plateau_patience``, ``probe_max_iter`` or ``probe_conv_tol``, nor the
     settings that act only through a refused setting or on another engine
     (the ``chi_auto_bump_*`` and ``ctmrg_heuristic_increase_chi_*``
-    sub-settings, ``chi_max``, ``qr_warmup_steps``, ``chi_I``,
+    sub-settings, ``chi_max``, ``qr_warmup_steps``,
     ``rel_floor`` and ``ctm_chunk_size``).  A charged C4v site with
     ``unit_cell="2site"`` and ``gs_c4v=True`` is refused.  See Path 4b in
     ``docs/guide/algorithms/ipeps_ad_paths.md``.
@@ -1569,9 +1569,7 @@ def optimize_gs_ad(
 
                           2-site fused only; refused (``ValueError``) with:
                           a unit cell other than ``"2site"``;
-                          ``gs_c4v=True``; the split CTM
-                          (``CTMConfig.fuse_virtual_legs=False``);
-                          ``chi_auto_bump``; ``ctmrg_heuristic_increase_chi``;
+                          ``gs_c4v=True``; ``chi_auto_bump``; ``ctmrg_heuristic_increase_chi``;
                           a ``chi_ramp``; a χ schedule
                           (``gs_chi_schedule_steps``); a χ that does not
                           match ``CTMConfig.chi``; the root-implicit AD
@@ -1685,24 +1683,17 @@ def optimize_gs_ad(
             "The charged C4v path (spec 2) is not wired either."
         )
 
-    # gs_recipe='1x1' is wired end-to-end only on the single-site split-CTM
-    # path (fuse_virtual_legs=False), whose forwards all thread the recipe.
-    # Every fused path packs its warm-start, line-search probe, and final
-    # evaluation through ctm_converge_kwargs, which deliberately does not
-    # forward recipe (#938): accepting '1x1' there descends a 1x1 gradient
-    # and then reports an energy measured on a 2x2 environment -- an
-    # internally inconsistent, mislabelled experiment (the same
-    # accept-then-silently-run-2x2 class #755 closed for one branch).
-    # The c4v_reference and root-implicit engines are the same class with a
-    # different mechanism: they read no recipe at all, so '1x1' would be
-    # silently ignored even with fuse_virtual_legs=False (Codex on #972).
-    # So are the non-single-site cells (Codex round 4): the 2-site split
-    # branch rejects '1x1' at loss build but its zero-step _eval_fresh path
-    # measures 2x2 without ever building the loss, and the multisite Lattice
-    # loss threads gs_recipe while its env-cache/forward evals go through
-    # ctm_converge_kwargs, which drops it. Only unit_cell='1x1' threads the
-    # recipe end to end.
-    # Refuse rather than thread: threading would make nine forwards
+    # gs_recipe='1x1' is not wired end to end on any optimize_gs_ad path (the
+    # single-site split CTM that did thread it was removed).  Every path
+    # packs its warm-start, line-search probe, and final evaluation through
+    # ctm_converge_kwargs, which deliberately does not forward recipe (#938):
+    # accepting '1x1' there descends a 1x1 gradient and then reports an
+    # energy measured on a 2x2 environment -- an internally inconsistent,
+    # mislabelled experiment (the same accept-then-silently-run-2x2 class
+    # #755 closed for one branch).  The c4v_reference and root-implicit
+    # engines read no recipe at all (Codex on #972), and the multisite
+    # Lattice loss threads gs_recipe while its env-cache/forward evals drop
+    # it.  Refuse rather than thread: threading would make nine forwards
     # genuinely non-convergent, since '1x1' reaches no fixed point (#911).
     _reject_mislabelled_1x1(config)
     _refuse_sign_free_fermionic(hamiltonian_gate, A_init, config)
@@ -1890,7 +1881,7 @@ def _drop_metric_precond_for_fermions(
     the hard-core-boson metric (#1059 finding 27).  The descent guard keeps
     it from changing the fixed point or the reported energy, but L-BFGS and
     CG can lose efficiency or fall back to steepest descent repeatedly.  The
-    split and ``cg_gates`` map_fn paths drop it the same way.
+    ``cg_gates`` map_fn path drops it the same way.
     """
     if not config.gs_metric_precond or config.gs_optimizer.lower() not in (
         "lbfgs",
@@ -1946,25 +1937,18 @@ def _reject_mislabelled_1x1(config: iPEPSConfig) -> None:
     and ran this check itself, Codex round 5 on #972). See the call site in
     ``optimize_gs_ad`` for the per-path inventory of where the recipe gets
     dropped."""
-    if config.gs_recipe == "1x1" and (
-        config.ctm.fuse_virtual_legs
-        or config.unit_cell != "1x1"
-        or _use_reference_c4v_path(config)
-        or use_root_implicit_path(config)
-    ):
+    if config.gs_recipe == "1x1":
         raise ValueError(
-            "gs_recipe='1x1' is only supported with fuse_virtual_legs=False, "
-            "unit_cell='1x1', and no ctm_ad_mode engine override (the "
-            "single-site split-CTM path). Every other configuration runs or "
-            "measures on recipe='2x2' somewhere (#938) -- fused warm-starts, "
-            "line-search probes and final evaluations, the 2-site zero-step "
-            "evaluation, and the multisite env cache all drop the recipe, "
-            "while the c4v_reference and root-implicit engines read no "
-            "recipe at all -- so a '1x1' run would mislabel a 2x2 result or "
-            "descend a gradient inconsistent with the energy it reports. Set "
-            "gs_recipe='2x2', or use the single-site split path -- and note "
-            "that recipe='1x1' is deprecated and reaches no CTM fixed point "
-            "for D > 1 (#911)."
+            "gs_recipe='1x1' is not supported by optimize_gs_ad. Every "
+            "configuration runs or measures on recipe='2x2' somewhere (#938) "
+            "-- warm-starts, line-search probes and final evaluations, the "
+            "2-site zero-step evaluation, and the multisite env cache all "
+            "drop the recipe, while the c4v_reference and root-implicit "
+            "engines read no recipe at all -- so a '1x1' run would mislabel a "
+            "2x2 result or descend a gradient inconsistent with the energy it "
+            "reports. Set gs_recipe='2x2'; recipe='1x1' is deprecated and "
+            "reaches no CTM fixed point for D > 1 (#911). (The single-site "
+            "split CTM, the one path that threaded '1x1', was removed.)"
         )
 
 
@@ -2229,15 +2213,10 @@ def _optimize_gs_ad_tensor(
     from tenax.algorithms._ctm_python_loop import python_loop_ctm_converge
     from tenax.algorithms._ctm_tensor import compute_energy_ctm_tensor
     from tenax.algorithms._ctm_tensor_convergence import SINGLE_SITE_NEIGHBORS
-    from tenax.algorithms._split_ctm_energy_ad import converge_split_env
-    from tenax.algorithms._split_ctm_tensor_energy import (
-        compute_energy_split_ctm_tensor,
-    )
     from tenax.algorithms.ad_utils import CTMRGGradientError
     from tenax.algorithms.ipeps_ad_policy import (
         ctm_converge_kwargs,
         make_ctm_energy_fn,
-        validate_split_ctm_config,
     )
 
     cg_gates = config.cg_gates
@@ -2291,44 +2270,6 @@ def _optimize_gs_ad_tensor(
 
     # Env warm-start cache — replaces flat env_leaves threading.
     _env_cache: dict[str, dict] = {}
-
-    # Split-CTM (fuse_virtual_legs=False) single-site path (#463 Phase 2).
-    # Routes the AD energy AND the forward-only CTMs (warm-start, line-search
-    # probe, final-env eval) through the split χ²·D⁴ forward so the memory win
-    # is real and the line-search φ(α)/dφ(α) stay consistent.  Only the
-    # simplest stable config is supported; reject the fused-env-coupled
-    # accelerators (bump, ramp, schedules, metric, cg) up front rather than
-    # silently feeding a SplitCTMTensorEnv to fused-only machinery.
-    use_split = not ctm_cfg.fuse_virtual_legs
-    if use_split:
-        # Shared single source of truth for the CTMConfig-level rejects
-        # (recipe + the three χ-changing knobs); see validate_split_ctm_config.
-        # ``single_site=True`` narrows the recipe to '1x1' here rather than only
-        # inside the loss (#726): with gs_num_steps=0, or a resumed checkpoint
-        # already at the final step, the loss never runs and the final
-        # ``_eval_fresh`` -> ``_split_forward`` would otherwise still return the
-        # 1x1 chi-independent energy under the default gs_recipe='2x2'.
-        validate_split_ctm_config(ctm_cfg, config.gs_recipe, single_site=True)
-        # iPEPSConfig-level rejects the shared helper can't see.
-        if _use_cg:
-            raise NotImplementedError(
-                "fuse_virtual_legs=False (split CTM) does not support cg_gates; "
-                "use fuse_virtual_legs=True."
-            )
-        if (
-            config.gs_ctm_conv_tol_schedule is not None
-            or config.gs_ctm_max_iter_schedule is not None
-            or config.gs_plateau_patience_schedule is not None
-            # gs_chi_schedule_steps (set by optimize_gs_ad_chi_schedule) drives
-            # _advance_chi_stage_if_due -> _apply_chi_bump -> pad_dense_env_chi,
-            # which assumes a fused CTMTensorEnv and crashes on a split env.
-            or config.gs_chi_schedule_steps is not None
-        ):
-            raise NotImplementedError(
-                "CTM conv_tol/max_iter/plateau and chi (gs_chi_schedule_steps / "
-                "optimize_gs_ad_chi_schedule) schedules are not supported on the "
-                "split-CTM path; use fuse_virtual_legs=True."
-            )
 
     use_explicit = not config.gs_implicit_ad
     explicit_steps = config.gs_explicit_ad_steps
@@ -2385,41 +2326,9 @@ def _optimize_gs_ad_tensor(
         energy = _ctm_energy_fn(site_tensors)
         return energy
 
-    def _split_env_seed(envs_dict):
-        """Extract the single-site SplitCTMTensorEnv seed from a cache dict."""
-        return envs_dict.get((0, 0)) if envs_dict else None
-
-    def _split_forward(A_norm, env_init=None):
-        """Forward-only gauge-fixed split-CTM converge (warm-start/probe/final).
-
-        Reads ``ctm_cfg`` live so any in-loop rebinding is honored (schedules
-        are rejected on the split path, so it is effectively static here).
-        Lands on the same fixed point the implicit-AD loss differentiates.
-        *env_init* (a ``SplitCTMTensorEnv``) warm-starts the forward; the seed
-        is gradient-free so it only speeds convergence.
-        """
-        return converge_split_env(
-            A_norm,
-            chi=ctm_cfg.chi,
-            max_iter=ctm_cfg.max_iter,
-            conv_tol=ctm_cfg.conv_tol,
-            chi_I=ctm_cfg.chi_I,
-            renormalize=ctm_cfg.renormalize,
-            min_iter=ctm_cfg.min_iter,
-            env_init=env_init,
-            recipe=config.gs_recipe,
-        )
-
     def _update_env_cache(params):
         """Re-run forward CTM (no grad) to warm-start next step."""
         A_norm = _params_to_A_norm(params)
-        if use_split:
-            # χ²·D⁴ split forward — no fused double layer is ever built.
-            # eps_T is unused (auto-bump is rejected on the split path).
-            seed = _split_env_seed(_env_cache.get("envs"))
-            _env_cache["envs"] = {(0, 0): _split_forward(A_norm, env_init=seed)}
-            _env_cache["max_truncation_error"] = 0.0
-            return
         site_tensors = {(0, 0): A_norm}
         envs, info = python_loop_ctm_converge(
             site_tensors,
@@ -2470,11 +2379,6 @@ def _optimize_gs_ad_tensor(
         config.gs_metric_precond
         and config.gs_optimizer.lower() == "lbfgs"
         and not _cg_uses_tuple_params
-        # Metric preconditioning builds its inner product from the fused
-        # CTMTensorEnv (``env_for_metric`` below); the split path stores a
-        # SplitCTMTensorEnv, so disable it there rather than feed an
-        # incompatible env to the preconditioner.
-        and not use_split
     )
     if (
         _cg_uses_tuple_params
@@ -2488,19 +2392,6 @@ def _optimize_gs_ad_tensor(
             "supply a map_fn (params are a tuple of raw site tensors, but "
             "the metric path expects tensor-like params with .todense()). "
             "Falling back to non-preconditioned L-BFGS for this run.",
-            stacklevel=3,
-        )
-    if (
-        use_split
-        and config.gs_metric_precond
-        and config.gs_optimizer.lower() in ("lbfgs", "cg")
-    ):
-        import warnings
-
-        warnings.warn(
-            "gs_metric_precond=True is not yet supported on the split-CTM path "
-            "(fuse_virtual_legs=False); the metric inner product needs the "
-            "fused CTMTensorEnv. Falling back to non-preconditioned optimization.",
             stacklevel=3,
         )
     if _use_cg and _cg_map_fn is not None:
@@ -2574,15 +2465,6 @@ def _optimize_gs_ad_tensor(
     def loss_fn_fwd(p):
         """Forward-only loss for line search — warm-starts CTM from env cache."""
         A_norm = _params_to_A_norm(p)
-        if use_split:
-            # Same gauge-fixed split forward + split energy as the AD loss, so
-            # φ(α) (this probe) and dφ/dα (the implicit-AD gradient) agree.
-            seed = _split_env_seed(_env_cache.get("envs"))
-            env = _split_forward(A_norm, env_init=seed)
-            _env_cache["envs"] = {(0, 0): env}
-            E_split = float(compute_energy_split_ctm_tensor(A_norm, env, gate))
-            _plog.log("phi", E_split, seed)
-            return E_split
         site_tensors = {(0, 0): A_norm}
         _seed_env = _env_cache.get("envs", None)
         envs, info = python_loop_ctm_converge(
@@ -2624,8 +2506,8 @@ def _optimize_gs_ad_tensor(
     _ls_eval = _AcceptedProbeEval(
         enabled=config.gs_implicit_ad,
         check_policy=True,
-        check_adjoint=not use_split,
-        explicit_verdict=not use_split,  # #1084
+        check_adjoint=True,
+        explicit_verdict=True,  # #1084
     )
     current_stage_idx = 0
     stage_start_step = 0
@@ -2647,10 +2529,10 @@ def _optimize_gs_ad_tensor(
     _hist_ctm_mult: list = []
     _hist_ctm_stationarity: list[float] = []
     # The fused forward writes ``forward_converged``, implicit or explicit
-    # AD (#1084); the split paths do not, so skip the check (and the pop)
-    # there.  Only the implicit backward records an adjoint residual (#1004).
-    _site1_check = not use_split
-    _adjoint_check = config.gs_implicit_ad and not use_split
+    # AD (#1084).  Only the implicit backward records an adjoint residual
+    # (#1004).
+    _site1_check = True
+    _adjoint_check = config.gs_implicit_ad
 
     def _restore_best_env():
         """Reset for CTMNotConvergedError: restore the best env when it is
@@ -3418,11 +3300,7 @@ def _optimize_gs_ad_tensor(
 
         # Compute search direction
         if is_cg:
-            # ``not use_split``: the metric inner product (precondition_gradient)
-            # consumes the fused CTMTensorEnv edge fields; on the split path the
-            # cache holds a SplitCTMTensorEnv, so fall back to plain CG (a
-            # warning was emitted up front).  Mirrors is_metric_lbfgs.
-            if config.gs_metric_precond and not use_c4v and not use_split:
+            if config.gs_metric_precond and not use_c4v:
                 from tenax.algorithms._metric_precond import precondition_gradient
 
                 env_for_metric = _env_cache["envs"][(0, 0)]
@@ -3928,13 +3806,6 @@ def _optimize_gs_ad_tensor(
         holding the env converged at exactly ``p``) supplied the energy.
         """
         A_t = _params_to_A_norm(p)
-        if use_split:
-            # Final env is the split fixed point used by the gradient; return
-            # the SplitCTMTensorEnv (not the fused CTMTensorEnv).  Warm-start
-            # from the passed env_init dict when available.
-            env_ = _split_forward(A_t, env_init=_split_env_seed(env_init))
-            E_ = float(compute_energy_split_ctm_tensor(A_t, env_, gate))
-            return A_t, env_, E_, "fresh"
         envs, info = python_loop_ctm_converge(
             {(0, 0): A_t},
             SINGLE_SITE_NEIGHBORS,
@@ -4302,71 +4173,6 @@ def _optimize_gs_ad_tensor_2site(
     explicit_warmup = config.gs_explicit_ad_warmup
     explicit_backward_steps = config.gs_explicit_ad_backward_steps
 
-    # Split-CTM (fuse_virtual_legs=False) 2-site path (#463 Phase 2).
-    # Routes the AD energy AND the forward-only CTMs (warm-start, line-search
-    # probe, final-env eval) through the split χ²·D⁴ forward so the memory win
-    # is real and the line-search φ(α)/dφ(α) land on the SAME fixed point the
-    # implicit-AD gradient differentiates.  The 2-site analogue of the 1-site
-    # ``use_split`` branch.  Only the simplest stable config is supported;
-    # reject the fused-env-coupled schedules up front rather than silently
-    # feeding a SplitCTMTensorEnv to fused-only machinery.
-    from tenax.algorithms._split_ctm_energy_ad import converge_split_env_2site
-    from tenax.algorithms._split_ctm_tensor_energy import (
-        compute_energy_split_ctm_tensor_2site,
-    )
-    from tenax.algorithms.ipeps_ad_policy import validate_split_ctm_config
-
-    use_split_2s = not ctm_cfg_2s.fuse_virtual_legs
-    if use_split_2s:
-        # Shared single source of truth for the CTMConfig-level rejects
-        # (recipe + the χ-changing knobs); see validate_split_ctm_config.
-        validate_split_ctm_config(ctm_cfg_2s, config.gs_recipe)
-        # iPEPSConfig-level rejects the shared helper can't see: the CTM
-        # conv_tol/max_iter/plateau and chi schedules drive fused-only
-        # env-padding machinery that crashes on a SplitCTMTensorEnv.
-        if (
-            config.gs_ctm_conv_tol_schedule is not None
-            or config.gs_ctm_max_iter_schedule is not None
-            or config.gs_plateau_patience_schedule is not None
-            or config.gs_chi_schedule_steps is not None
-        ):
-            raise NotImplementedError(
-                "CTM conv_tol/max_iter/plateau and chi (gs_chi_schedule_steps / "
-                "optimize_gs_ad_chi_schedule) schedules are not supported on the "
-                "split-CTM path; use fuse_virtual_legs=True."
-            )
-
-    def _split_forward_2s(site_tensors, envs_init=None):
-        """Forward-only gauge-fixed 2-site split-CTM converge (warm-start/probe/
-        final-env).  Lands on the same fixed point the implicit-AD loss
-        differentiates so the line-search φ(α)/dφ(α) stay consistent.
-
-        Note: the fused line-search probe honors ``probe_max_iter`` /
-        ``probe_conv_tol`` (#503) to shorten HZ φ-probes; those overrides are
-        not wired here yet, so split probes run a full converge (perf follow-up,
-        same gap as the 1-site split path)."""
-        return converge_split_env_2site(
-            site_tensors,
-            CHECKERBOARD_NEIGHBORS,
-            chi=ctm_cfg_2s.chi,
-            max_iter=ctm_cfg_2s.max_iter,
-            conv_tol=ctm_cfg_2s.conv_tol,
-            chi_I=ctm_cfg_2s.chi_I,
-            renormalize=ctm_cfg_2s.renormalize,
-            min_iter=ctm_cfg_2s.min_iter,
-            envs_init=envs_init,
-        )
-
-    def _forward_energy_2s(A_norm, B_norm, envs):
-        """Forward-only 2-site energy on the accepted envs; split or fused."""
-        if use_split_2s:
-            return compute_energy_split_ctm_tensor_2site(
-                A_norm, B_norm, envs[(0, 0)], envs[(1, 0)], gate, d_phys
-            )
-        return compute_energy_ctm_tensor_2site(
-            A_norm, B_norm, envs[(0, 0)], envs[(1, 0)], gate, d_phys
-        )
-
     # Env warm-start cache — replaces flat env_leaves threading.
     _env_cache_2s: dict[str, dict] = {}
 
@@ -4375,10 +4181,6 @@ def _optimize_gs_ad_tensor_2site(
             raise ValueError(
                 f"envs_init keys {sorted(envs_init.keys())} must match the "
                 f"2-site cell {sorted(CHECKERBOARD_NEIGHBORS.keys())}"
-            )
-        if use_split_2s:
-            raise ValueError(
-                "envs_init: the split CTM is not supported; use fuse_virtual_legs=True"
             )
         if (
             ctm_cfg_2s.chi_auto_bump
@@ -4506,16 +4308,6 @@ def _optimize_gs_ad_tensor_2site(
             A_norm = A_p * (1.0 / (A_p.norm() + 1e-10))
             B_norm = B_p * (1.0 / (B_p.norm() + 1e-10))
         site_tensors = {(0, 0): A_norm, (1, 0): B_norm}
-        if use_split_2s:
-            # χ²·D⁴ split forward — no fused double layer is ever built.
-            # Schedules/bump are rejected on the split path, so the ε_T /
-            # smallest-S trigger fields are unused; set them to 0.0.
-            _env_cache_2s["envs"] = _split_forward_2s(
-                site_tensors, _env_cache_2s.get("envs", None)
-            )
-            _env_cache_2s["max_truncation_error"] = 0.0
-            _env_cache_2s["max_smallest_S"] = 0.0
-            return
         envs, info = python_loop_ctm_converge(
             site_tensors,
             CHECKERBOARD_NEIGHBORS,
@@ -4548,7 +4340,6 @@ def _optimize_gs_ad_tensor_2site(
     _recheck_on = (
         envs_init is not None
         and config.gs_layout_recheck
-        and not use_split_2s
         and bool(_chi_layout(envs_init))
     )
 
@@ -4601,27 +4392,8 @@ def _optimize_gs_ad_tensor_2site(
 
     params = c4v_coeffs if use_c4v else (A, B)
     is_metric_lbfgs = (
-        config.gs_metric_precond
-        and config.gs_optimizer.lower() == "lbfgs"
-        # Metric preconditioning builds its inner product from the fused
-        # CTMTensorEnv; the split path stores a SplitCTMTensorEnv, so disable
-        # it there rather than feed an incompatible env to the preconditioner.
-        # Mirrors the 1-site split guard.
-        and not use_split_2s
+        config.gs_metric_precond and config.gs_optimizer.lower() == "lbfgs"
     )
-    if (
-        use_split_2s
-        and config.gs_metric_precond
-        and config.gs_optimizer.lower() in ("lbfgs", "cg")
-    ):
-        import warnings
-
-        warnings.warn(
-            "gs_metric_precond=True is not yet supported on the split-CTM path "
-            "(fuse_virtual_legs=False); the metric inner product needs the "
-            "fused CTMTensorEnv. Falling back to non-preconditioned optimization.",
-            stacklevel=3,
-        )
     optimizer = None if is_metric_lbfgs else _build_optimizer(config)
     opt_state = optimizer.init(params) if optimizer is not None else None
     use_ls = _use_line_search(config)
@@ -4662,8 +4434,8 @@ def _optimize_gs_ad_tensor_2site(
     _ls_eval = _AcceptedProbeEval(
         enabled=config.gs_implicit_ad,
         check_policy=True,
-        check_adjoint=not use_split_2s,
-        explicit_verdict=not use_split_2s,  # #1084
+        check_adjoint=True,
+        explicit_verdict=True,  # #1084
     )
     current_stage_idx = 0
     stage_start_step = 0
@@ -4743,11 +4515,10 @@ def _optimize_gs_ad_tensor_2site(
     # 1-based steps whose re-check found a different layout but was not acted
     # on (unconverged or uncertified, R10).  Visibility only.
     _layout_recheck_uncertified: list[int] = []
-    # The implicit-AD fused forward writes ``forward_converged``; the split
-    # and explicit-AD paths do not, so skip the check (and the pop) there.
-    # As in the 1-site loop: fused implicit or explicit AD (#1084).
-    _site1_check_2s = not use_split_2s
-    _adjoint_check_2s = config.gs_implicit_ad and not use_split_2s
+    # As in the 1-site loop: the fused forward writes ``forward_converged``,
+    # implicit or explicit AD (#1084).
+    _site1_check_2s = True
+    _adjoint_check_2s = config.gs_implicit_ad
 
     # CTM conv_tol schedule (shared helper with 1-site optimizer)
     _conv_tol_schedule_2s = config.gs_ctm_conv_tol_schedule
@@ -4804,15 +4575,6 @@ def _optimize_gs_ad_tensor_2site(
             A_norm = A_p * (1.0 / (A_p.norm() + 1e-10))
             B_norm = B_p * (1.0 / (B_p.norm() + 1e-10))
         site_tensors = {(0, 0): A_norm, (1, 0): B_norm}
-        if use_split_2s:
-            # Same gauge-fixed split forward + split energy as the AD loss, so
-            # φ(α) (this probe) and dφ/dα (the implicit-AD gradient) agree.
-            _seed_split = _env_cache_2s.get("envs", None)
-            envs = _split_forward_2s(site_tensors, _seed_split)
-            _env_cache_2s["envs"] = envs
-            E_split = float(_forward_energy_2s(A_norm, B_norm, envs))
-            _plog.log("phi", E_split, _seed_split)
-            return E_split
         _seed_env = _env_cache_2s.get("envs", None)
         envs, info = python_loop_ctm_converge(
             site_tensors,
@@ -5662,12 +5424,7 @@ def _optimize_gs_ad_tensor_2site(
 
             # Compute search direction
             if is_cg:
-                # ``not use_split_2s``: the multisite metric inner product
-                # consumes the fused CTMTensorEnv edge fields; on the split
-                # path the cache holds a SplitCTMTensorEnv, so fall back to
-                # plain CG (a warning was emitted up front).  Mirrors the
-                # 1-site guard and is_metric_lbfgs.
-                if config.gs_metric_precond and not use_c4v and not use_split_2s:
+                if config.gs_metric_precond and not use_c4v:
                     from tenax.algorithms._metric_precond import (
                         precondition_gradient_multisite,
                     )
@@ -6285,12 +6042,6 @@ def _optimize_gs_ad_tensor_2site(
             else:
                 A_t, B_t = _normalize_params(p)
             st = {(0, 0): A_t, (1, 0): B_t}
-            if use_split_2s:
-                # Final env is the split fixed point used by the gradient;
-                # return the SplitCTMTensorEnv dict (not the fused envs).
-                envs = _split_forward_2s(st, env_init)
-                E_ = float(_forward_energy_2s(A_t, B_t, envs))
-                return A_t, B_t, envs, E_, "fresh"
             envs, info = python_loop_ctm_converge(
                 st,
                 CHECKERBOARD_NEIGHBORS,
@@ -6605,13 +6356,11 @@ def _optimize_gs_ad_multisite(
     prev_grad_flat: jnp.ndarray | None = None
     stall_count = 0
     # HZ dφ evaluation carried into the next step (see _AcceptedProbeEval).
-    # #1004: the residual ceiling, where the fused implicit-AD engine runs
-    # (the split CTM's backward records no residual).
-    _adjoint_check = config.gs_implicit_ad and ctm_cfg.fuse_virtual_legs
-    # Site 1 of #1059 (#1228): the fused implicit-AD forward writes
-    # ``forward_converged``; the split and explicit-AD paths do not, so skip
-    # the check (and the pop) there, as on 2-site.
-    _site1_check = ctm_cfg.fuse_virtual_legs  # implicit or explicit AD (#1084)
+    # #1004: the residual ceiling, where the implicit-AD engine runs.
+    _adjoint_check = config.gs_implicit_ad
+    # Site 1 of #1059 (#1228): the fused forward writes ``forward_converged``,
+    # implicit or explicit AD (#1084), as on 2-site.
+    _site1_check = True
     # Per-step gradient-forward convergence verdicts (site 1).
     _hist_ctm_converged: list[bool] = []
     _hist_ctm_sv_diff: list[float] = []
@@ -6637,7 +6386,7 @@ def _optimize_gs_ad_multisite(
         enabled=config.gs_implicit_ad,
         check_policy=True,  # #1228
         check_adjoint=_adjoint_check,
-        explicit_verdict=ctm_cfg.fuse_virtual_legs,  # #1084
+        explicit_verdict=True,  # #1084
     )
     current_stage_idx = 0
     stage_start_step = 0

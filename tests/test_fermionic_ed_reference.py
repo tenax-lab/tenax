@@ -67,10 +67,8 @@ from tenax.core.tensor import SymmetricTensor  # noqa: E402
 def _make_random_fermionic_site(D: int, d: int, seed: int) -> SymmetricTensor:
     """Random FermionParity site tensor with alternating virtual charges.
 
-    Mirrors ``tests/test_split_ctm_tensor.py::make_random_fermionic_site``
-    and ``algorithms.fermionic_ipeps._build_initial_fpeps_tensor`` so the
-    same A is used across the iPEPS code, the split-CTM tests, and these
-    reference tests.
+    Mirrors ``algorithms.fermionic_ipeps._build_initial_fpeps_tensor`` so
+    the same A is used across the iPEPS code and these reference tests.
     """
     sym = FermionParity()
     virt_charges = np.array([i % 2 for i in range(D)], dtype=np.int32)
@@ -503,9 +501,8 @@ def test_tier5_reference_energy_finite():
 
 
 # Tier 5 (contractor reference vs the infinite-lattice CTM energy, printed
-# as a baseline; it asserted only finiteness and the split CTM's fermionic
-# refusal, which test_split_ctm_tensor.py::test_fermionic_ctm_is_refused pins
-# on the same seed-70 site) was removed in the slow-bucket prune (#1149).
+# as a baseline; it asserted only finiteness and the since-removed split
+# CTM's fermionic refusal) was removed in the slow-bucket prune (#1149).
 
 
 # ============================================================ #

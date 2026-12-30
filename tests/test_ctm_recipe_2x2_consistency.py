@@ -30,7 +30,7 @@ from tenax.algorithms._ctm_tensor_convergence import (
     make_neighbors,
 )
 from tenax.algorithms.ipeps import heisenberg_gate
-from tests.test_split_ctm_fuse_flag import _make_site
+from tests._dense_site import make_dense_site as _make_site
 
 
 # ``"2x2"`` only: the ``"1x1"`` cell was dropped in the 2026-10-26 test-trim

@@ -3,8 +3,7 @@
 Provides ``_compute_projector_tensor`` which computes isometric projectors
 from two grown corner tensors, with block-sparse support for SymmetricTensor.
 
-Shared by both the standard CTM (``_ctm_tensor.py``) and the split CTM
-(``_split_ctm_tensor.py``).
+Used by the CTM in ``_ctm_tensor.py``.
 
 Dense fallback audit (issue #282)
 ----------------------------------
@@ -1096,8 +1095,8 @@ def _compute_projector_tensor(
                     C1g, C4g, chi, base_charges=base_charges
                 )
                 return P, P, eps_T
-            # Mismatched fused charges (e.g. split CTM with different
-            # D-leg flows): build a unified fused index covering both
+            # Mismatched fused charges (e.g. different D-leg flows on the
+            # two corners): build a unified fused index covering both
             # corners' charge sectors, re-embed, and use block-sparse eigh.
             unified_fused_idx = _build_unified_fused_idx(
                 C1g.indices[fused_pos], C4g.indices[fused_pos]

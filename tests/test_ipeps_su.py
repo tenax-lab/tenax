@@ -69,6 +69,7 @@ mutations built in the test itself, so neither claim rests on argument.
 from __future__ import annotations
 
 import dataclasses
+import warnings
 
 import jax
 import jax.numpy as jnp
@@ -111,6 +112,7 @@ from tenax.algorithms.ipeps_su import (
     _BOND_ENDS,
     _SITE_LABELS,
     _check_gate_matches_ket,
+    _product_start,
     _reorder,
     _sqrt_and_inv_sqrt,
     _su_evolve,
@@ -2323,11 +2325,16 @@ _SU_DT = 0.05
 #: basin for this engine and the run never leaves it -- see
 #: :func:`test_su_evolve_collapses_from_a_maximally_random_init`, which pins it.
 #:
-#: ``0.1`` is not tuned.  Measured at ``D=4`` seed 0, 400 steps, three values
-#: spanning seven orders of magnitude in initial entanglement all land on the
-#: same answer: ``damp=0.3 -> -0.652302``, ``0.1 -> -0.652309``,
-#: ``0.01 -> -0.652310`` (Vidal reading), against ``damp=1.0 -> -0.499972``.
-#: That is a basin boundary, not a knob.
+#: ``0.1`` is inside the safe range, but the range is narrower than this note
+#: used to say.  It was measured at ``D=4`` on seed 0 only, 400 steps:
+#: ``damp=0.3 -> -0.652302``, ``0.1 -> -0.652309``, ``0.01 -> -0.652310``
+#: (Vidal reading), against ``damp=1.0 -> -0.499972``.  Re-measured over seeds
+#: 0-3, 800 steps, CTM reading (#869): ``damp`` 0, 0.01 and 0.1 reach
+#: -0.667011 to -0.667012 on all four seeds, but ``damp=0.3`` fails on seed 1
+#: (-0.658878, 796 BP warnings) and ``damp=0.5`` on seeds 1 and 2.  So the
+#: boundary depends on the seed and is close above 0.1.  ``_product_start``
+#: (``damp=0`` with the kept index searched, so it also works on a symmetric
+#: pair) is the start that has no such margin.
 _INIT_DAMP = 0.1
 
 
@@ -4408,3 +4415,101 @@ def test_from_pair_canonicalises_the_leg_order(perm):
             f"step that returned a different one each call would recompile the "
             f"traced gauge every time (see ipeps_su._reorder)"
         )
+
+
+# --------------------------------------------------------------------------- #
+# The product start (#869): the D>=4 collapse comes from the start            #
+# --------------------------------------------------------------------------- #
+
+
+def _rank_per_leg(t):
+    """Number of virtual indices with any weight, per virtual leg."""
+    a = np.abs(np.asarray(t.todense()))
+    labels = t.labels()
+    out = {}
+    for leg in ("u", "d", "l", "r"):
+        ax = labels.index(leg)
+        other = tuple(i for i in range(a.ndim) if i != ax)
+        out[leg] = int(np.sum(a.max(axis=other) > 0))
+    return out
+
+
+@pytest.mark.parametrize("kind", ["dense", "symmetric"])
+@pytest.mark.parametrize("D", [2, 3, 4])
+def test_product_start_keeps_one_index_per_bond(kind, D):
+    """Every virtual leg keeps exactly one index; dims, labels, flows unchanged.
+
+    The symmetric case is the reason the indices are searched, not fixed at 0:
+    index 0 of every leg of ``heisenberg_u1sz_init_pair`` has charge 0, the
+    physical charges are +-1, so keeping index 0 everywhere leaves no allowed
+    block and the pair is exactly zero (measured at D = 2, 3, 4).
+    """
+    A, B = _PAIRS[kind](D=D, seed=0)
+    start = _product_start(_SUState.from_pair(A, B))
+    for before, after in ((A, start.A), (B, start.B)):
+        assert after.labels() == before.labels()
+        assert [ix.dim for ix in after.indices] == [ix.dim for ix in before.indices]
+        assert [ix.flow for ix in after.indices] == [ix.flow for ix in before.indices]
+        assert float(after.norm()) > 0.0
+        assert set(_rank_per_leg(after).values()) == {1}, _rank_per_leg(after)
+    # The two ends of each bond keep the same index.
+    a, b = np.asarray(start.A.todense()), np.asarray(start.B.todense())
+    lab = start.A.labels()
+    keep = {}
+    for site, t in (("A", a), ("B", b)):
+        for leg in ("u", "d", "l", "r"):
+            ax = lab.index(leg)
+            other = tuple(i for i in range(t.ndim) if i != ax)
+            keep[site, leg] = int(np.argmax(np.abs(t).max(axis=other)))
+    for bond, ((si, li), (sj, lj)) in _BOND_ENDS.items():
+        assert keep[si, li] == keep[sj, lj], (bond, keep)
+
+
+def test_symmetric_product_start_is_neel():
+    """Charge conservation on rank-1 bonds forces s_A + s_B = 0 (Neel), so the
+    start cannot be the ferromagnet, an eigenstate the gate never entangles."""
+    A, B = _PAIRS["symmetric"](D=4, seed=0)
+    start = _product_start(_SUState.from_pair(A, B))
+    ph = start.A.labels().index("phys")
+
+    def _phys(t):
+        a = np.abs(np.asarray(t.todense()))
+        w = a.max(axis=tuple(i for i in range(a.ndim) if i != ph))
+        return np.asarray(t.indices[ph].charges)[w > 0]
+
+    sa, sb = _phys(start.A), _phys(start.B)
+    assert len(sa) == len(sb) == 1 and sa[0] == -sb[0], (sa, sb)
+
+
+@pytest.mark.slow
+@pytest.mark.diagnostic
+@pytest.mark.parametrize("seed", [0, 1, 2, 3])
+def test_product_start_does_not_collapse_at_D4(seed):
+    """From ``ipeps()``'s maximally random start the rewrite collapses to the
+    product state at D=4 (``test_su_evolve_collapses_from_a_maximally_random_init``).
+    Through :func:`_product_start` it does not.  Measured, 800 steps at
+    dt=0.05: -0.667011 to -0.667012 on seeds 0-3, no BP warning; a large-dt
+    warm-up collapsed on seed 2 and a damping of 0.3 failed on seed 1."""
+    state = _product_start(_random_state(4, seed))
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        state = _su_evolve(state, _su_heisenberg_gate(state), 4, 800)
+    E = _energy_of(state, _CHI[4])
+    assert E < -0.666, E
+    assert not [w for w in caught if "gauge_fix did not converge" in str(w.message)]
+
+
+@pytest.mark.parametrize("D", [2, 4])
+def test_symmetric_product_start_never_makes_a_site_dense(D, monkeypatch):
+    """Codex on #1313: the search densified both site tensors, d * D**4 entries
+    whatever the block structure.  It reads the stored blocks only."""
+    A, B = _PAIRS["symmetric"](D=D, seed=0)
+    state = _SUState.from_pair(A, B)
+
+    def _no_dense(self):
+        raise AssertionError("todense() on a SymmetricTensor in _product_start")
+
+    monkeypatch.setattr(SymmetricTensor, "todense", _no_dense)
+    start = _product_start(state)
+    monkeypatch.undo()
+    assert set(_rank_per_leg(start.A).values()) == {1}

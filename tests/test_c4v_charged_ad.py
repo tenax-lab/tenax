@@ -408,7 +408,6 @@ _REFUSED = [
         {"ctmrg_heuristic_increase_chi": True, "chi_max": 8},
         "ctmrg_heuristic_increase_chi",
     ),
-    ({}, {"fuse_virtual_legs": False}, "fuse_virtual_legs"),
     ({}, {"ctm_mixing": 0.5}, "ctm_mixing"),
     ({}, {"ctm_anderson_depth": 3}, "ctm_anderson_depth"),
     ({}, {"device_mesh": _MESH}, "device_mesh"),
@@ -991,7 +990,7 @@ def test_recipe_1x1_is_refused_on_the_charged_path():
     gs_recipe: past it, a '1x1' run would report a 2x2 energy."""
     with pytest.warns(DeprecationWarning, match="gs_recipe='1x1'"):  # #911
         config = _config(gs_recipe="1x1", gs_num_steps=0)
-    with pytest.raises(ValueError, match="gs_recipe='1x1' is only supported"):
+    with pytest.raises(ValueError, match="gs_recipe='1x1' is not supported"):
         optimize_gs_ad(GATE, _site("d2_off"), config)
 
 

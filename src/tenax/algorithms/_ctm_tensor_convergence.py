@@ -1171,12 +1171,12 @@ class CTMConvergenceInfo(NamedTuple):
     the forward-side twin of #801/#824.  ``ipeps()`` in particular returned an
     energy with no channel to report the environment's status.
 
-    Obtained by passing ``return_meta=True`` to :func:`ctm`, :func:`ctm_2site`
-    or :func:`ctm_split`.  Opt-in because all three are public API and their
+    Obtained by passing ``return_meta=True`` to :func:`ctm` or
+    :func:`ctm_2site`.  Opt-in because both are public API and their
     return arity cannot change.
 
     Every producer runs a Python loop and fills the fields with Python
-    scalars: :func:`ctm_tensor`, :func:`ctm_split`, and, since 0.9.3,
+    scalars: :func:`ctm_tensor` and, since 0.9.3,
     :func:`ctm` and :func:`ctm_2site`, which run the 2x2 recipe.  Before 0.9.3
     those two filled them with JAX arrays out of a ``lax.while_loop`` carry, so
     code that calls ``bool(...)`` / ``int(...)`` at the point of use works with
@@ -1189,15 +1189,15 @@ class CTMConvergenceInfo(NamedTuple):
         n_iter:    Sweeps actually performed, **including any QR warm-up
                    sweeps**.  Equal to ``max_iter`` exactly when ``converged``
                    is False.  Every producer -- :func:`ctm_tensor` (#920),
-                   :func:`ctm`, :func:`ctm_2site` and :func:`ctm_split` (#925)
+                   :func:`ctm` and :func:`ctm_2site` (#925)
                    -- counts the warm-up, so the invariant holds regardless of
-                   which one built the info.  All four also gate convergence
+                   which one built the info.  All three also gate convergence
                    on ``min(min_iter, max_iter)`` -- the warm-up counts toward
                    it and the cap keeps a small ``max_iter`` convergeable, so
                    ``n_iter >= min(min_iter, max_iter)`` whenever
-                   ``converged`` is True (#976).  The three ``CTMConfig``-based
-                   entry points (:func:`ctm`, :func:`ctm_2site`,
-                   :func:`ctm_split`) read ``CTMConfig.min_iter`` (default
+                   ``converged`` is True (#976).  The two ``CTMConfig``-based
+                   entry points (:func:`ctm`, :func:`ctm_2site`)
+                   read ``CTMConfig.min_iter`` (default
                    10); :func:`ctm_tensor` takes a keyword-only ``min_iter``
                    whose default, 1, keeps its plain early exit.
         diff:      Final value of the convergence criterion -- the max
@@ -1365,16 +1365,15 @@ def ctm_tensor(
                            negative one ``ValueError``, before any work;
                            :func:`ctm` passes its value here and so gets the
                            same check.  ``CTMConfig`` refuses a bad value when
-                           it is built; :func:`ctm_split` does not check a
-                           value set on the config after that.
+                           it is built.
         return_meta:       When ``True``, return a third element, a
                            :class:`CTMConvergenceInfo`,
                            saying whether the loop converged or exhausted
                            ``max_iter`` (#839).  Keyword-only and off by
                            default so the return arity of this public entry
                            point is unchanged.  This is the same type and the
-                           same flag :func:`ctm`, :func:`ctm_2site` and
-                           :func:`ctm_split` already take.
+                           same flag :func:`ctm` and :func:`ctm_2site`
+                           already take.
 
                            **Whether the returned environment is a fixed point
                            is not otherwise observable here.**  Unlike
@@ -1635,8 +1634,8 @@ def ctm_tensor(
         prev_sv = current_sv
 
     if return_meta:
-        # Python scalars, like ``ctm_split``: this loop is a Python loop, not a
-        # ``lax.while_loop`` carry.
+        # Python scalars: this loop is a Python loop, not a ``lax.while_loop``
+        # carry.
         return env, last_max_eps, CTMConvergenceInfo(converged, n_iter, diff)
     return env, last_max_eps
 

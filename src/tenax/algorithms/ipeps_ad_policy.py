@@ -50,77 +50,6 @@ def validate_ctm_for_implicit_ad(ctm_cfg: CTMConfig) -> None:
         )
 
 
-def validate_split_ctm_config(
-    ctm_cfg: CTMConfig, recipe: str, *, single_site: bool = False
-) -> None:
-    """Reject ``CTMConfig`` combinations the split-CTM path cannot honor.
-
-    The split (``fuse_virtual_legs=False``) forward is fixed-χ (single-site or
-    2-site checkerboard), so every χ-changing knob is unsupported.  Raising up
-    front beats the failure modes of letting one through: ``chi_ramp`` would be
-    *silently ignored*
-    (the split forward never reads it), and the end-of-step ``chi_auto_bump``
-    would *crash* when ``_maybe_bump_chi`` pads a ``SplitCTMTensorEnv`` with
-    the fused-only ``pad_dense_env_chi``.
-
-    Shared single source of truth for ``make_ctm_energy_fn``'s split branch and
-    the ``_optimize_gs_ad_tensor`` dispatcher so both entry points reject
-    identically.  Covers only the ``CTMConfig``-level knobs; ``cg_gates`` and
-    the ``iPEPSConfig`` schedules are guarded by the optimizer dispatcher.
-    """
-    if recipe not in ("1x1", "2x2"):
-        raise NotImplementedError(
-            "fuse_virtual_legs=False (split CTM) supports gs_recipe in "
-            f"('1x1', '2x2'); got recipe={recipe!r}."
-        )
-    # The ``single_site and recipe != "1x1"`` narrowing that used to live here
-    # is gone: #746 routed the single-site split path through the 2x2 plaquette
-    # sweep, so ``gs_recipe`` is honoured rather than rejected.  ``single_site``
-    # is kept in the signature because callers pass it and it documents which
-    # branch is being validated; both branches now accept both recipes.
-    del single_site
-    # Only an EXPLICIT ``"bond_phase"`` is refused: the ``"auto"`` default
-    # resolves to ``"phase"`` here (``resolve_forward_gauge``), which is what
-    # the split forwards effectively run anyway.
-    if ctm_cfg.forward_gauge == "bond_phase":
-        # The split forwards never read ``forward_gauge``, so accepting it
-        # would silently run a different gauge than the one requested (Codex
-        # P1 on #1057).  Split CTM is frozen (dense bosonic, experimental):
-        # refuse rather than port it.
-        raise NotImplementedError(
-            "forward_gauge='bond_phase' is not supported on the split-CTM path "
-            "(fuse_virtual_legs=False), which ignores forward_gauge; use "
-            "fuse_virtual_legs=True, or forward_gauge='phase'."
-        )
-    if ctm_cfg.adjoint_chain_rule == "joint":
-        # The split backward builds its own env and parameter VJPs and never
-        # reads the setting, so "joint" would be silently ignored (Codex P2 on
-        # #1123).  Split CTM is frozen: refuse rather than port it.  The
-        # default "auto" passes: it means "joint where supported".
-        raise NotImplementedError(
-            f"adjoint_chain_rule={ctm_cfg.adjoint_chain_rule!r} is not supported "
-            "on the split-CTM path (fuse_virtual_legs=False); use "
-            "fuse_virtual_legs=True, or adjoint_chain_rule='separate'."
-        )
-    if ctm_cfg.ctmrg_heuristic_increase_chi:
-        raise NotImplementedError(
-            "in-CTM chi auto-bump (ctmrg_heuristic_increase_chi) is not "
-            "supported on the split-CTM path; use fuse_virtual_legs=True."
-        )
-    # TODO(#512): chi_auto_bump and chi_ramp are deprecated and slated for
-    # removal next release; drop these two checks once the fields are gone.
-    if ctm_cfg.chi_auto_bump:
-        raise NotImplementedError(
-            "chi_auto_bump is not supported on the split-CTM path; "
-            "use fuse_virtual_legs=True."
-        )
-    if ctm_cfg.chi_ramp is not None:
-        raise NotImplementedError(
-            "chi_ramp is not supported on the split-CTM path; "
-            "use fuse_virtual_legs=True."
-        )
-
-
 def resolve_projector_backward(
     config: iPEPSConfig,
     *,
@@ -203,7 +132,7 @@ def build_ad_ctm_config(config: iPEPSConfig) -> CTMConfig:
     so every consumer downstream -- the energy closure, the warm-start /
     probe / final-evaluation forwards -- sees one concrete gauge:
     ``"bond_phase"`` on the fused implicit path (no ``chi_ramp``,
-    ``ctm_ad_mode=None``), ``"phase"`` on explicit AD, split CTM,
+    ``ctm_ad_mode=None``), ``"phase"`` on explicit AD,
     ``chi_ramp`` and the ``ctm_ad_mode`` engines.  An explicit value is
     returned unchanged.
 
@@ -214,8 +143,8 @@ def build_ad_ctm_config(config: iPEPSConfig) -> CTMConfig:
     """
     ctm_cfg = config.ctm
     if not config.gs_implicit_ad and ctm_cfg.forward_gauge != "auto":
-        # #1074: every explicit-AD route ends in ``ctm_energy_explicit`` or a
-        # split variant, which apply no forward gauge, and the warm-start /
+        # #1074: every explicit-AD route ends in ``ctm_energy_explicit``, which
+        # applies no forward gauge, and the warm-start /
         # probe / final forwards apply none off bond_phase
         # (``ctm_converge_kwargs``).  An explicit value would silently run the
         # same ungauged sweep as "auto", so refuse it, as "bond_phase" was
@@ -404,147 +333,16 @@ def make_ctm_energy_fn(
             and always runs the 2x2 step, so threading ``"1x1"`` here used to
             return the 2x2 answer under a ``gs_recipe="1x1"`` label — measured
             agreeing with ``2x2``+explicit to all 12 digits (#755).  A study
-            mislabelled in its own config is worse than one that fails, and
-            the 2-site split branch below already rejects for this reason.
+            mislabelled in its own config is worse than one that fails.
     """
     # Deferred to avoid pulling the CTM/AD stack at module import time.
     from tenax.algorithms._ctm_energy_ad import (
         ctm_energy_explicit,
         ctm_energy_implicit,
     )
-    from tenax.algorithms._split_ctm_energy_ad import (
-        ctm_energy_split_explicit,
-        ctm_energy_split_explicit_2site,
-        ctm_energy_split_implicit,
-        ctm_energy_split_implicit_2site,
-    )
-
-    def _split_ctm_energy_fn(site_tensors, ctm_cfg):
-        """Dispatch to the split (``fuse_virtual_legs=False``) path.
-
-        Single-site (``recipe='1x1'``) and 2-site checkerboard (``recipe='2x2'``)
-        split forwards exist (#463 Phase 2); guard unsupported combinations up
-        front.  Energy-callback handling differs by branch: the single-site
-        branch forwards ``energy_fn`` (a genuinely custom CG callback is rejected
-        downstream), while the 2-site branch always computes its own split-aware
-        energy and ignores any ``energy_fn`` (the fused default, or a custom one).
-        """
-        validate_split_ctm_config(ctm_cfg, recipe)
-        if len(site_tensors) == 2:
-            # The 2-site split forward is the genuine joint 2×2 plaquette CTM
-            # (#463 Phase 2); every 2-site split AD call hard-codes
-            # ``recipe="2x2"`` downstream.  ``recipe="1x1"`` is only wired for
-            # the single-site split path, so accept-then-silently-run-2x2 would
-            # mislabel the experiment — reject it instead of threading a recipe
-            # the 2-site kernels do not implement.
-            if recipe != "2x2":
-                raise NotImplementedError(
-                    "The 2-site split-CTM AD path only supports gs_recipe='2x2'; "
-                    f"got recipe={recipe!r}. Use unit_cell='1x1' for the '1x1' "
-                    "(single-site) split recipe."
-                )
-            # TBPTT (#506): the 2-site split explicit path always backprops
-            # through every step (``ctm_energy_split_explicit_2site`` does not
-            # thread ``backward_steps`` and swallows unknown kwargs).  Full
-            # backward — ``K is None`` or ``K == explicit_steps`` — is therefore
-            # already correct and must be allowed; only genuine truncation
-            # (``K < explicit_steps``) would be silently ignored and defeat the
-            # memory cap, so reject only that until the 2-site path implements
-            # truncation.
-            if (
-                use_explicit
-                and explicit_backward_steps is not None
-                and explicit_backward_steps < explicit_steps
-            ):
-                raise NotImplementedError(
-                    "Truncated backprop (gs_explicit_ad_backward_steps < "
-                    "gs_explicit_ad_steps / TBPTT) is not wired into the 2-site "
-                    "split explicit-AD path; set gs_explicit_ad_backward_steps to "
-                    "None or gs_explicit_ad_steps (full backward), or use the "
-                    "single-site split / fused explicit path."
-                )
-            if use_explicit:
-                return ctm_energy_split_explicit_2site(
-                    site_tensors,
-                    neighbors,
-                    gate,
-                    chi=ctm_cfg.chi,
-                    warmup_steps=explicit_warmup,
-                    backprop_steps=explicit_steps,
-                    chi_I=ctm_cfg.chi_I,
-                    renormalize=ctm_cfg.renormalize,
-                    energy_fn=None,
-                    projector_backward=ctm_cfg.projector_backward,
-                )
-            _cached = env_cache.get("envs", None)
-            envs_init = _cached if _cached else None
-            return ctm_energy_split_implicit_2site(
-                site_tensors,
-                neighbors,
-                gate,
-                chi=ctm_cfg.chi,
-                max_iter=ctm_cfg.max_iter,
-                conv_tol=ctm_cfg.conv_tol,
-                chi_I=ctm_cfg.chi_I,
-                renormalize=ctm_cfg.renormalize,
-                min_iter=ctm_cfg.min_iter,
-                energy_fn=None,
-                envs_init=envs_init,
-            )
-        # Single-site split now honours ``gs_recipe`` for real (#746).  The
-        # guard that used to sit here rejected everything but ``"1x1"``, because
-        # every single-site split entry point ran the ``1x1`` moves
-        # unconditionally and "2x2" is the *default* — so without it the default
-        # config silently produced 1x1 results.  That mattered: the 1x1
-        # corner-pair projector collapses the environment to rank-1 corners
-        # (#726, same root cause as #723), giving a chi_eff=1 mean-field
-        # boundary whose energy is bit-identical from chi=2 to chi=32.
-        #
-        # #746 routed the single-site split path (forward, explicit-AD and
-        # implicit-AD) through the 2x2 plaquette sweep on a 1-site neighbour
-        # map, so the recipe is now threaded rather than rejected.  ``"1x1"``
-        # stays reachable for regression bisection.
-        if use_explicit:
-            # The explicit split forward re-initializes internally; no
-            # env_init warm-start yet (perf follow-up).
-            return ctm_energy_split_explicit(
-                site_tensors,
-                neighbors,
-                gate,
-                chi=ctm_cfg.chi,
-                warmup_steps=explicit_warmup,
-                backprop_steps=explicit_steps,
-                backward_steps=explicit_backward_steps,
-                chi_I=ctm_cfg.chi_I,
-                renormalize=ctm_cfg.renormalize,
-                energy_fn=energy_fn,
-                recipe=recipe,
-                projector_backward=ctm_cfg.projector_backward,
-            )
-        # Warm-start the gauge-fixed forward from the cached split env (the
-        # optimizer stores a {coord: SplitCTMTensorEnv} dict).  The seed is
-        # gradient-free, so this only speeds convergence.
-        _cached = env_cache.get("envs", None)
-        split_env_init = _cached.get((0, 0)) if _cached else None
-        return ctm_energy_split_implicit(
-            site_tensors,
-            neighbors,
-            gate,
-            chi=ctm_cfg.chi,
-            max_iter=ctm_cfg.max_iter,
-            conv_tol=ctm_cfg.conv_tol,
-            chi_I=ctm_cfg.chi_I,
-            renormalize=ctm_cfg.renormalize,
-            min_iter=ctm_cfg.min_iter,
-            energy_fn=energy_fn,
-            env_init=split_env_init,
-            recipe=recipe,
-        )
 
     def _ctm_energy_fn(site_tensors):
         ctm_cfg = get_ctm_cfg()
-        if not ctm_cfg.fuse_virtual_legs:
-            return _split_ctm_energy_fn(site_tensors, ctm_cfg)
         env_init = env_cache.get("envs", None)
         # In-CTM χ-bump knobs (variPEPS §2.8.2; Issue #492) are inlined at
         # both call sites for grep-ability and type-checker visibility.
@@ -556,7 +354,7 @@ def make_ctm_energy_fn(
             # ``ctm_energy_explicit`` takes no ``forward_gauge`` and applies no
             # gauge fix, so ``bond_phase`` (a reference-aligned gauge for the
             # implicit fixed point, #841) would be silently ignored here
-            # (Codex P2 on #1057).  Refuse, as on the split path.  A backstop
+            # (Codex P2 on #1057).  Refuse.  A backstop
             # for callers that build this closure directly: under
             # ``optimize_gs_ad`` ``build_ad_ctm_config`` already refused every
             # explicit value (#1074), and the ``"auto"`` default arrives here
@@ -574,11 +372,7 @@ def make_ctm_energy_fn(
             # the 2x2 step.  Threading "1x1" here returned the 2x2 answer under
             # a ``gs_recipe="1x1"`` label — measured identical to 2x2+explicit
             # to all 12 digits, with no diagnostic — so the experiment was
-            # mislabelled in its own config.  Reject, matching the 2-site split
-            # branch above.  Scoped to the *fused* path deliberately: the split
-            # explicit path does thread ``recipe`` into
-            # ``ctm_energy_split_explicit``, and rejecting there would break a
-            # supported combination (``test_split_ctm_fuse_flag.py``).
+            # mislabelled in its own config.  Reject.
             if recipe != "2x2":
                 raise NotImplementedError(
                     "The fused explicit-AD path only supports gs_recipe='2x2'; "
@@ -587,13 +381,7 @@ def make_ctm_energy_fn(
                     "run (#755). Use gs_recipe='2x2': per #911 the '1x1' "
                     "recipe reaches no fixed point for any state with D > 1 "
                     "under any projector method, so it is deprecated and is "
-                    "not a result you want under any AD mode. If you need "
-                    "'1x1' for regression bisection specifically, and only "
-                    "for a single-site cell (unit_cell='1x1'), "
-                    "CTMConfig(fuse_virtual_legs=False) routes the split "
-                    "explicit path, which does implement it end to end -- "
-                    "the 2-site split branch rejects every recipe but '2x2', "
-                    "so that route is not available for unit_cell='2site'. "
+                    "not a result you want under any AD mode. "
                     "gs_implicit_ad=True threads '1x1' into the loss but not "
                     "into the line-search or final-evaluation forwards "
                     "(ctm_converge_kwargs drops recipe, #938), so it is not "

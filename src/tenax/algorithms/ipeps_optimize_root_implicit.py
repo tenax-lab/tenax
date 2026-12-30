@@ -88,14 +88,13 @@ def validate_root_implicit_config(config: iPEPSConfig) -> None:
     Every rejection here is a knob that would otherwise be **silently
     ignored**, because the ``*_energy_and_grad`` entry points own their CTM
     convergence and accept no warm-start environment.  Failing loudly at
-    config time is the same policy as ``validate_split_ctm_config``.
+    config time.
 
     ``gs_metric_precond`` is deliberately *not* in this list even though it is
     equally unhonourable here (the metric inner product needs a per-step
     environment).  It defaults to ``True``, so rejecting it would make
     ``ctm_ad_mode="root_implicit"`` unusable without an unrelated opt-out.  It
-    warns and falls back instead, which is exactly what the split-CTM path does
-    with the same knob for the same reason.
+    warns and falls back instead.
     """
     ctm = config.ctm
     unsupported: list[tuple[str, str]] = []
@@ -113,13 +112,6 @@ def validate_root_implicit_config(config: iPEPSConfig) -> None:
         )
     if getattr(ctm, "chi_ramp", None) is not None:
         unsupported.append(("chi_ramp", "chi is fixed for the lifetime of the solve"))
-    if not getattr(ctm, "fuse_virtual_legs", True):
-        unsupported.append(
-            (
-                "fuse_virtual_legs=False",
-                "root implicit AD is defined on the fused double layer",
-            )
-        )
     if config.gs_checkpoint_path is not None:
         unsupported.append(
             (
@@ -417,7 +409,7 @@ def optimize_gs_ad_root_implicit(
     validate_root_implicit_config(config)
     if getattr(config, "gs_metric_precond", False):
         # Default-on knob, so this warns rather than raising (see
-        # validate_root_implicit_config).  Mirrors the split-CTM fallback.
+        # validate_root_implicit_config).
         warnings.warn(
             "gs_metric_precond=True is not supported on the root-implicit AD "
             "path (ctm_ad_mode='root_implicit'): the metric inner product "

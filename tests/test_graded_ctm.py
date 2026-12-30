@@ -266,3 +266,48 @@ def test_the_asymmetric_fermionic_site_energy_matches_the_2site_path():
     E2 = float(compute_energy_ctm_tensor_2site(A, A, eA, eB, H, 2))
     assert np.isfinite(E1) and abs(E1) > 1e-3  # regime: a real energy
     np.testing.assert_allclose(E1, E2, atol=1e-8)
+
+
+def test_checkerboard_energy_equals_the_exact_patch(checkerboard_and_envs):
+    """#879: the fermionic energy ``fpeps()`` returns, against the exact patch.
+
+    The RDM test above certifies the ``_2site`` RDMs on the AB bonds.  This
+    certifies the energy itself: ``compute_energy_ctm_tensor_2site`` with the
+    t-V gate on all four bonds of the cell (the BA bonds put B at the left or
+    top site), the gate's dense convention -- the oracle applies it as the
+    bond operator ``h[P_s, P_t, p_s, p_t]``, the layout of the Fock oracle's
+    ``_H2`` -- and the 0.5 per site.  Each bond's reference is
+    ``<psi| h |psi> / <psi|psi>`` on the patch whose centre bond it is.
+    """
+    from tenax.algorithms._ctm_tensor_energy import compute_energy_ctm_tensor_2site
+    from tenax.algorithms.fermionic_ipeps import FPEPSConfig, spinless_fermion_gate
+
+    A_np, B_np, A, B, envs = checkerboard_and_envs
+    gate = spinless_fermion_gate(FPEPSConfig(D=2, t=1.0, V=0.7, mu=0.4))
+    h2 = np.asarray(gate.todense())
+    # The gate in the oracle's layout: -t on <10|H|01>, as the Fock oracle's
+    # hopping operator ``_H2`` (#1037).
+    assert h2[1, 0, 0, 1] == pytest.approx(-1.0) and h2[0, 1, 1, 0] == pytest.approx(
+        -1.0
+    )
+
+    ref = 0.0
+    for horizontal, (R, C) in ((True, (3, 4)), (False, (4, 3))):
+        s, t = centre_bond(R, C, horizontal)
+        for left, right in ((A_np, B_np), (B_np, A_np)):  # the AB and BA bond
+            pl, pr = patch(R, C, left), patch(R, C, right)
+            As = {
+                c: pl[c] if (c[0] - s[0] + c[1] - s[1]) % 2 == 0 else pr[c] for c in pl
+            }
+            norm = double_layer_value(R, C, As)
+            e = double_layer_value(R, C, As, op=((s, t), h2)) / norm
+            assert abs(e.imag) < 1e-12
+            ref += 0.5 * e.real
+    assert abs(ref) > 1e-2  # regime: a real energy, not the "~0" of #879
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)  # the non-PSD warning
+        got = float(
+            compute_energy_ctm_tensor_2site(A, B, envs[(0, 0)], envs[(1, 0)], gate, 2)
+        )
+    assert got == pytest.approx(ref, abs=1e-12)

@@ -12,16 +12,12 @@ from tenax.algorithms.ipeps import ipeps
 from tenax.algorithms.ipeps_config import (
     CTMConfig,
     CTMEnvironment,
-    SplitCTMEnvironment,
     iPEPSConfig,
 )
 from tenax.algorithms.ipeps_ctm import (
     _build_double_layer,
-    _initialize_split_ctm_env,
-    _split_env_to_standard,
     ctm,
     ctm_2site,
-    ctm_split,
 )
 from tenax.algorithms.ipeps_ctm_convergence import _ctm_via_2x2
 from tenax.algorithms.ipeps_optimize import optimize_gs_ad
@@ -31,7 +27,6 @@ from tenax.algorithms.ipeps_rdm import (
     _rdm2x1,
     compute_energy_ctm,
     compute_energy_ctm_2site,
-    compute_energy_split_ctm,
 )
 
 
@@ -1300,102 +1295,6 @@ class TestTensor2SiteSimpleUpdate:
             A, B, gate, lam_h, lam_v, D
         )
         assert abs(float(jnp.max(lam_new)) - 1.0) < 1e-6
-
-
-class TestSplitCTMRG:
-    """Tests for Split-CTMRG (Phase 3)."""
-
-    @pytest.fixture
-    def small_peps_tensor(self):
-        key = jax.random.PRNGKey(42)
-        D, d = 2, 2
-        A = jax.random.normal(key, (D, D, D, D, d))
-        return A / (jnp.linalg.norm(A) + 1e-10)
-
-    @pytest.fixture
-    def heisenberg_gate(self):
-        d = 2
-        Sz = 0.5 * jnp.array([[1.0, 0.0], [0.0, -1.0]])
-        Sp = jnp.array([[0.0, 1.0], [0.0, 0.0]])
-        Sm = jnp.array([[0.0, 0.0], [1.0, 0.0]])
-        H = jnp.kron(Sz, Sz) + 0.5 * jnp.kron(Sp, Sm) + 0.5 * jnp.kron(Sm, Sp)
-        return H.reshape(d, d, d, d)
-
-    def test_split_env_shapes(self, small_peps_tensor):
-        """All 12 tensors in SplitCTMEnvironment should have correct shapes."""
-        chi, chi_I, D = 8, 4, 2
-        env = _initialize_split_ctm_env(small_peps_tensor, chi, chi_I)
-        assert isinstance(env, SplitCTMEnvironment)
-        # Corners
-        for C in [env.C1, env.C2, env.C3, env.C4]:
-            assert C.shape == (chi, chi)
-        # Ket edges
-        for T_ket in [env.T1_ket, env.T2_ket, env.T3_ket, env.T4_ket]:
-            assert T_ket.shape == (chi, D, chi_I)
-        # Bra edges
-        for T_bra in [env.T1_bra, env.T2_bra, env.T3_bra, env.T4_bra]:
-            assert T_bra.shape == (chi_I, D, chi)
-
-    def test_split_env_to_standard(self, small_peps_tensor):
-        """Merged edges should have shape (chi, D^2, chi)."""
-        chi, chi_I, D = 8, 4, 2
-        env = _initialize_split_ctm_env(small_peps_tensor, chi, chi_I)
-        std = _split_env_to_standard(env)
-        assert isinstance(std, CTMEnvironment)
-        for T in [std.T1, std.T2, std.T3, std.T4]:
-            assert T.shape == (chi, D * D, chi)
-        for C in [std.C1, std.C2, std.C3, std.C4]:
-            assert C.shape == (chi, chi)
-
-    def test_split_ctm_converges(self, small_peps_tensor):
-        """Split-CTM should produce finite environment tensors."""
-        config = CTMConfig(chi=8, max_iter=20, chi_I=4)
-        env = ctm_split(small_peps_tensor, config)
-        assert isinstance(env, SplitCTMEnvironment)
-        for t in env:
-            assert jnp.all(jnp.isfinite(t)), "Split-CTM produced non-finite tensors"
-
-    def test_split_ctm_chi_I_equals_chi(self, small_peps_tensor):
-        """chi_I=chi should also work (no interlayer compression)."""
-        config = CTMConfig(chi=8, max_iter=20, chi_I=8)
-        env = ctm_split(small_peps_tensor, config)
-        for t in env:
-            assert jnp.all(jnp.isfinite(t))
-
-    def test_split_ctm_energy_matches_standard(
-        self, small_peps_tensor, heisenberg_gate
-    ):
-        """Split-CTM energy via split env equals energy via converted standard env.
-
-        Verifies that ``compute_energy_split_ctm`` (which converts to
-        standard internally) gives exactly the same result as manually
-        converting with ``_split_env_to_standard`` then calling
-        ``compute_energy_ctm``.  This is the key correctness invariant
-        for the split representation.
-        """
-        D, d = 2, 2
-        chi = 8
-        chi_I = chi * D  # lossless
-
-        config = CTMConfig(chi=chi, max_iter=50, chi_I=chi_I)
-        env_split = ctm_split(small_peps_tensor, config)
-
-        E_split = compute_energy_split_ctm(
-            small_peps_tensor, env_split, heisenberg_gate, d
-        )
-        assert jnp.isfinite(E_split)
-
-        # Energy via manually converted standard env must match exactly
-        std_env = _split_env_to_standard(env_split)
-        E_from_std = compute_energy_ctm(small_peps_tensor, std_env, heisenberg_gate, d)
-        assert jnp.abs(E_split - E_from_std) < 1e-12, (
-            f"Energy mismatch: split={float(E_split)}, converted={float(E_from_std)}"
-        )
-
-    def test_split_ctm_default_chi_I_none(self):
-        """CTMConfig with chi_I=None should default to chi."""
-        cfg = CTMConfig()
-        assert cfg.chi_I is None
 
 
 class TestXXZGate:

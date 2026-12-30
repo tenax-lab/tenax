@@ -339,8 +339,9 @@ class Tensor(ABC):
         (enabling contraction) but identical charges (enabling equality-based
         block matching in the contraction engine).
 
-        Used as the bra operation in split CTM to avoid the charge-mismatch
-        problem that arises with :meth:`dagger` for nontrivial U(1) charges.
+        Used as the bra operation of the CTM double layer to avoid the
+        charge-mismatch problem that arises with :meth:`dagger` for
+        nontrivial U(1) charges.
         """
         ...
 

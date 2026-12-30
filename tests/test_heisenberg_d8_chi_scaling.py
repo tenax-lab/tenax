@@ -115,16 +115,16 @@ def test_opt_out_still_excludes_busy_devices():
 def test_d8_parser_accepts_allow_non_a100():
     """The handover doc points operators at this flag; before this change the
     D=8 driver rejected it with argparse exit 2."""
-    args = d8._build_argparser().parse_args(["--path", "split", "--allow-non-a100"])
+    args = d8._build_argparser().parse_args(["--path", "dense", "--allow-non-a100"])
     assert args.allow_non_a100 is True
-    assert d8._build_argparser().parse_args(["--path", "split"]).allow_non_a100 is False
+    assert d8._build_argparser().parse_args(["--path", "dense"]).allow_non_a100 is False
 
 
 def test_allow_non_a100_flag_reaches_the_environment(monkeypatch):
     """The selector runs inside spawned workers, so the flag has to travel as
     an env var; a worker started directly with --cell never reaches main()."""
     monkeypatch.delenv("TENAX_ALLOW_NON_A100", raising=False)
-    args = d8._build_argparser().parse_args(["--path", "split", "--allow-non-a100"])
+    args = d8._build_argparser().parse_args(["--path", "dense", "--allow-non-a100"])
     assert d8._apply_device_opt_out(args) is True
     import os
 
@@ -136,7 +136,7 @@ def test_allow_non_a100_flag_reaches_the_environment(monkeypatch):
 
 def test_allow_non_a100_absent_leaves_environment_untouched(monkeypatch):
     monkeypatch.delenv("TENAX_ALLOW_NON_A100", raising=False)
-    args = d8._build_argparser().parse_args(["--path", "split"])
+    args = d8._build_argparser().parse_args(["--path", "dense"])
     assert d8._apply_device_opt_out(args) is False
     import os
 
@@ -154,26 +154,16 @@ def test_parse_nvidia_smi_skips_malformed_and_na_lines():
     assert [r[0] for r in rows] == [0, 2]  # malformed + N/A rows skipped
 
 
-def test_build_grid_both_paths_dense_rows_then_split_n1():
-    cells = d8.build_grid(
-        chi_ladder=[64, 96], device_counts=[1, 2], paths=["dense", "split"]
-    )
+def test_build_grid_dense_rows_device_major():
+    cells = d8.build_grid(chi_ladder=[64, 96], device_counts=[1, 2])
     quads = [(c.D, c.chi, c.n_devices, c.path) for c in cells]
-    # dense: device-major chi-minor over {1,2}; split: n=1 only, appended last
+    # dense: device-major chi-minor over {1,2}
     assert quads == [
         (8, 64, 1, "dense"),
         (8, 96, 1, "dense"),
         (8, 64, 2, "dense"),
         (8, 96, 2, "dense"),
-        (8, 64, 1, "split"),
-        (8, 96, 1, "split"),
     ]
-
-
-def test_build_grid_split_only_ignores_multi_device():
-    cells = d8.build_grid(chi_ladder=[128], device_counts=[1, 2], paths=["split"])
-    assert [(c.chi, c.n_devices, c.path) for c in cells] == [(128, 1, "split")]
-    assert all(c.D == 8 for c in cells)
 
 
 def test_worker_env_pins_idle_a100s_and_disables_prealloc(monkeypatch):
@@ -200,15 +190,16 @@ def test_argparser_defaults_target_the_wall():
     args = d8._build_argparser().parse_args([])
     assert args.chi_ladder == "64,96,112,128,192,256,320,384,448"
     assert args.device_counts == "1,2"
-    assert args.path == "both"
+    assert args.path == "dense"
     assert args.outdir == "runs/d8_chi_scaling"
 
 
 def test_argparser_path_choices_validated():
-    for p in ("dense", "split", "both"):
-        assert d8._build_argparser().parse_args(["--path", p]).path == p
-    with pytest.raises(SystemExit):
-        d8._build_argparser().parse_args(["--path", "bogus"])
+    assert d8._build_argparser().parse_args(["--path", "dense"]).path == "dense"
+    # The split-CTM arm was removed with the split CTM.
+    for bad in ("split", "both", "bogus"):
+        with pytest.raises(SystemExit):
+            d8._build_argparser().parse_args(["--path", bad])
 
 
 def test_smoke_args_shrink_the_run():
@@ -217,19 +208,19 @@ def test_smoke_args_shrink_the_run():
     assert args.outdir.endswith("_smoke")
     assert args.chi_ladder == "8,12"
     assert args.device_counts == "1"
-    assert args.path == "both"  # smoke still exercises both paths
+    assert args.path == "dense"
     assert args.imaginary_steps <= 20
 
 
 def test_load_or_run_scan_returns_cached_cell(tmp_path):
-    cell = d8.Cell8(D=8, chi=64, n_devices=1, path="split")
+    cell = d8.Cell8(D=8, chi=64, n_devices=1, path="dense")
     path = d8._cell_path(str(tmp_path), cell)
     d4._atomic_write_text(
-        path, '{"D": 8, "chi": 64, "n_devices": 1, "path": "split", "oom": false}'
+        path, '{"D": 8, "chi": 64, "n_devices": 1, "path": "dense", "oom": false}'
     )
     # cached file present -> no subprocess launched, returns the parsed dict
     res = d8._load_or_run_scan(cell, str(tmp_path), timeout_s=1)
-    assert res["chi"] == 64 and res["path"] == "split" and res["oom"] is False
+    assert res["chi"] == 64 and res["path"] == "dense" and res["oom"] is False
 
 
 def test_wait_for_free_a100s_gives_up_past_deadline(monkeypatch):
@@ -269,18 +260,16 @@ def test_load_or_run_scan_returns_none_and_writes_no_poison(monkeypatch, tmp_pat
     assert not pathlib.Path(d8._cell_path(str(tmp_path), cell)).exists()
 
 
-def test_cell8_has_path_and_distinct_paths_dont_collide(tmp_path):
-    dense = d8.Cell8(D=8, chi=128, n_devices=1, path="dense")
-    split = d8.Cell8(D=8, chi=128, n_devices=1, path="split")
-    assert dense.path == "dense" and split.path == "split"
-    pd = d8._cell_path(str(tmp_path), dense)
-    ps = d8._cell_path(str(tmp_path), split)
-    assert pd != ps
-    assert pd.endswith("D8_chi128_n1_dense.json")
-    assert ps.endswith("D8_chi128_n1_split.json")
+def test_cell8_path_names_the_cell_file(tmp_path):
+    n1 = d8.Cell8(D=8, chi=128, n_devices=1, path="dense")
+    n2 = d8.Cell8(D=8, chi=128, n_devices=2, path="dense")
+    p1 = d8._cell_path(str(tmp_path), n1)
+    p2 = d8._cell_path(str(tmp_path), n2)
+    assert p1 != p2
+    assert p1.endswith("D8_chi128_n1_dense.json")
 
 
-def test_aggregate8_writes_both_path_sections(tmp_path):
+def test_aggregate8_writes_the_dense_section(tmp_path):
     results = [
         {
             "D": 8,
@@ -312,26 +301,10 @@ def test_aggregate8_writes_both_path_sections(tmp_path):
             "oom": True,
             "error": "RESOURCE_EXHAUSTED",
         },
-        {
-            "D": 8,
-            "chi": 128,
-            "n_devices": 1,
-            "path": "split",
-            "E_site": -0.6005,
-            "err_vs_qmc": 0.0689,
-            "total_s": 14.2,
-            "n_sweeps": 8,
-            "ms_per_sweep": 1775.0,
-            "peak_gb": 6.59,
-            "converged": True,
-            "oom": False,
-            "error": None,
-        },
     ]
     d8._aggregate8(results, str(tmp_path))
     md = (tmp_path / "convergence.md").read_text()
-    assert "Dense" in md and "Split" in md
-    # comparison table lists the shared χ rows
+    assert "Dense" in md and "Split" not in md
     assert "128" in md
     csv_text = (tmp_path / "results.csv").read_text()
     assert "path" in csv_text.splitlines()[0]
