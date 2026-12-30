@@ -76,7 +76,7 @@ def _c4v_sweep_with_projector(
     chi: int,
     projector_method: str = "eigh",
     *,
-    align_to: Tensor | None = None,
+    canonical_gauge: bool = False,
 ) -> tuple[Tensor, Tensor, Tensor]:
     """One C4v CTM sweep (single "down" move), returning its projector too.
 
@@ -86,17 +86,16 @@ def _c4v_sweep_with_projector(
         a: Double-layer tensor with labels ``(u2, d2, l2, r2)``.
         chi: Environment bond dimension.
         projector_method: ``"eigh"`` or ``"qr"``.
-        align_to: A projector from an earlier sweep.  When given, the new
-            projector is rotated within its column span to the element of
-            its gauge orbit closest to ``align_to``
-            (:func:`_align_projector`).  Dense input only.
+        canonical_gauge: Rotate the new projector inside its column span so
+            that ``(C_new, T_new)`` is in the canonical gauge of
+            :func:`_c4v_canonical_rotation`.  Dense input only.
 
-    Without ``align_to`` the eigensolver's arbitrary column phases pass
-    into ``T``.  A converged ``(C, T)`` is then a fixed point only up to a
-    gauge transform: the diagonal ``C`` does not see it, but ``T`` changes
-    element-wise on every sweep.  Fixed-point AD needs ``f(x*) = x*``
-    element-wise, so the ``c4v_reference`` path sweeps against a fixed
-    reference projector (#1324).
+    Without ``canonical_gauge`` the eigensolver's arbitrary column basis
+    passes into ``T``.  A converged ``(C, T)`` is then a fixed point only up
+    to a gauge transform: the diagonal ``C`` does not see it, but ``T``
+    changes element-wise on every sweep.  Fixed-point AD needs
+    ``f(x*) = x*`` element-wise, so the C4v AD paths sweep in the canonical
+    gauge (#1324, #1327).
 
     Returns:
         ``(C_new, T_new, P)`` with the same label conventions; ``P`` is the
@@ -140,8 +139,6 @@ def _c4v_sweep_with_projector(
     P, _, _eps_t = _compute_projector_tensor(
         Qf, Qf, chi, projector_method
     )  # C4v eigh/qr: P_1 == P_2, second slot intentionally discarded
-    if align_to is not None:
-        P = _align_projector(P, align_to)
 
     # 4. Apply projector to edge: T_new = P† · Tg · P (paired projector
     # contraction; see _ctm_tensor_moves note for why this stays .bar())
@@ -168,6 +165,10 @@ def _c4v_sweep_with_projector(
     C_new = contract(C_half, P_col)  # (chi_new, chi_new_r)
     C_new = C_new.relabels({"chi_new": "c_a", "chi_new_r": "c_b"})
 
+    # 6. Canonical gauge: P -> P D acts as C -> D^H C D, T -> D^H T D.
+    if canonical_gauge:
+        C_new, T_new, P = _apply_canonical_gauge(C_new, T_new, P)
+
     # 7. Normalize
     C_norm = C_new.max_abs()
     C_new = C_new * (1.0 / (C_norm + 1e-15))
@@ -177,46 +178,92 @@ def _c4v_sweep_with_projector(
     return C_new, T_new, P
 
 
-_POLAR_NEWTON_STEPS = 12
+def _gauge_probe(n: int, offset: float) -> np.ndarray:
+    """A fixed, generic weight vector over the double-layer index.
 
-
-def _polar_factor(X: jax.Array) -> jax.Array:
-    """Unitary polar factor of a nonsingular square ``X`` by Newton iteration.
-
-    ``X_{k+1} = (X_k + X_k^{-H}) / 2`` converges quadratically to the unitary
-    factor ``U`` of ``X = U H``.  It is used instead of an SVD because the
-    overlaps it is applied to are near-unitary: every singular value is near
-    1, and the SVD backward divides by their differences.  The fixed step
-    count keeps it traceable; 12 steps converge to rounding from singular
-    values in [1e-2, 1e2].
+    Generic means no symmetry of ``a`` maps it to itself, so contracting
+    ``T`` with it breaks the degeneracies a virtual symmetry leaves in ``C``.
+    Deterministic, so every sweep uses the same one.
     """
-    for _ in range(_POLAR_NEWTON_STEPS):
-        X = 0.5 * (X + jnp.linalg.inv(X).conj().T)
-    return X
+    k = np.arange(n, dtype=np.float64)
+    return np.cos(1.7 * k + offset) + 0.5 * np.sin(0.9 * k * k + 2.0 * offset)
 
 
-def _align_projector(P: Tensor, P_ref: Tensor) -> Tensor:
-    """Rotate ``P`` within its column span to the gauge closest to ``P_ref``.
+# Weight of the edge probe in the gauge-fixing matrix, relative to ``C``.
+# Small, so ``K`` keeps the eigenvectors of a non-degenerate ``C`` to
+# O(eps / gap); large enough to split an exactly degenerate pair of ``C``
+# well above rounding.
+_PROBE_WEIGHT = 1e-2
 
-    ``eigh`` and the SVD fix the kept subspace but not the basis inside it:
-    a phase per column, and any rotation inside a degenerate block.  The
-    unitary polar factor ``W`` of the overlap ``P^H P_ref`` makes ``P W`` the
-    element of ``P``'s gauge orbit closest to ``P_ref``; it depends on the
-    span of ``P`` and on ``P_ref``, not on the basis the decomposition
-    returned.  Against a *fixed* reference that makes the sweep map
-    single-valued, so its fixed point holds element-wise (#1324), and it
-    covers exactly degenerate kept eigenvalues (#1327).  This is the
-    alignment ``_ctm_c4v_root_implicit._align_isometry`` uses, with a
-    Newton polar factor in place of the SVD so its backward is defined.
+
+def _c4v_canonical_rotation(c: jax.Array, t: jax.Array) -> jax.Array:
+    """The unitary ``D`` that puts a C4v ``(C, T)`` into its canonical gauge.
+
+    ``(C, T)`` and ``(D^H C D, D^H T D)`` are the same environment for any
+    unitary ``D``.  This returns the ``D`` that depends on that orbit only,
+    not on the element of it it is given: ``D(V^H C V, V^H T V) = V^H D(C, T)``
+    up to a column phase it then fixes.  A sweep that ends in this gauge
+    satisfies ``f(V x V) = f(x)`` for every gauge ``V`` of its input, so
+
+    - a converged environment is an element-wise fixed point, with no
+      reference projector: a gauge orbit that the sweep would otherwise go
+      round, such as the sign pattern of a paired ``w, -w`` corner spectrum,
+      collapses to one point (#1327);
+    - the gauge directions are in the null space of the sweep's Jacobian,
+      so the adjoint system ``(1 - J^T)`` has no unit eigenvalue from them.
+
+    Steps:
+
+    1. ``K = C + eps * Herm(sum_d p_d T[:, d, :])`` with the fixed probe
+       ``p``.  ``K`` is covariant, ``K -> V^H K V``.  The probe term
+       splits a degenerate eigenvalue of ``C`` (a ``w, w`` pair).
+    2. ``eigh(K)``, columns ordered by descending signed eigenvalue.  The
+       two members of a ``w, -w`` pair have distinct eigenvalues here, so
+       their order is fixed.
+    3. Column phases: with ``L = D^H (sum_d q_d T[:, d, :]) D`` for a second
+       probe ``q``, make ``L[0, k]`` real and positive for ``k >= 1``.  Only
+       phase *differences* enter ``D^H T D``, so column 0 keeps its phase.
     """
-    if not isinstance(P, DenseTensor) or not isinstance(P_ref, DenseTensor):
+    herm = lambda x: 0.5 * (x + x.conj().T)  # noqa: E731
+    n = t.shape[1]
+    p = jnp.asarray(_gauge_probe(n, 0.3), dtype=t.dtype)
+    q = jnp.asarray(_gauge_probe(n, 1.1), dtype=t.dtype)
+    c_h = herm(c)
+    h = herm(jnp.einsum("kdl,d->kl", t, p))
+    scale = jnp.linalg.norm(c_h) / jnp.maximum(jnp.linalg.norm(h), 1e-300)
+    k_mat = c_h + _PROBE_WEIGHT * scale * h
+    _w, v = jnp.linalg.eigh(k_mat)
+    v = v[:, ::-1]
+    lq = v.conj().T @ jnp.einsum("kdl,d->kl", t, q) @ v
+    z = lq[0, :]
+    # Fence the argument, not the result, so the VJP stays finite (#789).
+    z = jnp.where(jnp.abs(z) > 0, z, jnp.ones_like(z))
+    phase = z / jnp.abs(z)
+    phase = phase.at[0].set(jnp.ones((), dtype=phase.dtype))
+    return v * phase[None, :]
+
+
+def _apply_canonical_gauge(
+    C: Tensor, T: Tensor, P: Tensor
+) -> tuple[Tensor, Tensor, Tensor]:
+    """Rotate ``(C, T, P)`` by :func:`_c4v_canonical_rotation`."""
+    if not all(isinstance(x, DenseTensor) for x in (C, T, P)):
         raise TypeError(
-            "align_to supports dense projectors only; got "
-            f"{type(P).__name__} and {type(P_ref).__name__}."
+            "canonical_gauge supports dense tensors only; got "
+            f"{type(C).__name__}, {type(T).__name__}, {type(P).__name__}."
         )
-    p = P.todense()
-    overlap = p.conj().T @ P_ref.todense()
-    return DenseTensor(p @ _polar_factor(overlap), P.indices)
+    c = C.todense()
+    t = T.todense()
+    d = _c4v_canonical_rotation(c, t)
+    dh = d.conj().T
+    c_new = dh @ c @ d
+    t_new = jnp.einsum("ak,adb,bl->kdl", d.conj(), t, d)
+    p_new = P.todense() @ d
+    return (
+        DenseTensor(c_new, C.indices),
+        DenseTensor(t_new, T.indices),
+        DenseTensor(p_new, P.indices),
+    )
 
 
 def _c4v_to_full_env(C: Tensor, T: Tensor) -> CTMTensorEnv:
