@@ -40,6 +40,8 @@ import jax
 
 jax.config.update("jax_enable_x64", True)
 
+import jax.numpy as jnp  # noqa: E402
+
 from tenax import CTMConfig, iPEPSConfig, optimize_gs_ad  # noqa: E402
 from tenax.algorithms.ipeps import (  # noqa: E402
     heisenberg_gate,
@@ -55,8 +57,12 @@ MODES = ("default", "root_implicit")
 UNIT_CELLS = ("1x1", "2site")
 
 
-def make_case(mode: str, unit_cell: str, size: str, steps: int):
-    """The gate and config of one case; the A/B differs only in ``ctm_ad_mode``."""
+def make_case(mode: str, unit_cell: str, size: str, steps: int, dtype=jnp.float64):
+    """The gate and config of one case; the A/B differs only in ``ctm_ad_mode``.
+
+    ``dtype`` is the gate's dtype, so the benchmark registry's float32 cases
+    (Metal) run the precision they report.
+    """
     if mode not in MODES:
         raise ValueError(f"mode must be one of {MODES}, got {mode!r}")
     if unit_cell not in UNIT_CELLS:
@@ -67,7 +73,7 @@ def make_case(mode: str, unit_cell: str, size: str, steps: int):
     # raised CTMNotConvergedError at step 1.
     # The 1x1 cell needs the sublattice-rotated gate to hold the Neel state;
     # the 2-site checkerboard takes the plain gate.
-    gate = heisenberg_gate()
+    gate = heisenberg_gate(dtype=dtype)
     if unit_cell == "1x1":
         gate = sublattice_rotate_gate(gate)
     ctm = CTMConfig(

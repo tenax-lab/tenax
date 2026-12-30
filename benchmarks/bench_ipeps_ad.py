@@ -120,9 +120,13 @@ def get_benchmarks(dtype=jnp.float64) -> list[dict]:
         for unit_cell in ("1x1", "2site"):
             for size_label in _ROOT_SIZES:
 
-                def _make_root_fns(mode=mode, unit_cell=unit_cell, size=size_label):
+                def _make_root_fns(
+                    mode=mode, unit_cell=unit_cell, size=size_label, dtype=dtype
+                ):
                     def setup():
-                        gate, config = make_case(mode, unit_cell, size, steps=10)
+                        gate, config = make_case(
+                            mode, unit_cell, size, steps=10, dtype=dtype
+                        )
                         return (gate, None, config)
 
                     def run(gate, A_init, config):
