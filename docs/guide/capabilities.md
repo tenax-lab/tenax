@@ -85,7 +85,8 @@ research.
     clamp and degrades the gradient (measured 27x on one state), which is the
     opposite of the usual intuition. Its gradient accuracy is state-dependent
     and no diagnostic predicts it (#785) -- measure it with
-    `measure_gradient_error`. The `SymmetricTensor` engine
+    `measure_gradient_error`. With `gs_c4v=True` on a 1x1 cell it runs the
+    paper's C4v engine on the C4v coefficients. The `SymmetricTensor` engine
     (`"root_implicit_symmetric"`) is 1x1 only, and general lattices are refused
     with their reasons. See {doc}`algorithms/ipeps_ad_paths` Path 5.
   - Stability knobs: sigma gauge fixing (`forward_gauge="sigma"`, applied

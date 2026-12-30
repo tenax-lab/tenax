@@ -5,7 +5,9 @@ different optimizer with no signal.  They do **not** all get the same
 treatment, and the distinction is the point:
 
 * ``gs_optimizer='cg'`` and ``gs_c4v`` are **opt-in** — you only get them by
-  asking — so an unsatisfiable request is an error.
+  asking — so an unsatisfiable request is an error.  ``gs_c4v`` is
+  satisfiable on a 1x1 cell with ``ctm_ad_mode='root_implicit'``, which runs
+  the C4v engine; anywhere else it is still refused.
 * ``gs_line_search`` is effectively **default-on** (``gs_optimizer`` defaults
   to ``'lbfgs'`` and ``gs_line_search=None`` means auto-on for lbfgs/cg), so
   raising would break every existing run, including the documented Path 5
@@ -94,19 +96,39 @@ def test_cg_is_refused_rather_than_run_as_gradient_descent():
         validate_root_implicit_config(_cfg(gs_optimizer="cg"))
 
 
-def test_c4v_is_refused_rather_than_silently_unenforced():
-    """Nothing on this path projects into the C4v basis, so the first update
-    can leave the requested symmetry sector while the caller believes it is
-    constrained.
+def test_c4v_on_a_1x1_cell_selects_the_c4v_engine():
+    """``gs_c4v`` on a 1x1 cell is satisfiable: it runs the C4v engine."""
+    from tenax.algorithms.ipeps_optimize_root_implicit import root_implicit_variant
+
+    cfg = _cfg(gs_c4v=True)
+    validate_root_implicit_config(cfg)
+    assert root_implicit_variant(cfg) == "c4v"
+    assert root_implicit_variant(_cfg()) == "asym"
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"unit_cell": "2site"},
+        {"ctm": CTMConfig(chi=4, ctm_ad_mode="root_implicit_symmetric")},
+    ],
+    ids=["2site", "symmetric"],
+)
+def test_c4v_is_refused_where_no_engine_enforces_it(overrides):
+    """The multisite and symmetric engines do not project into the C4v basis,
+    so the first update could leave the requested symmetry sector while the
+    caller believes it is constrained.
     """
     with pytest.raises(NotImplementedError, match="gs_c4v"):
-        validate_root_implicit_config(_cfg(gs_c4v=True))
+        validate_root_implicit_config(_cfg(gs_c4v=True, **overrides))
 
 
 def test_the_error_still_names_every_offending_knob_at_once():
     """A caller fixing one knob at a time round-trips once per knob."""
     with pytest.raises(NotImplementedError) as exc:
-        validate_root_implicit_config(_cfg(gs_optimizer="cg", gs_c4v=True))
+        validate_root_implicit_config(
+            _cfg(gs_optimizer="cg", gs_c4v=True, unit_cell="2site")
+        )
     msg = str(exc.value)
     assert "gs_optimizer" in msg and "gs_c4v" in msg, msg
 

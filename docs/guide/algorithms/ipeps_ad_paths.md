@@ -865,7 +865,7 @@ many as Hasik's elementary tensors; whether the two span the same space was
 not checked.
 
 (root-implicit-ad)=
-### Path 5: Root Implicit AD (Opt-In; dense 1×1 and 2-site checkerboard)
+### Path 5: Root Implicit AD (Opt-In; dense 1×1, C4v 1×1 and 2-site checkerboard)
 
 Root implicit differentiation of the CTMRG fixed point, following
 Burgelman et al., [arXiv:2607.15030](https://arxiv.org/abs/2607.15030).
@@ -906,11 +906,37 @@ config = iPEPSConfig(
 )
 ```
 
-**Current scope: dense 1×1 and dense 2-site checkerboard cells; block-sparse 1×1.**
+**Current scope: dense 1×1 (asymmetric or C4v) and dense 2-site checkerboard cells; block-sparse 1×1.**
 
 - `ctm_ad_mode="root_implicit"` — the dense asymmetric engine. Takes a
   `DenseTensor`; a `SymmetricTensor` is refused and points at the mode
   below.
+- `ctm_ad_mode="root_implicit"` with **`gs_c4v=True`** on a 1×1 cell — the
+  paper's §III C4v engine (`c4v_root_implicit_energy_and_grad`). The
+  optimizer steps the coefficients in the orthonormal C4v basis, as the
+  default `gs_c4v` path does, so no update leaves the symmetric subspace;
+  the coefficient gradient is the engine's `dE/dA` projected on that basis.
+  Dense only. As on every C4v path, a Néel-ordered model needs
+  `sublattice_rotate_gate`. Against `ctm_ad_mode="c4v_reference"` on the
+  same states (`benchmarks/bench_c4v_root_implicit.py`) it matches finite
+  differences to 1e-7 and is 1.0–2.2× faster per gradient at D=2–4,
+  χ=8–36; the forward CTM dominates at the larger sizes.
+
+  ```python
+  config = iPEPSConfig(
+      max_bond_dim=2,
+      unit_cell="1x1",
+      gs_c4v=True,
+      gs_implicit_ad=True,
+      gs_num_steps=40,
+      gs_line_search=False,
+      gs_metric_precond=False,
+      ctm=CTMConfig(chi=8, max_iter=200, conv_tol=1e-10,
+                    ctm_ad_mode="root_implicit"),
+  )
+  A_opt, env, E = optimize_gs_ad(sublattice_rotate_gate(heisenberg_gate()),
+                                 None, config)
+  ```
 - `ctm_ad_mode="root_implicit_symmetric"` — the `SymmetricTensor` engine
   (#715 Phase 3), where this path's reason to exist actually pays off:
   #566 and #687 are the block-sparse SVD/eigh VJPs, and there are none
@@ -942,9 +968,10 @@ config = iPEPSConfig(
 
 - **Rejected rather than silently ignored:** `chi_auto_bump`, `chi_ramp`,
   `ctmrg_heuristic_increase_chi`,
-  `gs_checkpoint_path`, `cg_gates`, `gs_optimizer="cg"`, `gs_c4v`, and
-  `rel_floor` on any variant but dense 1×1 (only that engine takes a
-  rank-clamp override). These depend on behaviour this path does not have,
+  `gs_checkpoint_path`, `cg_gates`, `gs_optimizer="cg"`, `gs_c4v` on the
+  2-site cell or with `root_implicit_symmetric` (no engine there projects
+  into the C4v basis), and `rel_floor` on any variant but the dense
+  asymmetric 1×1 one (only that engine takes a rank-clamp override). These depend on behaviour this path does not have,
   so it refuses them instead of quietly dropping them.
 - **Warns and falls back:** `gs_metric_precond` and `gs_line_search`. Both
   are effectively default-on, so refusing them would reject this path's own
@@ -1500,13 +1527,15 @@ last differentiated sweep; see Path 1 for its converged warmup. Where a forward 
 not checked, the optimizer continues on an unconverged forward without raising
 or warning.
 
-**Root-implicit engines** (`ctm_ad_mode="root_implicit"` on `"1x1"` and
-`"2site"`, and `"root_implicit_symmetric"`) check two forwards (#1084): each
-step's gradient forward, which the engine runs itself, and the CTM behind the
-final energy. The gradient forward is checked before the engine's
-root-residual gate. Its convergence measure is the largest element-wise change
-of the normalised environment over the last sweep, not the corner singular
-values, and the message names it as such. These engines have no rollback,
+**Root-implicit engines** (`ctm_ad_mode="root_implicit"` on `"1x1"`, with or
+without `gs_c4v`, and on `"2site"`, and `"root_implicit_symmetric"`) check two
+forwards (#1084): each step's gradient forward, which the engine runs itself,
+and the CTM behind the final energy. The gradient forward is checked before
+the engine's root-residual gate. Its convergence measure is the largest
+element-wise change of the normalised environment over the last sweep, not
+the corner singular values, and the message names it as such; the C4v engine
+is the exception, and reports the change of the normalised corner singular
+values. These engines have no rollback,
 line search or warm-start cache, and they refuse `gs_checkpoint_path`, so under
 `"raise"` an unconverged forward stops the run with `CTMNotConvergedError` and
 leaves no checkpoint.
