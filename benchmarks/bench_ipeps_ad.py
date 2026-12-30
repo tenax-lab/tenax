@@ -109,4 +109,41 @@ def get_benchmarks(dtype=jnp.float64) -> list[dict]:
             }
         )
 
+    # Root-implicit AD (arXiv:2607.15030) and its default-backward twin: the
+    # same start and optimizer, differing only in ``ctm_ad_mode``.  Configs
+    # come from ``bench_root_implicit_ad.make_case``, whose own script times
+    # one step and the peak RSS per case.
+    from benchmarks.bench_root_implicit_ad import SIZES as _ROOT_SIZES
+    from benchmarks.bench_root_implicit_ad import make_case
+
+    for mode in ("default", "root_implicit"):
+        for unit_cell in ("1x1", "2site"):
+            for size_label in _ROOT_SIZES:
+
+                def _make_root_fns(mode=mode, unit_cell=unit_cell, size=size_label):
+                    def setup():
+                        gate, config = make_case(mode, unit_cell, size, steps=10)
+                        return (gate, None, config)
+
+                    def run(gate, A_init, config):
+                        return optimize_gs_ad(gate, A_init, config)
+
+                    return setup, run
+
+                setup_fn, run_fn = _make_root_fns()
+                benchmarks.append(
+                    {
+                        "name": f"ipeps_ad_ab_{mode}_{unit_cell}",
+                        "size_label": size_label,
+                        "params": {
+                            **_ROOT_SIZES[size_label],
+                            "mode": mode,
+                            "unit_cell": unit_cell,
+                            "gs_steps": 10,
+                        },
+                        "setup_fn": setup_fn,
+                        "run_fn": run_fn,
+                    }
+                )
+
     return benchmarks
