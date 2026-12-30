@@ -329,6 +329,8 @@ _FILE_MARKERS = {
     # also carries is explicitly @slow (#772).
     "test_root_implicit_wiring.py": "core",
     "test_root_implicit_forward_check_1084.py": "core",
+    # gs_c4v on the root-implicit path (C4v engine wiring); 16s / 4.
+    "test_root_implicit_c4v_wiring.py": "core",
     # #858: the adjoint solver was seeded above ``||b||``, so it could return a
     # ``lambda`` that solves ``(I - J^T)lambda = dE/denv`` *worse than
     # ``lambda = 0``* -- measured relative residuals 1.581 and 2.103.  A wrong
