@@ -62,6 +62,9 @@ def make_case(mode: str, unit_cell: str, size: str, steps: int):
     if unit_cell not in UNIT_CELLS:
         raise ValueError(f"unit_cell must be one of {UNIT_CELLS}, got {unit_cell!r}")
     p = SIZES[size]
+    # SU 200 x 0.05 and conv_tol=1e-8: from SU 100 x 0.05 at conv_tol=1e-10
+    # the default path's D=2 chi=16 CTM plateaued at sv_diff 3.4e-10 and
+    # raised CTMNotConvergedError at step 1.
     # The 1x1 cell needs the sublattice-rotated gate to hold the Neel state;
     # the 2-site checkerboard takes the plain gate.
     gate = heisenberg_gate()
@@ -70,13 +73,13 @@ def make_case(mode: str, unit_cell: str, size: str, steps: int):
     ctm = CTMConfig(
         chi=p["chi"],
         max_iter=200,
-        conv_tol=1e-10,
+        conv_tol=1e-8,
         ctm_ad_mode=None if mode == "default" else "root_implicit",
     )
     config = iPEPSConfig(
         max_bond_dim=p["D"],
         unit_cell=unit_cell,
-        num_imaginary_steps=100,
+        num_imaginary_steps=200,
         dt=0.05,
         su_init=True,
         gs_optimizer="lbfgs",

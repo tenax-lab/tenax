@@ -944,6 +944,9 @@ config = iPEPSConfig(
   could not be passed as that `op`.) A general `Lattice` (kagome, honeycomb,
   ...) is not a rectangular periodic grid and is refused rather than silently
   optimising the wrong model. `root_implicit_symmetric` stays 1×1 only.
+  On the 2-site cell the forward CTM does not converge at D=3, chi=16: the
+  element change stays near 0.5 after 200 sweeps, where the default path
+  converges on the same state (#1322).  It runs at D=2, chi=8.
 
 - **Rejected rather than silently ignored:** `chi_auto_bump`, `chi_ramp`,
   `ctmrg_heuristic_increase_chi`, `fuse_virtual_legs=False`,
@@ -1105,6 +1108,33 @@ path for speed.** Choose it when explicit back-propagation cannot produce a
 gradient at all — at `D=3, chi=4` it returns NaN for every entry while this
 path is finite and finite-difference-correct — or to avoid the block-sparse
 SVD/eigh VJP compile wall (#566, #687).
+
+**Against the default implicit backward** (Path 2), measured 2026-12-30 with
+`benchmarks/bench_root_implicit_ad.py`: Heisenberg, the same simple-update
+start (200 × 0.05) and the same optimizer for both modes (L-BFGS, no line
+search, no metric preconditioner, since this path runs neither), CTM
+`conv_tol=1e-8`, CPU, 12 cores.  "Per step" is the steady cost of one L-BFGS
+step, with compilation, the simple update and the first CTM taken out.
+
+| cell | D, chi | default per step | root implicit per step | ratio | peak RSS (default / root) |
+|------|--------|------------------|------------------------|-------|---------------------------|
+| 1×1 | 2, 8 | 0.24 s | 6.4 s | 26× | 1.2 / 2.4 GB |
+| 1×1 | 2, 16 | 0.67 s | 7.9 s | 12× | 1.4 / 2.5 GB |
+| 1×1 | 3, 16 | 1.87 s | 6.6 s | 3.5× | 1.8 / 3.0 GB |
+| 2-site | 2, 8 | 0.24 s | 35.5 s | 145× | 1.8 / 5.4 GB |
+| 2-site | 3, 16 | 11.0 s | does not converge (#1322) | — | 2.4 / — |
+
+After 11 steps the two modes reach the same energy: −0.66023109 at D=2 on
+both cells, and 1.2e-5 apart at D=3 on 1×1.  On 1×1 the root-implicit step
+cost is nearly flat in D and chi here (6.4 to 7.9 s), so the ratio falls as
+the default path's cost grows; where they cross is not measured.  At D=2,
+chi=16 on the 2-site cell neither mode ran: both forward CTMs stopped just
+above `conv_tol` (`CTMNotConvergedError`).  Run one case with:
+
+```
+JAX_PLATFORMS=cpu .venv/bin/python benchmarks/bench_root_implicit_ad.py \
+  --mode root_implicit --unit-cell 1x1 --size large --steps 10 --out OUT.json
+```
 
 ## Seeded symmetric 2-site runs: the layout re-check
 
