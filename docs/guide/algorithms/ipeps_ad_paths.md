@@ -1172,7 +1172,7 @@ the two are level there (run to run, a ratio moved by about 10%).  Peak RSS
 is 5–15% lower on the root path.  The energies agree to 2e-11.  The C4v
 engine's gradient is FD-accurate at every size; the `c4v_reference`
 gradient is not (a factor of 3 at D=2, chi=8 and 16, with its own forward
-and with or without damping, BiCGStab or GMRES, at `adjoint_tol=1e-10`).
+and with or without damping, BiCGStab or GMRES, at `adjoint_tol=1e-10`; #1324).
 
 ## Seeded symmetric 2-site runs: the layout re-check
 
