@@ -293,6 +293,12 @@ def _truncated_svd_ad_fwd(
     return (U, s_trunc, Vh), residuals
 
 
+# Width of the split SVD backward, RELATIVE to ``s[0]`` (see ``_split_core``).
+# The default of every kernel since #1328; compute_spectrum's sweep pins the
+# same value separately (``_ctm_tensor_projector_2x2._SPLIT_BACKWARD_WIDTH``).
+_SPLIT_BACKWARD_WIDTH = 1e-12
+
+
 def _split_core(
     s_k: jax.Array,
     s_max: jax.Array,
@@ -343,7 +349,7 @@ def _svd_sector_backward(
     ds: jax.Array,
     dVh: jax.Array,
     eps: float = 1e-12,
-    split_eps: float | None = None,
+    split_eps: float | None = _SPLIT_BACKWARD_WIDTH,
 ) -> jax.Array:
     """Lorentzian-regularized SVD backward for one dense matrix sector.
 
@@ -364,9 +370,12 @@ def _svd_sector_backward(
         dVh: Gradient w.r.t. truncated Vh, shape ``(k, n)``.
         eps: Lorentzian broadening width, RELATIVE to ``s[0]**2`` (the
              F-matrix is built from squared singular values).
-        split_eps: If given, terms 1 to 3 use :func:`_split_core` with this width,
-             RELATIVE to ``s[0]``, in place of the Lorentzian F-matrix.  ``None``
-             keeps the F-matrix.
+        split_eps: Width of :func:`_split_core`, which forms terms 1 to 3,
+             RELATIVE to ``s[0]``.  ``None`` uses the Lorentzian F-matrix
+             instead.  That form also damps the regular relative rotation of
+             a pair, so at an exactly degenerate kept pair it drops a term of
+             a basis-independent gradient: 10-50% of the gradient on the
+             fixtures of #1328.  It is kept for comparison only.
 
     Returns:
         dM: Gradient w.r.t. the input matrix, shape ``(m, n)``.
