@@ -682,6 +682,45 @@ _NEEL_PERTURBATION = 1e-2
 #: Seed of the default start's perturbation, so the start is deterministic.
 _NEEL_SEED = 0
 
+#: Relative size of the generic perturbation on an SU-derived AD start
+#: (``_perturb_su_start``).
+_SU_START_PERTURBATION = 1e-3
+#: Seed of that perturbation, so the AD start is deterministic.
+_SU_START_SEED = 1314
+
+
+def _perturb_su_start(tensors: tuple[Tensor, ...]) -> tuple[Tensor, ...]:
+    """Add a small generic perturbation to the site tensors of an SU start.
+
+    From the Neel start of ``_neel_pair`` the simple update keeps the
+    structure of a conserved charge: on the Heisenberg gate the D=2 state
+    has 84% of its entries below 1e-2 of the largest.  From the first L-BFGS
+    step on, the dense CTM of ``optimize_gs_ad`` then did not converge at
+    chi = 6 to 12, where it converged from the random legacy start (#1314).
+    The cause is not known (#1317); this perturbation is a workaround, and it
+    does not cure chi = 16.
+
+    Each ``DenseTensor`` gets Gaussian noise of norm about
+    ``_SU_START_PERTURBATION`` (1e-3) times its own norm, from a fixed seed,
+    independent for each tensor.  The dtype does not change.  Any other
+    tensor type is returned as it is: its block structure is the point.
+    """
+    rng = np.random.default_rng(_SU_START_SEED)
+    out = []
+    for T in tensors:
+        if not isinstance(T, DenseTensor):
+            out.append(T)
+            continue
+        data = np.asarray(T.todense())
+        noise = rng.standard_normal(data.shape)
+        if np.iscomplexobj(data):
+            noise = noise + 1j * rng.standard_normal(data.shape)
+        noise *= _SU_START_PERTURBATION * np.linalg.norm(data) / np.linalg.norm(noise)
+        out.append(
+            DenseTensor(jnp.asarray((data + noise).astype(data.dtype)), T.indices)
+        )
+    return tuple(out)
+
 
 def _neel_pair(D: int, gate_dense: jax.Array) -> tuple[DenseTensor, DenseTensor]:
     """The default start of the rewrite engine: a Neel-like product state.

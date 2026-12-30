@@ -454,6 +454,16 @@ A_opt, env, E_gs = optimize_gs_ad(H_bond, A_init=None, config=config)
 
 When ``A_init`` is provided explicitly, ``su_init`` is ignored.
 
+With the default ``su_engine="rewrite"``, ``optimize_gs_ad`` adds a small
+generic perturbation (relative norm 1e-3, fixed seed) to the simple-update
+tensors before the first step.  From the Neel start the simple update keeps
+the structure of a conserved charge: on the Heisenberg gate at D=2, 84% of
+the entries are below 1e-2 of the largest.  Without the perturbation, the
+CTM of the first L-BFGS step did not converge at chi = 6 to 12 (#1314).  The
+cause is not known yet (#1317), so the perturbation is a workaround.  The
+tensors that ``ipeps()`` returns are not perturbed, and a CTM run directly on
+them can stall the same way (#1317).
+
 #### Convergence criterion
 
 The outer loop stops when ``gs_conv_criterion`` is met, or after

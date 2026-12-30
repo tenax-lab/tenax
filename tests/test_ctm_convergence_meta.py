@@ -40,9 +40,10 @@ def su_state():
     dt=0.05).  The legacy ``ctm_2site`` sweep did not converge on it at chi=6
     (#838), which made it a negative case for free.  The 2x2 recipe that
     ``ctm()`` and ``ctm_2site()`` run since 0.9.3 converges on it at chi=6 --
-    ``ctm()`` at sweep 16, ``ctm_2site()`` at sweep 13 (``conv_tol=1e-12``) --
-    so the status tests starve the budget instead, with budgets measured on
-    this state.  Do not "improve" the state to a longer imaginary time: the
+    ``ctm()`` at sweep 11, ``ctm_2site()`` at sweep 10 (``conv_tol=1e-12``,
+    on the state of the simple-update rewrite's Neel start, #1314; it was 16
+    and 13 from the legacy random start) -- so the status tests starve the
+    budget instead, with budgets measured on this state.  Do not "improve" the state to a longer imaginary time: the
     starved budgets would then have to be measured again.
     """
     gate = sublattice_rotate_gate(heisenberg_gate())
@@ -77,10 +78,10 @@ def su_state():
 def test_ctm_2site_reports_exhausted_max_iter(su_state):
     """A starved sweep must say so, and say how far off it was."""
     A, B, _ = su_state
-    # 10 sweeps at conv_tol=1e-12: the 2x2 recipe converges on this state at
-    # sweep 13, and after sweep 10 its criterion is 2.0e-10 (measured at
-    # d6730510), so the budget runs out.
-    max_iter = 10
+    # 6 sweeps at conv_tol=1e-12: the 2x2 recipe converges on this state at
+    # sweep 10, and after sweep 6 its criterion is 4.5e-8 (measured on #1314),
+    # so the budget runs out.
+    max_iter = 6
     _eA, _eB, info = ctm_2site(
         A, B, CTMConfig(chi=6, max_iter=max_iter, conv_tol=1e-12), return_meta=True
     )
@@ -114,12 +115,12 @@ def test_ctm_2site_reports_genuine_convergence(su_state):
 def test_ctm_reports_status(su_state):
     """Same contract on the 1x1 entry point."""
     A, _B, _ = su_state
-    # 10 sweeps, not 20: since 0.9.3 ``ctm()`` runs the 2x2 recipe, which
-    # converges on this state at sweep 16 (diff 2.2e-13).  At sweep 10 the diff
-    # is 7.7e-9, so the budget still runs out.
-    starved = ctm(A, CTMConfig(chi=6, max_iter=10, conv_tol=1e-12), return_meta=True)[1]
+    # 6 sweeps: since 0.9.3 ``ctm()`` runs the 2x2 recipe, which converges on
+    # this state at sweep 11 (diff 5.0e-13).  At sweep 6 the diff is 3.9e-8, so
+    # the budget runs out (measured on #1314).
+    starved = ctm(A, CTMConfig(chi=6, max_iter=6, conv_tol=1e-12), return_meta=True)[1]
     assert not bool(starved.converged)
-    assert int(starved.n_iter) == 10
+    assert int(starved.n_iter) == 6
 
     loose = ctm(A, CTMConfig(chi=6, max_iter=100, conv_tol=1e-2), return_meta=True)[1]
     assert bool(loose.converged)
@@ -201,8 +202,8 @@ def test_ipeps_warns_when_its_ctm_did_not_converge():
 
     This is the actual user-facing harm in #839: a public entry point handing
     back an energy derived from a non-converged environment, silently.  The
-    2x2 recipe converges on this state at sweep 13 (``conv_tol=1e-12``,
-    measured at d6730510); after 10 sweeps its criterion is 2.0e-10, so the
+    2x2 recipe converges on this state at sweep 10 (``conv_tol=1e-12``,
+    measured on #1314); after 6 sweeps its criterion is 4.5e-8, so the
     budget runs out.  Exactly one warning, from ``ipeps()``: the loop inside it
     must not tell the caller a second time.
     """
@@ -212,7 +213,7 @@ def test_ipeps_warns_when_its_ctm_did_not_converge():
         num_imaginary_steps=40,
         dt=0.05,
         unit_cell="1x1",
-        ctm=CTMConfig(chi=6, max_iter=10, conv_tol=1e-12),
+        ctm=CTMConfig(chi=6, max_iter=6, conv_tol=1e-12),
     )
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")

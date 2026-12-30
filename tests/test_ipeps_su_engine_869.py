@@ -280,3 +280,113 @@ def test_x_basis_ising_reaches_its_product_minimum_at_D1(sign):
         ),
     )
     assert E == pytest.approx(-2.0, abs=1e-6)
+
+
+# --- the AD start from the rewrite is perturbed off its near-symmetric state ---
+#
+# From the Neel start the rewrite keeps the structure of a conserved charge,
+# and the CTM of optimize_gs_ad's first L-BFGS step stalled at chi = 6 to 12
+# on it (#1314).  optimize_gs_ad(su_init=True) therefore adds
+# ``_perturb_su_start`` to the rewrite's tensors; ``ipeps()`` returns them
+# unperturbed, and the legacy engine's random start is left alone.
+
+
+def test_the_perturbation_is_small_fixed_and_independent():
+    A, B = ipeps(heisenberg_gate(), None, _cfg(), compute_energy=False)[1]
+    pA, pB = ip._perturb_su_start((A, B))
+    qA, qB = ip._perturb_su_start((A, B))
+    for T, P, Q in ((A, pA, qA), (B, pB, qB)):
+        t, p = np.asarray(T.todense()), np.asarray(P.todense())
+        assert p.dtype == t.dtype
+        assert np.linalg.norm(p - t) / np.linalg.norm(t) == pytest.approx(
+            ip._SU_START_PERTURBATION, rel=1e-9
+        )
+        np.testing.assert_array_equal(p, np.asarray(Q.todense()))  # fixed seed
+        assert P.indices == T.indices
+    # Independent on the two tensors: not the same noise twice.
+    dA = np.asarray(pA.todense()) - np.asarray(A.todense())
+    dB = np.asarray(pB.todense()) - np.asarray(B.todense())
+    assert not np.allclose(dA / np.linalg.norm(dA), dB / np.linalg.norm(dB))
+
+
+class _Stop(Exception):
+    pass
+
+
+@pytest.mark.parametrize("unit_cell", ["1x1", "2site", "c4v_reference"])
+@pytest.mark.parametrize("engine", ["rewrite", "legacy"])
+def test_optimize_gs_ad_perturbs_the_rewrite_start_only(monkeypatch, unit_cell, engine):
+    """Under the rewrite, ``_perturb_su_start`` gets exactly the tensors that
+    ``ipeps()`` returned (A, and B on the 2-site cell) before the first
+    energy evaluation; under the legacy engine it is not called."""
+    from tenax import optimize_gs_ad
+    from tenax.algorithms import ipeps_ad_policy
+
+    su_out, perturbed = [], []
+    real_ipeps, real_perturb = ip.ipeps, ip._perturb_su_start
+
+    def spy_ipeps(*a, **kw):
+        out = real_ipeps(*a, **kw)
+        su_out.append(out[1])
+        return out
+
+    def spy_perturb(tensors):
+        perturbed.append((tuple(tensors), len(evaluated)))
+        return real_perturb(tensors)
+
+    evaluated = []
+
+    def factory(**_kw):
+        def energy(site_tensors):
+            evaluated.append(True)
+            raise _Stop
+
+        return energy
+
+    monkeypatch.setattr(ip, "ipeps", spy_ipeps)
+    monkeypatch.setattr(ip, "_perturb_su_start", spy_perturb)
+    monkeypatch.setattr(ipeps_ad_policy, "make_ctm_energy_fn", factory)
+    if unit_cell == "c4v_reference":
+        import tenax.algorithms._ctm_tensor as _ctm_tensor
+
+        def c4v_energy(*_a, **_kw):
+            evaluated.append(True)
+            raise _Stop
+
+        monkeypatch.setattr(_ctm_tensor, "compute_energy_ctm_tensor", c4v_energy)
+        cfg = iPEPSConfig(
+            max_bond_dim=2,
+            num_imaginary_steps=4,
+            dt=0.05,
+            ctm=CTMConfig(chi=4, max_iter=5, ctm_ad_mode="c4v_reference"),
+            unit_cell="1x1",
+            su_init=True,
+            su_engine=engine,
+            gs_num_steps=1,
+            gs_c4v=True,
+            gs_implicit_ad=True,
+            gs_optimizer="adam",
+        )
+    else:
+        cfg = _cfg(
+            unit_cell=unit_cell,
+            su_init=True,
+            su_engine=engine,
+            gs_num_steps=1,
+            gs_c4v=False,
+        )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        with pytest.raises(_Stop):
+            optimize_gs_ad(heisenberg_gate(), None, cfg)
+    assert len(su_out) == 1 and evaluated
+    if engine == "legacy":
+        assert perturbed == []
+        return
+    assert len(perturbed) == 1
+    tensors, n_evaluated_before = perturbed[0]
+    assert n_evaluated_before == 0  # before the first energy evaluation
+    A, B = su_out[0]
+    want = (A, B) if unit_cell == "2site" else (A,)
+    assert len(tensors) == len(want)
+    assert all(t is w for t, w in zip(tensors, want))

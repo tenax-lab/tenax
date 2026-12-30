@@ -1770,7 +1770,7 @@ def optimize_gs_ad(
 
     init_from_su = False
     if A_init is None:
-        from tenax.algorithms.ipeps import ipeps
+        from tenax.algorithms.ipeps import _perturb_su_start, ipeps
 
         gate = (
             hamiltonian_gate.todense()
@@ -1782,6 +1782,9 @@ def optimize_gs_ad(
 
         if config.su_init:
             _, (A_su, _B_su), _ = ipeps(gate, None, config, compute_energy=False)
+            if config.su_engine == "rewrite":
+                # Off the near-symmetric SU state (#1314).
+                (A_su,) = _perturb_su_start((A_su,))
             A_init = A_su
             init_from_su = True
         elif cg_with_map_fn and config.cg_gates.init_fn is not None:
@@ -1987,6 +1990,7 @@ def _optimize_gs_ad_tensor_reference_c4v(
     )
     from tenax.algorithms.ad_utils import CTMRGGradientError
     from tenax.algorithms.ipeps import (
+        _perturb_su_start,
         build_c4v_basis,
         c4v_coeffs_from_tensor,
         c4v_tensor_from_coeffs,
@@ -2006,6 +2010,9 @@ def _optimize_gs_ad_tensor_reference_c4v(
     elif A_init is None:
         if config.su_init:
             _, (A_su, _), _ = ipeps(gate, None, config, compute_energy=False)
+            if config.su_engine == "rewrite":
+                # Off the near-symmetric SU state (#1314).
+                (A_su,) = _perturb_su_start((A_su,))
             A = A_su
         else:
             key = jax.random.PRNGKey(0)
@@ -4064,7 +4071,7 @@ def _optimize_gs_ad_2site(
         D = config.max_bond_dim
 
         if config.su_init:
-            from tenax.algorithms.ipeps import ipeps
+            from tenax.algorithms.ipeps import _perturb_su_start, ipeps
             from tenax.algorithms.ipeps_config import _su_warm_start_config
 
             # Every field this derives has to be forwarded explicitly, and
@@ -4083,6 +4090,9 @@ def _optimize_gs_ad_2site(
             )
             _, (A_su, B_su), _ = ipeps(gate, None, su_config, compute_energy=False)
             AB_init = (A_su, B_su)
+            if config.su_engine == "rewrite":
+                # Off the near-symmetric SU state (#1314).
+                AB_init = _perturb_su_start(AB_init)
             init_from_su = True
         else:
             # Random complex128 initialization for 2-site AD (matches variPEPS)
