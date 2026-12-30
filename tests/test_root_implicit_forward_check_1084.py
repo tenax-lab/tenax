@@ -187,8 +187,12 @@ def test_an_unconverged_gradient_forward_stops_the_run(run, variant):
     assert err.site == "gradient"
     assert err.step == 1  # 1-based, as on the other optimizer loops
     msg = str(err)
-    # The engines compare the largest element-wise change, not singular values.
-    assert "max element change 0.0025" in msg, msg
+    # The message names what the engine measured: the largest element-wise
+    # change, except the C4v engine, which compares corner singular values.
+    metric = (
+        "corner singular-value change" if variant == "c4v" else "max element change"
+    )
+    assert f"{metric} 0.0025" in msg, msg
     assert "sv_diff" not in msg, msg
 
 

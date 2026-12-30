@@ -335,13 +335,16 @@ def _tie_checkerboard_grad(grad):
     )
 
 
-def _gradient_forward_check(ctm_cfg, step: int):
+def _gradient_forward_check(ctm_cfg, step: int, metric: str = "max element change"):
     """The engines' ``on_forward`` hook: #1059 site 1 for this path (#1084).
 
     Each engine runs its own CTM forward and records ``converged``; this
     sends it to ``check_ctm_converged``.  Under ``on_unconverged="raise"`` the
     ``CTMNotConvergedError`` leaves the optimizer: this path has no rollback
     to send it to.  ``step`` is 1-based, as on the other optimizer loops.
+    ``metric`` names what the engine's ``residual`` measures: the C4v engine
+    reports the change of the normalised corner singular values, the others
+    the largest element-wise change of the environment.
     """
     from tenax.algorithms._ctm_convergence_policy import (
         GradientForwardInfo,
@@ -353,7 +356,7 @@ def _gradient_forward_check(ctm_cfg, step: int):
             converged=bool(meta["converged"]),
             iterations=int(meta["iters"]),
             sv_diff=float(meta["residual"]),
-            metric="max element change",
+            metric=metric,
         )
         check_ctm_converged(
             info,
@@ -777,7 +780,12 @@ def optimize_gs_ad_root_implicit(
         steps_run = step + 1
         _step_t0 = _time.perf_counter()
         energy_val, grads = _energy_and_grad(
-            params, on_forward=_gradient_forward_check(ctm_cfg, step + 1)
+            params,
+            on_forward=_gradient_forward_check(
+                ctm_cfg,
+                step + 1,
+                metric="corner singular-value change" if c4v else "max element change",
+            ),
         )
         # Through the pytree, not through the array.  The dense gradient is a
         # raw ``jax.Array``; the symmetric one is a ``SymmetricTensor``, and
