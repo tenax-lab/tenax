@@ -730,8 +730,7 @@ def fpeps(
     # freed, or when #882 removes stored lambdas altogether.
     A_phys, B_phys = _to_physical_pair(A_opt, B_opt, lambdas)
 
-    # The fused graded Tensor CTM (#1035 step 4).  The split CTM's split <->
-    # fused conversions are sign-free and refuse fermionic input.
+    # The fused graded Tensor CTM (#1035 step 4).
     env_A, env_B = ctm_tensor_2site(
         A_phys,
         B_phys,

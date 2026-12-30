@@ -32,7 +32,7 @@ Each entry links to its guide page; the full documentation is at [tenax.readthed
 - **iPEPS simple update** — 1-site and 2-site unit cells, with a belief-propagation gauge for the bond weights ([iPEPS](docs/guide/algorithms/ipeps.md))
 - **AD ground-state optimization** — implicit, explicit, C4v and root-implicit AD through CTM; on the fused-CTM implicit-AD 1x1 and 2-site paths an unconverged CTM forward raises `CTMNotConvergedError` (or warns with `CTMNotConvergedWarning`) ([AD paths](docs/guide/algorithms/ipeps_ad_paths.md))
 - **Charged C4v AD** — `optimize_gs_ad` on a charged U(1)/Z_n C4v `SymmetricTensor`, block-sparse, through the 2-sublattice CTM sweep ([AD paths](docs/guide/algorithms/ipeps_ad_paths.md#path-4b-charged-c4v-symmetric-input))
-- **CTM environments** — SVD/eigh/QR projectors, in-CTM χ growth, convergence and saddle checks, optional mixing for two-state cycles, split-CTMRG ([CTM](docs/guide/algorithms/ctm.md))
+- **CTM environments** — SVD/eigh/QR projectors, in-CTM χ growth, convergence and saddle checks, optional mixing for two-state cycles ([CTM](docs/guide/algorithms/ctm.md))
 - **Chi-layout seed for symmetric AD** — converge and check the chi sector layout before a frozen-layout 2-site AD run ([CTM](docs/guide/algorithms/ctm.md#chi-sector-layout-and-the-layout-seed))
 - **Layout re-check during symmetric AD** — re-check the seeded chi layout at every optimizer step and restart the optimizer state when it changes ([AD paths](docs/guide/algorithms/ipeps_ad_paths.md#seeded-symmetric-2-site-runs-the-layout-re-check))
 - **Fermionic iPEPS (fPEPS)** — graded tensors for spinless fermions / the t-V model ([fPEPS](docs/guide/algorithms/fpeps.md))
@@ -371,7 +371,6 @@ how to document new API. Work-in-progress design documents live in `design/`.
 - A. Francuz, N. Schuch, B. Vanhecke, *PRR* **7**, 013237 (2025) — Stable AD through CTM (SVD regularization, truncation correction, implicit differentiation)
 - M. Rader, L. Gresista, C. Hubig, S. Montangero, A. Weichselbaum, J. von Delft, arXiv:2511.09546 (2025) — Metric preconditioning and Hager-Zhang line search for iPEPS optimization
 - L. Ponsioen, F. F. Assaad, P. Corboz, *SciPost Phys.* **12**, 006 (2022) — Quasiparticle excitations for iPEPS
-- J. Naumann, E. L. Weerda, J. Eisert, M. Rizzi, P. Schmoll, arXiv:2502.10298 (2025) — Split-CTMRG with factored projectors for efficient iPEPS environments
 
 Algorithm-specific references are listed on each guide page.
 

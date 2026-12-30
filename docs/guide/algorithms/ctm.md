@@ -126,6 +126,13 @@ ctm_cfg = CTMConfig(
 )
 ```
 
+:::{note}
+`CTMConfig.fuse_virtual_legs` and `CTMConfig.chi_I` are deprecated. The split
+CTM that they selected was removed in this release:
+`CTMConfig(fuse_virtual_legs=False)` raises `ValueError`, and a non-`None`
+`chi_I` has no effect and emits a `DeprecationWarning`.
+:::
+
 ### Growing chi inside CTM convergence
 
 The recommended way to let the environment bond dimension grow is the in-CTM
@@ -176,8 +183,8 @@ after each CTM sweep. Five modes are supported, plus the ``"auto"`` default:
 
 | Value | Description |
 |-------|-------------|
-| ``"auto"`` (default) | Resolved per path (``resolve_forward_gauge``): ``"bond_phase"`` on the fused implicit-AD path with no ``chi_ramp`` and ``ctm_ad_mode=None``; ``"phase"`` everywhere else (explicit AD, split CTM, ``chi_ramp``, ``ctm_ad_mode`` engines, legacy ``ad_utils`` paths). Never warns. |
-| ``"phase"`` | variPEPS-style Frobenius normalization + phase fixing. Cheapest gauge fix. Applied by ``ctm_energy_implicit`` (accepted on the implicit path, 1-site and 2-site) and the legacy ``ad_utils`` paths. What ``"auto"`` resolves to off the implicit path, but ``optimize_gs_ad``'s explicit and split energies apply no forward gauge; explicit AD refuses it set explicitly (#1074). |
+| ``"auto"`` (default) | Resolved per path (``resolve_forward_gauge``): ``"bond_phase"`` on the fused implicit-AD path with no ``chi_ramp`` and ``ctm_ad_mode=None``; ``"phase"`` everywhere else (explicit AD, ``chi_ramp``, ``ctm_ad_mode`` engines, legacy ``ad_utils`` paths). Never warns. |
+| ``"phase"`` | variPEPS-style Frobenius normalization + phase fixing. Cheapest gauge fix. Applied by ``ctm_energy_implicit`` (accepted on the implicit path, 1-site and 2-site) and the legacy ``ad_utils`` paths. What ``"auto"`` resolves to off the implicit path, but ``optimize_gs_ad``'s explicit energy applies no forward gauge; explicit AD refuses it set explicitly (#1074). |
 | ``"bond_phase"`` | Implicit-AD path only (``ctm_energy_implicit``): ``"phase"`` plus one sign/phase per chi index of every bond family, aligned to the previous environment (#841). An exact gauge transform that pins the per-bond-index signs the projector SVD re-draws each sweep. On the 2x2 recipe, a bosonic env (dense or symmetric) with exactly degenerate corner values also gets the aligned sweep (see "Degenerate corner values" below, #1136). What ``"auto"`` runs on the implicit path; set explicitly elsewhere, it raises. |
 | ``"qr"`` | Legacy QR decomposition on corners with sign-fixed diagonal. Fast and stable for simple update and forward-only CTM. |
 | ``"sigma"`` | Transfer-matrix eigenvector alignment via power iteration. Required for element-wise CTM convergence at large chi (1-site path). ``optimize_gs_ad`` refuses it on both AD paths (#808, #1074). |
@@ -312,7 +319,7 @@ E_c4v = compute_energy_ctm_tensor(A, env_c4v, hamiltonian_gate, d=2)
 (ctm-convergence-check)=
 ## Checking whether the CTM actually converged
 
-`ctm_tensor`, `ctm_split` and the deprecated `ctm` and `ctm_2site` return an
+`ctm_tensor` and the deprecated `ctm` and `ctm_2site` return an
 environment whether or not the sweep met `conv_tol` — running out of `max_iter`
 is not an error. Pass `return_meta=True` for a `CTMConvergenceInfo` saying which
 happened, rather than inferring it from an energy that silently moves with
@@ -352,13 +359,12 @@ multisite loop of `ctm_tensor_2site`. `CTMConfig` raises `TypeError` on a
 `min_iter` that is not an integer, or is a bool, and `ValueError` on a
 negative one, when it is built, by its constructor or by
 `dataclasses.replace`. So a bad value given to a config is refused at every
-entry point that takes one, `ctm_split()` included. Setting `min_iter` on a
+entry point that takes one. Setting `min_iter` on a
 config after it was built runs no check. The two loops check the value that
 they receive, before they build anything, so `ctm()`, `ctm_2site()` and
 `ipeps()` refuse such a value; `ipeps()` reaches its loop only after the
-simple update. `ctm_split()` does not check such a value, and the AD
-optimizers check it only when they rebuild the config, at a step of a
-schedule or when chi grows.
+simple update. The AD optimizers check it only when they rebuild the config,
+at a step of a schedule or when chi grows.
 
 `ctm_tensor_2site` warns instead when the environment is not converged (or
 the hold test left it unverified). Pass `strict=True` to raise
@@ -526,67 +532,6 @@ from tenax import ctm_hold_test
 held = ctm_hold_test({(0, 0): A, (1, 0): B}, {(0, 0): env_A, (1, 0): env_B}, chi=12)
 print(held.passed, held.rate)  # rate: fitted per-sweep growth, < 1 = attractor
 ```
-
-(split-ctmrg)=
-## Split-CTMRG
-
-```python
-from tenax import CTMConfig, ctm_split, compute_energy_split_ctm
-
-# Split-CTMRG keeps ket/bra layers separate for O(χ³D³) projector cost
-# instead of O(χ³D⁶). That is a projector-cost bound, not a peak-memory one:
-# measured against the fused path it buys ~1.5x in chi at D=8 and ~2x at D=12
-# on one GPU, and nothing at D=10 (#825).
-config = CTMConfig(chi=20, max_iter=100, chi_I=10)
-env = ctm_split(A, config)
-E = compute_energy_split_ctm(A, env, gate, d=2)
-```
-
-Split-CTMRG keeps the ket/bra layers as separate CTM environment tensors, for
-O(χ³D³) *projector* cost instead of O(χ³D⁶), and works with both
-`DenseTensor` and `SymmetricTensor` via the Tensor protocol (Naumann et al.,
-arXiv:2502.10298). This is a projector **cost** bound, not a peak-memory one:
-the realized `value_and_grad` peak is 1.02–2.7× below the fused path depending
-on χ, and converges to ~1× at the memory ceiling (#825).
-
-Energy entry points: `compute_energy_split_ctm_tensor_2site` and
-`compute_energy_split_ctm_tensor_multisite` cover 2-site checkerboard and
-multisite unit cells (kagome PESS, etc.) at large D; ``ctm_split_tensor`` /
-``compute_energy_split_ctm_tensor`` are the single-site Tensor-protocol
-versions (see {doc}`ipeps`).
-
-### Split-CTM AD ground-state optimization
-
-`optimize_gs_ad` with `CTMConfig(fuse_virtual_legs=False)` drives the
-single-site optimizer (`unit_cell="1x1"`) **and** the 2-site checkerboard
-optimizer (`unit_cell="2site"`) through the split χ²·D⁴ forward instead of the
-fused χ²·D⁶ double layer.
-
-- **Recipe.** Both run on the default `gs_recipe="2x2"` (single-site since
-  #746); `gs_recipe="1x1"` remains reachable but collapses the environment to
-  rank-1 corners and is bisection-only — see #726.
-- **Gradient.** Implicit AD via a Γ-gauge-fixed fixed-point `custom_vjp`
-  (Neumann backward; the 2-site case differentiates the coupled
-  `(env_A, env_B)` fixed point), with the line-search probe, warm-start, and
-  final environment all routed through the same split forward (returns
-  `SplitCTMTensorEnv`). The implicit gradient matches the trusted explicit-AD
-  gradient to machine precision in the non-degenerate regime (~1e-15; the
-  SU(2)-symmetric Heisenberg point carries a degenerate-SV SVD-backward floor
-  on the explicit reference).
-- **Scope.** The split CTM is dense-only and experimental (frozen by design):
-  `SymmetricTensor` input, U(1)/Z_n or fermionic, is refused with
-  `NotImplementedError`; symmetric iPEPS uses the fused CTM
-  (`fuse_virtual_legs=True`).  Its memory win is a large-D effect, where
-  symmetric iPEPS-AD in tenax already loses to dense, so the symmetric split
-  path was dropped rather than kept frozen (it had carried #907, #1024 and
-  #1048).
-- **Fixed χ.** The χ-changing knobs are rejected on this path.
-- **Memory.** The win over fused is a large-D effect (D≳16). Measured at
-  `recipe="2x2"` on one A100-80GB it reaches χ=96/48/32 at D=8/10/12 against
-  the fused path's χ=64/48/16, i.e. 1.5× / 1.0× / 2.0× in χ, and the per-cell
-  peak advantage shrinks from 2.66× at χ=16 to 1.02× at the ceiling (#825).
-
-References: Naumann et al., arXiv:2502.10298.
 
 ## Chi sector layout and the layout seed
 

@@ -34,8 +34,7 @@ be measuring fixture pathology rather than this bug.  (Standing warning: CTM
 on random or near-product input is not a valid oracle.)  The state below is a
 physical simple-update state whose normalised RDM trace is 0.97.
 
-Companion to ``tests/test_split_ctm_energy_gauge.py`` (#725) and to
-``test_the_energy_is_invariant_under_every_environment_phase`` in
+Companion to ``test_the_energy_is_invariant_under_every_environment_phase`` in
 ``tests/test_ctm_root_implicit_asym.py`` (#721/#724).
 """
 

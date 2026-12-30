@@ -1,4 +1,5 @@
-"""#976: the legacy ``ctm`` / ``ctm_2site`` / ``ctm_split`` ignored
+"""#976: the legacy ``ctm`` / ``ctm_2site`` (and the since-removed ``ctm_split``)
+ignored
 ``CTMConfig.min_iter`` and could declare convergence after 2 sweeps against a
 ``min_iter=30``.  #925: ``ctm`` excluded QR warm-up sweeps from ``n_iter``,
 violating ``CTMConvergenceInfo``'s own invariant (``n_iter == max_iter`` when
@@ -16,8 +17,8 @@ keyword-only ``min_iter`` (default 1): the loop and the helper behind
 pins the warm-up rule on the loop.  Both loops refuse a ``min_iter`` that is
 not a non-negative integer before they build anything (#1183 review): a string
 or ``None`` used to raise a late ``TypeError``, and a float or a negative count
-ran with no error.  ``CTMConfig`` refuses one when it is built, because other
-loops (``ctm_split()``) read the value and do not check it.
+ran with no error.  ``CTMConfig`` refuses one when it is built, because a loop
+that reads the value from the config need not check it.
 
 These are mechanism tests, not convergence tests: they run on a 1x1 product
 state whose corner spectrum is stationary after the first sweep, so ``diff`` is
@@ -37,7 +38,7 @@ import pytest
 
 import tenax.algorithms._ctm_tensor_convergence as tensor_convergence
 import tenax.algorithms.ctm_layout as ctm_layout
-from tenax import CTMConfig, ctm, ctm_2site, ctm_split, ctm_tensor
+from tenax import CTMConfig, ctm, ctm_2site, ctm_tensor
 from tenax.algorithms._ctm_tensor_convergence import (
     CHECKERBOARD_NEIGHBORS,
     _ctm_tensor_multisite,
@@ -56,10 +57,6 @@ def _info_ctm(cfg):
 
 def _info_ctm_2site(cfg):
     return ctm_2site(A, A, cfg, return_meta=True)[2]
-
-
-def _info_ctm_split(cfg):
-    return ctm_split(A, cfg, return_meta=True)[1]
 
 
 def _info_ctm_via_2x2(cfg):
@@ -105,7 +102,6 @@ def _info_ctm_tensor_multisite(cfg):
 _ENTRY_POINTS = [
     pytest.param(_info_ctm, id="ctm"),
     pytest.param(_info_ctm_2site, id="ctm_2site"),
-    pytest.param(_info_ctm_split, id="ctm_split"),
     pytest.param(_info_ctm_tensor, id="ctm_tensor"),
     pytest.param(_info_ctm_via_2x2, id="ctm_via_2x2"),
     pytest.param(_info_ctm_2site_via_2x2, id="ctm_2site_via_2x2"),
@@ -262,7 +258,8 @@ def test_a_bad_config_min_iter_reaches_the_check(run_with_config):
 @pytest.mark.parametrize("min_iter, error", _BAD_MIN_ITER)
 def test_ctmconfig_refuses_a_bad_min_iter(min_iter, error):
     """Only two loops check ``min_iter``, and more read it from the config:
-    ``ctm_split()`` ran ``min_iter=-1`` and ``1.5`` with no error.  So the
+    the since-removed ``ctm_split()`` ran ``min_iter=-1`` and ``1.5`` with no
+    error.  So the
     config refuses a bad value when it is built, for every entry point that
     takes one.  ``dataclasses.replace`` builds a new config, so it is checked
     too."""

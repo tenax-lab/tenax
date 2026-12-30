@@ -638,9 +638,7 @@ def test_single_phase_full_rank_identity_matches_bosonic_control():
     # 2x2 split-CTM, which could not contract a corner against an edge
     # once the layout went direction-dependent.  **That was #1024 and it
     # is fixed** (``ded9446`` seeds every environment chi leg from one
-    # shared axis); ``test_split_ctm_asymmetric_layout_1024.py::
-    # test_the_2x2_split_ctm_runs_on_every_layout`` now covers exactly the
-    # layouts simple update discovers once the pin is gone.  Leaving it
+    # shared axis), and the split CTM has since been removed.  Leaving it
     # written as a present-tense limitation would misdirect the #878 work,
     # which is gated on this and no longer blocked by it.  See #878.
     orig_pin = isu._truncation_base_charges

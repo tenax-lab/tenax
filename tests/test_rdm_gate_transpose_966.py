@@ -96,18 +96,6 @@ def test_tensor_multisite_energy():
     np.testing.assert_allclose(e, _TRUE_PER_SITE, atol=1e-12)
 
 
-def test_split_single_site_energy():
-    from tenax.algorithms._split_ctm_tensor_convergence import ctm_split_tensor
-    from tenax.algorithms._split_ctm_tensor_energy import (
-        compute_energy_split_ctm_tensor,
-    )
-
-    A = _wrap_as_dense_tensor(_plus_y_array())
-    env = ctm_split_tensor(A, chi=4, chi_I=4, max_iter=50, conv_tol=1e-12)
-    e = complex(compute_energy_split_ctm_tensor(A, env, _gate(), 2))
-    np.testing.assert_allclose(e, _TRUE_PER_SITE, atol=1e-12)
-
-
 def test_trotter_gate_applies_exp_minus_dt_H():
     """The SU sweeps contract (si, sj) with the state's physical legs, so
     those axes must hold exp(-dt H)'s columns.  A plain reshape put the rows

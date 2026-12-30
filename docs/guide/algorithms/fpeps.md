@@ -191,9 +191,8 @@ H = spinless_fermion_gate(config)  # -t(c†c+h.c.) + V n_i n_j - (mu/4)(n_i+n_j
 `Σ_bonds tr(ρ H)` is bounded by `H`'s spectrum only when every `ρ` is a genuine
 density matrix. When a bond RDM is not one — non-finite, trace collapsed, or
 badly non-PSD — the CTM energy path returned the number anyway: finite, and
-an unphysical lie (#879). The 2-site energy functions (fused
-`compute_energy_ctm_tensor_2site`, which `fpeps()` uses, and the split
-`compute_energy_split_ctm_tensor_2site`) take an opt-in gate:
+an unphysical lie (#879). The 2-site energy function
+`compute_energy_ctm_tensor_2site`, which `fpeps()` uses, takes an opt-in gate:
 
 ```python
 from tenax import compute_energy_ctm_tensor_2site
@@ -277,11 +276,10 @@ internally; call it directly on any checkerboard pair to read the same
 `(n_even, n_odd)` count per bond leg (`u, d, l, r` of `A` then `B`) that
 `su.layout` above already reports.
 
-`envs_init` is refused (`ValueError`) in eleven cases: `unit_cell` other than
+`envs_init` is refused (`ValueError`) in ten cases: `unit_cell` other than
 `"2site"`; `gs_c4v=True` (the C4v path rebuilds the sites as `DenseTensor`);
 the root-implicit AD path (`ctm_ad_mode="root_implicit"`/
-`"root_implicit_symmetric"`); the split CTM (`fuse_virtual_legs=False`);
-`chi_auto_bump`; `ctmrg_heuristic_increase_chi`; a `chi_ramp`; a χ schedule
+`"root_implicit_symmetric"`); `chi_auto_bump`; `ctmrg_heuristic_increase_chi`; a `chi_ramp`; a χ schedule
 (`gs_chi_schedule_steps`); a chi that does not match `CTMConfig.chi`;
 keys other than `{(0, 0), (1, 0)}`; and edge D² legs whose charges do not
 match the double layers of the tensors passed in (a seed built for a

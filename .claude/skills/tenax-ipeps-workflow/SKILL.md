@@ -410,51 +410,6 @@ config = iPEPSConfig(
 A_opt, env, E_gs = optimize_gs_ad(gate, None, config)
 ```
 
-### Split-CTM AD (large-D, lower memory)
-
-For large bond dimension, the split (ket/bra-separated) CTM avoids forming
-the fused χ²·D⁶ double layer and contracts at χ²·D⁴ instead. Enable it with
-`fuse_virtual_legs=False` on a single-site config — the whole optimizer
-(CTM, line-search probe, warm-start, final env) runs through the split
-forward and returns a `SplitCTMTensorEnv`:
-
-```python
-config = iPEPSConfig(
-    max_bond_dim=D,
-    unit_cell="1x1",
-    # gs_recipe defaults to "2x2" — do NOT set "1x1" here.  It is deprecated
-    # (#911) and reaches no fixed point: measured on the split path it collapses
-    # the corner to rank 1 at every chi, with the energy bit-identical to 12
-    # digits across chi=4..32.  "2x2" has been the working split recipe since
-    # #746.  ``unit_cell="1x1"`` is a different knob and is correct here.
-    gs_implicit_ad=True,          # implicit AD (default) — the validated split path
-    ctm=CTMConfig(
-        chi=chi,
-        chi_I=chi,                # interlayer bond; None => chi_I = chi
-        fuse_virtual_legs=False,  # split χ²·D⁴ forward instead of fused χ²·D⁶
-    ),
-    su_init=True,
-)
-A_opt, env, E_gs = optimize_gs_ad(gate, None, config)  # env is a SplitCTMTensorEnv
-```
-
-Constraints (each raises a clear `NotImplementedError` otherwise):
-
-- **Single-site dense only** (v0.9.0) — `unit_cell="1x1"`, `DenseTensor`, on the default
-  `gs_recipe="2x2"`. The split CTM is dense-only: SymmetricTensor (U(1)/Z_n or
-  fermionic) input is refused; use the fused CTM for symmetric iPEPS. (`gs_recipe="1x1"` is still *accepted* on this path but deprecated and
-  non-convergent — #911.)
-- **Fixed chi** — the χ-changing knobs (`chi_ramp`, `chi_auto_bump`,
-  `ctmrg_heuristic_increase_chi`) and CTM schedules are rejected; pick one
-  `chi`. `gs_metric_precond` auto-disables with a warning.
-- **The memory win is large-D** — below D≈16 the default fused path
-  (`fuse_virtual_legs=True`) is just as fast and the cleaner choice; reach
-  for split when the fused χ²·D⁶ double layer no longer fits.
-
-The implicit gradient matches the trusted explicit-AD gradient to ~1e-12.
-The split energy at production `chi_I=chi` is an *approximation* of the
-fused energy — they coincide exactly only at the lossless `chi_I = chi·D`.
-
 ### Key differences from simple update
 
 - **More accurate** — optimizes the full variational energy, not a local
@@ -631,25 +586,6 @@ which are optimized for those cases. `ctm_tensor(A, chi)` returns
 `(env, max_truncation_error)`; all three default to `recipe="2x2"` (the
 deprecated `"1x1"` recipe collapses to rank-1 corners, #911). Check
 `rank(C1) > 1` before trusting a CTM reference.
-
----
-
-## Stage 4c: Split-CTM (Alternative CTM Method)
-
-For large bond dimensions, the split-CTM algorithm keeps ket and bra layers
-separate, reducing the projector cost from O(chi^3 D^6) to O(chi^3 D^3):
-
-```python
-from tenax import ctm_split, compute_energy_split_ctm, CTMConfig
-
-config = CTMConfig(chi=20, chi_I=40, max_iter=60)
-env_split = ctm_split(A, config)
-E = compute_energy_split_ctm(A, env_split, gate, d)
-```
-
-The `chi_I` parameter controls the interlayer bond dimension. Set `chi_I >= chi`
-(typical: `chi_I = 2 * chi`). The split CTM is dense-only: since v0.9.0 every
-split entry point refuses `SymmetricTensor` input with `NotImplementedError`.
 
 ---
 

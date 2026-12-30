@@ -150,35 +150,21 @@ _FILE_MARKERS = {
     "test_code_review_regressions.py": "core",
     "test_tensor_utils.py": "core",
     "test_add_charge_order.py": "core",
-    "test_split_ctm_tensor.py": "algorithm",
-    "test_split_ctm_2site.py": "algorithm",
-    # 2-site split-CTM SymmetricTensor (#463 Phase 3): forward/energy-parity
-    # tests run in the algorithm bucket. The former AD parity test (implicit
-    # vs explicit gradient direction/magnitude) is gone: #1048 refuses a
-    # traced multisite SymmetricTensor split sweep outright, so that gradient
-    # comparison is moot and its replacement (asserting the refusal) is cheap
-    # -- no @pytest.mark.slow is carried in this file anymore.
-    # 2-site split-CTM fermionic (#463 Phase 4): block-sparse forward parity vs
-    # the fused sweep; algorithm bucket like its symmetric/split siblings.
-    "test_split_ctm_2site_fermionic.py": "algorithm",
-    # Dense 2-site split-CTM AD (#463 Phase 2): each parity test converges a
-    # coupled fixed point + a full AD gradient (~5 min); slow-only so they stay
-    # out of the -m core CI gate and the -m "not slow" bucket.
-    "test_split_ctm_2site_ad.py": "slow",
     # ctm_tensor_c4v vs ctm_tensor on six D=3 seeds, chi=12 to conv_tol=1e-14
     # (#833): about 20-30 s per seed on the general side.
     "test_ctm_c4v_d3_seeds_833.py": "slow",
     # #833: ctm_tensor_c4v flags a C4-breaking general fixed point.
     "test_ctm_c4v_fixed_point_check_833.py": "core",
-    # The rank-1 environment-collapse guards (#723 fused / #746 split).  These
+    # The rank-1 environment-collapse guard (#723).  These
     # gate a defect that silently produced chi-independent mean-field energies
     # on the default path for every result predating #747, so they belong in
-    # the *required* check rather than the unwatched full suite -- both files
-    # were previously absent from this table entirely, which meant `-m core`
-    # deselected them and they never ran in a required job.  Cheap: D=2,
-    # chi<=16 dense, ~50s each.
+    # the *required* check rather than the unwatched full suite -- the file
+    # was previously absent from this table entirely, which meant `-m core`
+    # deselected it and it never ran in a required job.  Cheap: D=2,
+    # chi<=16 dense, ~50s.
     "test_ctm_723_single_site_collapse.py": "core",
-    "test_split_ctm_746_single_site_collapse.py": "core",
+    # Removing the split CTM is checked by a cheap config/export test.
+    "test_split_ctm_removed.py": "core",
     # #907: a confined symmetric CTM environment made the split 2x2 projector
     # raise a bare ``StopIteration`` (empty SVD, ``next(iter)``) then an
     # ``IndexError`` (``S[0]`` on a size-0 spectrum), four frames from the
@@ -195,7 +181,8 @@ _FILE_MARKERS = {
     # mismatch case raises before SU; the match and independent-re-dimension
     # cases run SU only (``compute_energy=False``).
     "test_ipeps_initial_peps_validation_890.py": "core",
-    # #925/#976: the legacy ``ctm`` / ``ctm_2site`` / ``ctm_split`` ignored
+    # #925/#976: the legacy ``ctm`` / ``ctm_2site`` (and the since-removed
+    # split loop) ignored
     # ``CTMConfig.min_iter`` (could certify convergence at 2 sweeps against a
     # ``min_iter=30``) and ``ctm`` excluded QR warm-up sweeps from ``n_iter``.
     # These are the mechanism guards for the stopping rule -- a silent contract
@@ -271,12 +258,9 @@ _FILE_MARKERS = {
     # a few sweeps.
     "test_sigma_gauge_chi_bump_975.py": "core",
     "test_line_search_auto.py": "core",
-    "test_split_ctm_doublelayer_projector.py": "core",
-    "test_split_ctm_fuse_flag.py": "core",
-    # #726: the split-CTM corner gradient.  Moved out of _UNBUCKETED_LEGACY,
-    # where it ran in no required job -- which is how a comment asserting the
-    # rank-1 corner was physics survived, and how the corner contribution to
-    # the explicit-AD gradient went untested.  D=2 chi=4, 3 sweeps (~21s).
+    # Moved out of _UNBUCKETED_LEGACY for #726 (whose split-CTM corner test
+    # has since gone with the split CTM); regularized SVD and explicit-AD
+    # warm-up, cheap.
     "test_regularized_svd.py": "core",
     # #785: the only thing that says whether a root-implicit gradient is
     # accurate.  The contract tests run on a closed-form quartic with no CTM
@@ -824,7 +808,6 @@ _FILE_MARKERS = {
     # ``slow`` keeps it out of the gate and fast-other; its module-level
     # ``pytestmark = pytest.mark.diagnostic`` skips it unless
     # TENAX_RUN_DIAGNOSTIC=1 -- a tracemalloc budget is a measurement.
-    "test_split_ctm_large_d_memory.py": "slow",
     #
     # Tier B, part 1 -- decomposition adjoints, linear solvers, line search
     # (9 files, +66 gate tests, +38 s marginal).  This is the class
@@ -903,7 +886,6 @@ _FILE_MARKERS = {
     # slow: >150s with no self-declared slow marks, so the whole file
     # runs only in the slow bucket rather than bloating fast-other (#960).
     # (Second figures: local CPU after the slow-bucket prune, #1149.)
-    "test_split_ctm_chi_frozen_726.py": "slow",  # 164s / 9 -> 54s / 2
     "test_ctm_670_symmetric_2x2.py": "slow",  # 267s / 2 -> 197s / 2
     "test_pess_3site_multisite_rdm_invariants.py": "slow",  # 375s / 7 -> 335s / 6
     # algorithm: moderate cost; runs push-to-main + nightly.
@@ -934,7 +916,6 @@ _FILE_MARKERS = {
     "test_ipeps_u1sz.py": "algorithm",
     "test_metric_precond.py": "algorithm",  # 59s / 9
     "test_reduced_corner_qr.py": "algorithm",
-    "test_split_ctm_energy_gauge.py": "algorithm",
     "test_sublattice_rotation.py": "algorithm",  # 89s / 24
     "test_varipeps_compare.py": "algorithm",  # external compare, skips if absent
     "test_varipeps_compare_su.py": "algorithm",  # external compare
@@ -1002,15 +983,6 @@ _FILE_MARKERS = {
     # #1116 item 2: the slope-check probe must not recompile the warm
     # forward inside the backward (abstract-mesh cache key).  ~20 s CPU.
     "test_probe_mesh_context_1116.py": "core",
-    # #1024: the split-CTM chi-seam layout invariant.  ``core``: a charge
-    # layout that disagrees across a chi bond kills the 2x2 projector with a
-    # shape error on any state whose horizontal and vertical bonds differ --
-    # which is what simple update produces once truncation is free to pick
-    # the bond charges (#878) -- and the invariant itself is checked at init
-    # cheaply.  The end-to-end sweeps in that file carry an explicit
-    # ``slow`` marker and so stay out of the gate: measured 784.7s for those
-    # 3 against 11.7s for the 25 the gate does run, and they confirm the same
-    # defect the init-time invariant already catches.
     # The twist primitive (#555's deferred non-planar operation).  ``core``:
     # it is pure block algebra with no CTM in it -- 1.1s for all six tests --
     # and it is the operation a non-planar fermionic reference needs to be
@@ -1087,7 +1059,7 @@ def pytest_collection_modifyitems(items):
 
     The ``algorithm`` files are deliberately left alone.  Their coexistence of
     ``algorithm`` + explicit ``slow`` is already correct and already relied on
-    (e.g. ``test_split_ctm_tensor.py``, which carries both): the two
+    (e.g. ``test_coarse_grain.py``): the two
     non-core buckets select ``not core and not slow``, so a slow test in an
     ``algorithm`` file is excluded from them by the ``slow`` half regardless.
     Measured, this rule moves exactly the two tests it is meant to move —

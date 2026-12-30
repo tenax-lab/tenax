@@ -1090,7 +1090,7 @@ def ctm_energy_implicit(
 
     # "auto" is "joint" here: every backward this dispatch builds supports
     # it (#1123).  Resolved before the cache key so "auto" and "joint" share
-    # compiled programs.  The split CTM never reaches this function.
+    # compiled programs.
     if adjoint_chain_rule == "auto":
         adjoint_chain_rule = "joint"
     return _ctm_energy_implicit_dispatch(
