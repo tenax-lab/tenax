@@ -630,4 +630,7 @@ def test_reference_gradient_matches_finite_differences_1324():
     e_minus = float(np.real(loss(jnp.asarray(data - h * v))))
     fd = (e_plus - e_minus) / (2 * h)
     assert abs(fd) > 1e-2  # the direction is not a near-null one
-    assert abs(gv - fd) / abs(fd) < 1e-5, (gv, fd)
+    # 1e-6 sits 10x above the fixed path (1.0e-7, the FD floor here) and
+    # 25-80x below the mutants that drop the alignment from either half of
+    # the backward or from the sweep (2.5e-5 to 8.1e-5).
+    assert abs(gv - fd) / abs(fd) < 1e-6, (gv, fd)
