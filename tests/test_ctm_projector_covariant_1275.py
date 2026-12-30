@@ -78,10 +78,12 @@ def test_the_covariant_backward_differentiates_the_projector_at_a_pair(seed):
 
 
 def test_the_shipped_backward_fails_the_same_check():
-    # The regime: the Lorentzian damps the two halves of each 1/gap term
-    # unequally, so they no longer cancel in X.
+    # The regime: the shipped backward damps the two halves of each 1/gap term
+    # unequally, so they no longer cancel in X.  Under the Lorentzian F-matrix
+    # this was above 1e-2; since #1328 it keeps the relative rotation and the
+    # error is 5.8e-4, still 500x the covariant backward's bound.
     M = _matrix(_paired(1e-11), 0)
-    assert _rel_error(_pinv_k(_regularized_dense_svd), M, 0) > 1e-2
+    assert _rel_error(_pinv_k(_regularized_dense_svd), M, 0) > 1e-4
 
 
 @pytest.mark.parametrize("seed", [0, 1])
