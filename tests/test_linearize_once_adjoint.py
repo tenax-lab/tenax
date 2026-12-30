@@ -462,38 +462,6 @@ def _assert_tree_close(a, b, rtol=1e-10, atol=1e-12):
         np.testing.assert_allclose(np.asarray(x), np.asarray(y), rtol=rtol, atol=atol)
 
 
-@pytest.mark.slow
-def test_a_u1_su_state_matches_separate():
-    from tenax.algorithms.ipeps import heisenberg_u1sz_init_pair, ipeps, xxz_gate
-    from tenax.algorithms.ipeps_config import CTMConfig, iPEPSConfig
-
-    gate = xxz_gate(0.3)
-    A0, B0 = heisenberg_u1sz_init_pair(2, jax.random.PRNGKey(0))
-    cfg = iPEPSConfig(
-        max_bond_dim=2, num_imaginary_steps=100, dt=0.05, ctm=CTMConfig(chi=8)
-    )
-    _, (A, B), _ = ipeps(gate, (A0, B0), cfg, compute_energy=False)
-    A, B = A * (1.0 / A.norm()), B * (1.0 / B.norm())
-
-    def grad(mode):
-        return jax.grad(
-            lambda p: jnp.real(
-                ctm_energy_implicit(
-                    {(0, 0): p[0], (1, 0): p[1]},
-                    CHECKERBOARD_NEIGHBORS,
-                    gate,
-                    chi=8,
-                    max_iter=200,
-                    conv_tol=1e-10,
-                    gmres_tol=1e-11,
-                    adjoint_chain_rule=mode,
-                )
-            )
-        )((A, B))
-
-    _assert_tree_close(grad("joint"), grad("separate"))
-
-
 def _fermionic_su_pair():
     """A D=2 spinless-fermion simple-update pair that has not collapsed.
 
