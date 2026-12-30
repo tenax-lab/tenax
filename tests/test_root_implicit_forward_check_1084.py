@@ -1,6 +1,7 @@
 """#1084: ``ctm_ad_mode="root_implicit"`` checks its CTM forwards.
 
-Each root-implicit engine (dense 1x1, dense 2-site cell, symmetric 1x1) runs
+Each root-implicit engine (dense 1x1, dense C4v 1x1, dense 2-site cell,
+symmetric 1x1) runs
 its own CTM forward and records ``converged``; the optimizer read none of it,
 and the final energy's ordinary CTM dropped its ``CTMConvergeInfo`` too.  Now:
 
@@ -80,6 +81,7 @@ def _cfg(variant, *, steps=2, policy="raise", **ctm_kw):
     return iPEPSConfig(
         max_bond_dim=2,
         unit_cell="2site" if variant == "cell" else "1x1",
+        gs_c4v=variant == "c4v",
         su_init=False,
         gs_num_steps=steps,
         gs_optimizer="adam",
@@ -121,9 +123,10 @@ _ENGINE_ATTR = {
     "asym": ("_ctm_root_implicit_asym", "asym_root_implicit_energy_and_grad"),
     "cell": ("_ctm_root_implicit_multisite", "cell_root_implicit_energy_and_grad"),
     "sym": ("_ctm_root_implicit_symmetric", "sym_root_implicit_energy_and_grad"),
+    "c4v": ("_ctm_c4v_root_implicit", "c4v_root_implicit_energy_and_grad"),
 }
 
-VARIANTS = ["asym", "cell", "sym"]
+VARIANTS = ["asym", "cell", "sym", "c4v"]
 
 
 @pytest.fixture
@@ -302,10 +305,33 @@ def test_sym_engine_reports_its_forward_first():
     )
 
 
+def test_c4v_engine_reports_its_forward_first():
+    from tenax.algorithms._ctm_c4v_root_implicit import (
+        c4v_root_implicit_energy_and_grad,
+    )
+    from tenax.algorithms.ipeps import (
+        build_c4v_basis,
+        c4v_coeffs_from_tensor,
+        c4v_tensor_from_coeffs,
+    )
+    from tenax.algorithms.ipeps_optimize_root_implicit import _initial_tensor
+
+    A = _initial_tensor(_gate(), _dense_site(0), _cfg("c4v"), _gate(), 2)
+    basis = jnp.array(build_c4v_basis(2, 2))
+    data = c4v_tensor_from_coeffs(
+        c4v_coeffs_from_tensor(A.todense(), basis), basis, (2, 2, 2, 2, 2)
+    )
+    A = type(A)(data / jnp.linalg.norm(data), A.indices)
+    _starved(c4v_root_implicit_energy_and_grad, A, _gate(), chi=4)
+
+
 def test_the_hook_is_optional():
     """Direct callers that pass no hook keep the old behaviour."""
     import inspect
 
+    from tenax.algorithms._ctm_c4v_root_implicit import (
+        c4v_root_implicit_energy_and_grad,
+    )
     from tenax.algorithms._ctm_root_implicit_asym import (
         asym_root_implicit_energy_and_grad,
     )
@@ -317,6 +343,7 @@ def test_the_hook_is_optional():
     )
 
     for fn in (
+        c4v_root_implicit_energy_and_grad,
         asym_root_implicit_energy_and_grad,
         cell_root_implicit_energy_and_grad,
         sym_root_implicit_energy_and_grad,
