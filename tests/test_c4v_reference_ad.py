@@ -294,12 +294,10 @@ def test_reference_mode_krylov_backward_residual_below_threshold():
         jax.random.normal(jax.random.PRNGKey(404), (2, 2, 2, 2, 2))
     )
     A = A * (1.0 / (A.norm() + 1e-10))
-    C, T, fwd = _ctm_tensor_c4v_reference_fixed_point_reduced(A, cfg)
+    C, T, _fwd = _ctm_tensor_c4v_reference_fixed_point_reduced(A, cfg)
     g_c = C * 0.1
     g_t = T * 0.1
-    dA, meta = ctm_tensor_c4v_reference_backward(
-        A, C, T, g_c, g_t, cfg, P_ref=fwd["P_ref"]
-    )
+    dA, meta = ctm_tensor_c4v_reference_backward(A, C, T, g_c, g_t, cfg)
     assert isinstance(dA, DenseTensor)
     assert jnp.all(jnp.isfinite(dA.todense()))
     assert meta["residual"] <= max(cfg.adjoint_tol * 10.0, 1e-12)
@@ -379,12 +377,10 @@ def _reference_backward_on_random_A(cfg: CTMConfig, seed: int = 512):
         jax.random.normal(jax.random.PRNGKey(seed), (2, 2, 2, 2, 2))
     )
     A = A * (1.0 / (A.norm() + 1e-10))
-    C, T, fwd = _ctm_tensor_c4v_reference_fixed_point_reduced(A, cfg)
+    C, T, _fwd = _ctm_tensor_c4v_reference_fixed_point_reduced(A, cfg)
     g_c = C * 0.1
     g_t = T * 0.1
-    dA, meta = ctm_tensor_c4v_reference_backward(
-        A, C, T, g_c, g_t, cfg, P_ref=fwd["P_ref"]
-    )
+    dA, meta = ctm_tensor_c4v_reference_backward(A, C, T, g_c, g_t, cfg)
     return dA, meta
 
 
@@ -554,12 +550,12 @@ def _rel(new, old) -> float:
 
 
 def test_reference_forward_is_an_elementwise_fixed_point_1324():
-    """One more aligned sweep leaves (C, T) unchanged, element by element.
+    """One more canonical-gauge sweep leaves (C, T) unchanged, element-wise.
 
     The implicit backward differentiates ``x* = f(x*)``.  A plain sweep
     rephases the projector freely, so the converged T changes by O(1) on the
     next sweep; the fixture must show that (else it cannot see #1324), and
-    the sweep aligned to the forward's reference projector must not.
+    the sweep in the canonical gauge must not.
     """
     from tenax.algorithms._ctm_tensor_c4v import _c4v_sweep_with_projector
     from tenax.algorithms._ctm_tensor_init import _build_double_layer_tensor
@@ -580,7 +576,7 @@ def test_reference_forward_is_an_elementwise_fixed_point_1324():
     assert _rel(T_plain, T) > 1e-2
 
     C2, T2, _P = _c4v_sweep_with_projector(
-        C, T, a, cfg.chi, "eigh", align_to=meta["P_ref"]
+        C, T, a, cfg.chi, "eigh", canonical_gauge=True
     )
     assert _rel(C2, C) < 1e-9
     assert _rel(T2, T) < 1e-9

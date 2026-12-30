@@ -913,6 +913,7 @@ _FILE_MARKERS = {
     "test_ctm_honeycomb_init.py": "algorithm",
     "test_block_sparse_ctm_ad.py": "algorithm",  # 18.5s / 2
     "test_c4v_reference_ad.py": "algorithm",  # 35.7s / 19
+    "test_c4v_paired_spectrum_1327.py": "algorithm",  # 23s / 7
     "test_coarse_grain.py": "algorithm",  # 126s / 26
     "test_ctm_2x2_projector_symmetric.py": "algorithm",  # 29s / 25
     "test_ctm_674_fermionic_fused.py": "algorithm",  # 85s / 2
