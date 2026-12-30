@@ -10,6 +10,7 @@ import pytest
 from tenax.algorithms._ctm_tensor import compute_energy_ctm_tensor
 from tenax.algorithms._ctm_tensor_c4v import _c4v_to_full_env
 from tenax.algorithms._ctm_tensor_c4v_reference_ad import (
+    _ctm_tensor_c4v_reference_fixed_point_reduced,
     _solve_linear_adjoint,
     _truncated_eigh_lorentzian_backward,
     ctm_tensor_c4v_reference_backward,
@@ -293,10 +294,12 @@ def test_reference_mode_krylov_backward_residual_below_threshold():
         jax.random.normal(jax.random.PRNGKey(404), (2, 2, 2, 2, 2))
     )
     A = A * (1.0 / (A.norm() + 1e-10))
-    C, T = ctm_tensor_c4v_reference_converge_reduced(A, cfg)
+    C, T, fwd = _ctm_tensor_c4v_reference_fixed_point_reduced(A, cfg)
     g_c = C * 0.1
     g_t = T * 0.1
-    dA, meta = ctm_tensor_c4v_reference_backward(A, C, T, g_c, g_t, cfg)
+    dA, meta = ctm_tensor_c4v_reference_backward(
+        A, C, T, g_c, g_t, cfg, P_ref=fwd["P_ref"]
+    )
     assert isinstance(dA, DenseTensor)
     assert jnp.all(jnp.isfinite(dA.todense()))
     assert meta["residual"] <= max(cfg.adjoint_tol * 10.0, 1e-12)
@@ -376,10 +379,12 @@ def _reference_backward_on_random_A(cfg: CTMConfig, seed: int = 512):
         jax.random.normal(jax.random.PRNGKey(seed), (2, 2, 2, 2, 2))
     )
     A = A * (1.0 / (A.norm() + 1e-10))
-    C, T = ctm_tensor_c4v_reference_converge_reduced(A, cfg)
+    C, T, fwd = _ctm_tensor_c4v_reference_fixed_point_reduced(A, cfg)
     g_c = C * 0.1
     g_t = T * 0.1
-    dA, meta = ctm_tensor_c4v_reference_backward(A, C, T, g_c, g_t, cfg)
+    dA, meta = ctm_tensor_c4v_reference_backward(
+        A, C, T, g_c, g_t, cfg, P_ref=fwd["P_ref"]
+    )
     return dA, meta
 
 
@@ -489,3 +494,140 @@ def test_adjoint_tikhonov_damped_system_converges_to_biased_solution():
 # A separate "L-BFGS escapes the -0.5 saddle within 3 steps" assertion
 # was fragile on CPU and is dropped — it tested optimizer step count more
 # than Tikhonov correctness.
+
+
+# ---------------------------------------------------------------------------
+# #1324: the forward fixed point must hold element-wise, and the gradient
+# must match finite differences
+# ---------------------------------------------------------------------------
+
+# A D=2 C4v state from ten c4v_reference L-BFGS steps on the rotated
+# Heisenberg gate (benchmarks/bench_c4v_root_implicit.py, seed 0), stored as
+# its coefficients in the build_c4v_basis(2, 2) basis.  Its corner spectrum
+# at chi=8 is non-degenerate; before #1324 the c4v_reference gradient missed
+# finite differences by a factor of 3 on it.  A random C4v tensor does not
+# show the defect.
+_STATE_1324 = (
+    0.045200089198,
+    -0.176833009406,
+    0.049128480972,
+    -0.179761818799,
+    0.129526241742,
+    -0.286101526047,
+    -0.234207994529,
+    -0.338146813039,
+    -0.571158478683,
+    -0.550333120934,
+    0.184095004900,
+    0.033938394279,
+)
+
+
+def _state_1324():
+    from tenax.algorithms.ipeps import build_c4v_basis, c4v_tensor_from_coeffs
+
+    basis = jnp.array(build_c4v_basis(2, 2))
+    data = c4v_tensor_from_coeffs(jnp.asarray(_STATE_1324), basis, (2, 2, 2, 2, 2))
+    return np.array(data), basis
+
+
+def _cfg_1324(**overrides) -> CTMConfig:
+    base = dict(
+        chi=8,
+        max_iter=200,
+        conv_tol=1e-10,
+        projector_method="eigh",
+        ctm_ad_mode="c4v_reference",
+        adjoint_solver="gmres",
+        adjoint_maxiter=2000,
+        adjoint_tol=1e-10,
+        adjoint_tikhonov=0.0,
+    )
+    base.update(overrides)
+    return CTMConfig(**base)
+
+
+def _rel(new, old) -> float:
+    return float(
+        jnp.linalg.norm(new.todense() - old.todense()) / jnp.linalg.norm(old.todense())
+    )
+
+
+def test_reference_forward_is_an_elementwise_fixed_point_1324():
+    """One more aligned sweep leaves (C, T) unchanged, element by element.
+
+    The implicit backward differentiates ``x* = f(x*)``.  A plain sweep
+    rephases the projector freely, so the converged T changes by O(1) on the
+    next sweep; the fixture must show that (else it cannot see #1324), and
+    the sweep aligned to the forward's reference projector must not.
+    """
+    from tenax.algorithms._ctm_tensor_c4v import _c4v_sweep_with_projector
+    from tenax.algorithms._ctm_tensor_init import _build_double_layer_tensor
+
+    data, _ = _state_1324()
+    A = _wrap_as_dense_tensor(jnp.asarray(data))
+    cfg = _cfg_1324()
+    C, T, meta = _ctm_tensor_c4v_reference_fixed_point_reduced(A, cfg)
+    assert meta["converged"], meta
+    assert meta["gauge_residual"] < cfg.conv_tol
+
+    # Regime: the corner spectrum is non-degenerate (a phase gauge is all
+    # there is to fix), and a plain sweep does move T element-wise.
+    s = np.sort(np.abs(np.diag(np.asarray(C.todense()))))[::-1]
+    assert np.min(-np.diff(s) / s[0]) > 1e-3, s
+    a = _build_double_layer_tensor(A)
+    _C, T_plain, _P = _c4v_sweep_with_projector(C, T, a, cfg.chi, "eigh")
+    assert _rel(T_plain, T) > 1e-2
+
+    C2, T2, _P = _c4v_sweep_with_projector(
+        C, T, a, cfg.chi, "eigh", align_to=meta["P_ref"]
+    )
+    assert _rel(C2, C) < 1e-9
+    assert _rel(T2, T) < 1e-9
+
+
+def test_reference_gradient_matches_finite_differences_1324():
+    """The full c4v_reference gradient agrees with a central difference.
+
+    Measured: relative error 1.0e-7 with the fix, 2.0 before it (#1324).
+    The direction is a fixed random C4v tensor; the FD is stable in h
+    (0.0246173 / 0.0246171 / 0.0246171 at h = 1e-3 / 3e-4 / 1e-4).
+    """
+    from tenax.algorithms._ctm_tensor_energy import (
+        compute_energy_ctm_tensor as energy_fn,
+    )
+    from tenax.algorithms.ipeps import (
+        c4v_coeffs_from_tensor,
+        c4v_tensor_from_coeffs,
+        heisenberg_gate,
+        sublattice_rotate_gate,
+    )
+
+    data, basis = _state_1324()
+    shape = data.shape
+    gate = sublattice_rotate_gate(heisenberg_gate())
+    cfg = _cfg_1324()
+
+    def loss(d):
+        At = _wrap_as_dense_tensor(d)
+        C, T = ctm_tensor_c4v_reference_converge_reduced(At, cfg)
+        return energy_fn(At, _c4v_to_full_env(C, T), gate)
+
+    rng = np.random.default_rng(1)
+    v = np.array(
+        c4v_tensor_from_coeffs(
+            c4v_coeffs_from_tensor(jnp.asarray(rng.standard_normal(shape)), basis),
+            basis,
+            shape,
+        )
+    )
+    v /= np.linalg.norm(v)
+
+    g = np.asarray(jax.grad(loss)(jnp.asarray(data)))
+    gv = float(np.sum(np.real(g) * v))
+    h = 1e-4
+    e_plus = float(np.real(loss(jnp.asarray(data + h * v))))
+    e_minus = float(np.real(loss(jnp.asarray(data - h * v))))
+    fd = (e_plus - e_minus) / (2 * h)
+    assert abs(fd) > 1e-2  # the direction is not a near-null one
+    assert abs(gv - fd) / abs(fd) < 1e-5, (gv, fd)
