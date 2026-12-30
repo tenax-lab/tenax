@@ -1146,6 +1146,34 @@ JAX_PLATFORMS=cpu .venv/bin/python benchmarks/bench_root_implicit_ad.py \
   --mode root_implicit --unit-cell 1x1 --size large --steps 10 --out OUT.json
 ```
 
+**The C4v engine** (§III, `_ctm_c4v_root_implicit.c4v_root_implicit_energy_and_grad`;
+no `ctm_ad_mode` selects it) against the `"c4v_reference"` backward, measured
+2026-12-30 with `benchmarks/bench_c4v_root_implicit.py`: one energy and
+gradient on the same C4v state (a few `c4v_reference` L-BFGS steps from a
+fixed random start; at D=4 the optimized D=3 state embedded with 1e-2 noise,
+because the reference adjoint returned a NaN residual while building it), the
+rotated Heisenberg gate, forward `conv_tol=1e-10`, CPU, 12 cores.  "Error" is
+the relative error of `g · v` against a central difference (h=1e-4) along one
+fixed C4v direction `v`.
+
+| D | chi | root C4v | `c4v_reference` | speed-up | root error | reference error |
+|---|-----|----------|-----------------|----------|------------|-----------------|
+| 2 | 8 | 0.17 s | 0.36 s | 2.2× | 1.0e-7 | 2.0 |
+| 2 | 16 | 0.19 s | 0.43 s | 2.2× | 1.1e-7 | 2.0 |
+| 2 | 32 | 0.42 s | 0.53 s | 1.3× | 1.1e-7 | 9.3e-3 |
+| 3 | 9 | 0.42 s | 0.59 s | 1.4× | 1.0e-7 | 6.8e-3 |
+| 3 | 18 | 0.64 s | 0.83 s | 1.3× | 1.1e-7 | 5.0e-2 |
+| 3 | 36 | 1.66 s | 1.64 s | 1.0× | 3.8e-7 | 9.3e-4 |
+| 4 | 16 | 1.33 s | 1.20 s | 0.9× | 9.0e-9 | 1.4e-1 |
+| 4 | 32 | 5.50 s | 5.44 s | 1.0× | 6.4e-8 | 1.5e-1 |
+
+The times include the forward CTM, which dominates at the larger sizes, so
+the two are level there (run to run, a ratio moved by about 10%).  Peak RSS
+is 5–15% lower on the root path.  The energies agree to 2e-11.  The C4v
+engine's gradient is FD-accurate at every size; the `c4v_reference`
+gradient is not (a factor of 3 at D=2, chi=8 and 16, with its own forward
+and with or without damping, BiCGStab or GMRES, at `adjoint_tol=1e-10`).
+
 ## Seeded symmetric 2-site runs: the layout re-check
 
 A 2-site run seeded with `envs_init` (for example from
