@@ -880,9 +880,19 @@ Backward: solve the adjoint of F -- no SVD or eigh backward anywhere in
           the gradient path
 ```
 
-**This is an accuracy/stability lever, not a speed one.** The paper's own
-§VI.3 shows implicit differentiation *losing* to fixed-point iteration at
-the bond dimensions we run. The reason to reach for it is #566 and #687:
+**Here, this is an accuracy/stability lever, not a speed one.** The paper
+(§VI) times the gradient's linear solve against nested fixed-point
+differentiation in three cases.  Implicit differentiation is faster at every
+size for C4v CTMRG (§VI.1) and for single-site boundary MPS (§VI.2), both on
+the Heisenberg model.  For CTMRG without spatial symmetry on a 2×2 cell
+(§VI.3, Fermi–Hubbard, fZ2 × U(1) tensors) the fixed-point method is usually
+faster at low and moderate D and chi, and implicit wins only at large D and
+chi, with better asymptotic scaling.  The engines here are the §V ones
+(asymmetric CTMRG); the §III C4v engine exists
+(`_ctm_c4v_root_implicit.py`) but no `ctm_ad_mode` selects it.  The paper
+does not time single-site asymmetric CTMRG.  Against our own default
+backward, the §V engines are slower at every size measured (the table
+below).  The reason to reach for it is #566 and #687:
 the block-sparse SVD/eigh VJP compile wall, and the accuracy floor of the
 SVD backward on a degenerate discarded spectrum. At `D=3, chi=4` explicit
 back-propagation returns **NaN for every entry** — the SVD backward
@@ -965,6 +975,9 @@ config = iPEPSConfig(
   could not be passed as that `op`.) A general `Lattice` (kagome, honeycomb,
   ...) is not a rectangular periodic grid and is refused rather than silently
   optimising the wrong model. `root_implicit_symmetric` stays 1×1 only.
+  On the 2-site cell the forward CTM does not converge at D=3, chi=16: the
+  element change stays near 0.5 after 200 sweeps, where the default path
+  converges on the same state (#1322).  It runs at D=2, chi=8.
 
 - **Rejected rather than silently ignored:** `chi_auto_bump`, `chi_ramp`,
   `ctmrg_heuristic_increase_chi`,
@@ -1122,11 +1135,66 @@ The two land 7.9e-04 apart, and explicit AD is still descending at
 remaining progress, not a disagreement between the gradients.
 
 The 63x is the point to take seriously, and it is not a defect to be tuned
-away: it is the same conclusion as the paper's §VI.3. **Do not choose this
-path for speed.** Choose it when explicit back-propagation cannot produce a
+away: it fits the paper's §VI.3, where asymmetric CTMRG wins only at large D
+and chi. **Do not choose this path for speed.** Choose it when explicit back-propagation cannot produce a
 gradient at all — at `D=3, chi=4` it returns NaN for every entry while this
 path is finite and finite-difference-correct — or to avoid the block-sparse
 SVD/eigh VJP compile wall (#566, #687).
+
+**Against the default implicit backward** (Path 2), measured 2026-12-30 with
+`benchmarks/bench_root_implicit_ad.py`: Heisenberg, the same simple-update
+start (200 × 0.05) and the same optimizer for both modes (L-BFGS, no line
+search, no metric preconditioner, since this path runs neither), CTM
+`conv_tol=1e-8`, CPU, 12 cores.  "Per step" is the steady cost of one L-BFGS
+step, with compilation, the simple update and the first CTM taken out.
+
+| cell | D, chi | default per step | root implicit per step | ratio | peak RSS (default / root) |
+|------|--------|------------------|------------------------|-------|---------------------------|
+| 1×1 | 2, 8 | 0.24 s | 6.4 s | 26× | 1.2 / 2.4 GB |
+| 1×1 | 2, 16 | 0.67 s | 7.9 s | 12× | 1.4 / 2.5 GB |
+| 1×1 | 3, 16 | 1.87 s | 6.6 s | 3.5× | 1.8 / 3.0 GB |
+| 2-site | 2, 8 | 0.24 s | 35.5 s | 145× | 1.8 / 5.4 GB |
+| 2-site | 3, 16 | 11.0 s | does not converge (#1322) | — | 2.4 / — |
+
+After 11 steps the two modes reach the same energy: −0.66023109 at D=2 on
+both cells, and 1.2e-5 apart at D=3 on 1×1.  On 1×1 the root-implicit step
+cost is nearly flat in D and chi here (6.4 to 7.9 s), so the ratio falls as
+the default path's cost grows; where they cross is not measured.  At D=2,
+chi=16 on the 2-site cell neither mode ran: both forward CTMs stopped just
+above `conv_tol` (`CTMNotConvergedError`).  Run one case with:
+
+```
+JAX_PLATFORMS=cpu .venv/bin/python benchmarks/bench_root_implicit_ad.py \
+  --mode root_implicit --unit-cell 1x1 --size large --steps 10 --out OUT.json
+```
+
+**The C4v engine** (§III, `_ctm_c4v_root_implicit.c4v_root_implicit_energy_and_grad`;
+no `ctm_ad_mode` selects it) against the `"c4v_reference"` backward, measured
+2026-12-30 with `benchmarks/bench_c4v_root_implicit.py`: one energy and
+gradient on the same C4v state (a few `c4v_reference` L-BFGS steps from a
+fixed random start; at D=4 the optimized D=3 state embedded with 1e-2 noise,
+because the reference adjoint returned a NaN residual while building it), the
+rotated Heisenberg gate, forward `conv_tol=1e-10`, CPU, 12 cores.  "Error" is
+the relative error of `g · v` against a central difference (h=1e-4) along one
+fixed C4v direction `v`.
+
+| D | chi | root C4v | `c4v_reference` | speed-up | root error | reference error |
+|---|-----|----------|-----------------|----------|------------|-----------------|
+| 2 | 8 | 0.17 s | 0.36 s | 2.2× | 1.0e-7 | 2.0 |
+| 2 | 16 | 0.19 s | 0.43 s | 2.2× | 1.1e-7 | 2.0 |
+| 2 | 32 | 0.42 s | 0.53 s | 1.3× | 1.1e-7 | 9.3e-3 |
+| 3 | 9 | 0.42 s | 0.59 s | 1.4× | 1.0e-7 | 6.8e-3 |
+| 3 | 18 | 0.64 s | 0.83 s | 1.3× | 1.1e-7 | 5.0e-2 |
+| 3 | 36 | 1.66 s | 1.64 s | 1.0× | 3.8e-7 | 9.3e-4 |
+| 4 | 16 | 1.33 s | 1.20 s | 0.9× | 9.0e-9 | 1.4e-1 |
+| 4 | 32 | 5.50 s | 5.44 s | 1.0× | 6.4e-8 | 1.5e-1 |
+
+The times include the forward CTM, which dominates at the larger sizes, so
+the two are level there (run to run, a ratio moved by about 10%).  Peak RSS
+is 5–15% lower on the root path.  The energies agree to 2e-11.  The C4v
+engine's gradient is FD-accurate at every size; the `c4v_reference`
+gradient is not (a factor of 3 at D=2, chi=8 and 16, with its own forward
+and with or without damping, BiCGStab or GMRES, at `adjoint_tol=1e-10`; #1324).
 
 ## Seeded symmetric 2-site runs: the layout re-check
 

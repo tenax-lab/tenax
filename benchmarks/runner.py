@@ -55,7 +55,9 @@ def _extract_result(algorithm: str, raw: Any) -> dict:
     if algo == "ipeps":
         energy, _peps, _env = raw
         return {"energy_per_site": float(energy)}
-    if algo in ("ipeps_ad", "ipeps_ad_c4v_reference"):
+    if algo in ("ipeps_ad", "ipeps_ad_c4v_reference") or algo.startswith(
+        "ipeps_ad_ab_"
+    ):
         _A, _env, energy = raw
         return {"energy_per_site": float(energy)}
     return {}
