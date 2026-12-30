@@ -138,8 +138,8 @@ def _ctm_tensor_c4v_reference_fixed_point_reduced(
                 break
         prev_sv = current_sv
 
-    C, T, P_ref, gauge_residual, polish_iters = _polish_to_elementwise_fixed_point(
-        C, T, a, config
+    C, T, P_ref, gauge_residual, polish_iters, period = (
+        _polish_to_elementwise_fixed_point(C, T, a, config)
     )
     meta = {
         "iters": iters,
@@ -147,6 +147,7 @@ def _ctm_tensor_c4v_reference_fixed_point_reduced(
         "converged": converged and gauge_residual < float(config.conv_tol),
         "gauge_residual": gauge_residual,
         "polish_iters": polish_iters,
+        "period": period,
         "P_ref": P_ref,
     }
     return C, T, meta
@@ -161,26 +162,45 @@ def _polish_to_elementwise_fixed_point(C: Tensor, T: Tensor, a: Tensor, config):
     """Sweep against one fixed reference projector until ``(C, T)`` is fixed.
 
     The first sweep's projector becomes the reference ``P*``; every later
-    sweep rephases its projector against ``P*``.  Stops when the largest
-    relative element-wise change of ``C`` and ``T`` is below ``conv_tol``,
-    or after ``max_iter`` sweeps.  Returns ``(C, T, P*, change, sweeps)``.
-    See the module docstring (#1324).
+    sweep aligns its projector to ``P*``.  Stops when the largest relative
+    element-wise change of ``C`` and ``T`` over one sweep, or over two, is
+    below ``conv_tol``, or after ``max_iter`` sweeps.
+
+    Period 2 is real (#1327): on a state with a virtual symmetry (a corner
+    spectrum in pairs ``w, -w`` or ``w, w``) the aligned sweep alternates
+    between two environments with the same energy.  They differ by a gauge on
+    the double-layer legs that no projector alignment sees, because it moves
+    the kept span.  Two sweeps are then an element-wise fixed point, and the
+    backward differentiates two sweeps.
+
+    Returns ``(C, T, P*, change, sweeps, period)``; ``change`` is measured
+    over ``period`` sweeps.  See the module docstring (#1324).
     """
     C, T, P_ref = _c4v_sweep_with_projector(
         C, T, a, config.chi, config.projector_method
     )
-    change = float("inf")
+    tol = float(config.conv_tol)
+    history = [(C, T)]
+    change, period = float("inf"), 1
     sweeps = 1
     for _ in range(int(config.max_iter)):
-        C_new, T_new, _P = _c4v_sweep_with_projector(
+        C, T, _P = _c4v_sweep_with_projector(
             C, T, a, config.chi, config.projector_method, align_to=P_ref
         )
         sweeps += 1
-        change = max(_rel_change(C_new, C), _rel_change(T_new, T))
-        C, T = C_new, T_new
-        if change < float(config.conv_tol):
+        history = [*history[-2:], (C, T)]
+        # Change over one sweep and over two; the smaller one is reported.
+        # Period 1 wins a tie: a converged period-1 map is also period 2.
+        lags = {}
+        for lag in (1, 2):
+            if len(history) > lag:
+                old_C, old_T = history[-1 - lag]
+                lags[lag] = max(_rel_change(C, old_C), _rel_change(T, old_T))
+        period = 1 if lags[1] < tol else min(lags, key=lags.get)
+        change = lags[period]
+        if change < tol:
             break
-    return C, T, P_ref, change, sweeps
+    return C, T, P_ref, change, sweeps, period
 
 
 def ctm_tensor_c4v_reference_fixed_point(
@@ -297,31 +317,33 @@ def _ctm_tensor_c4v_reference_implicit_backward(
     g: tuple[Tensor, Tensor],
     config: CTMConfig,
     P_ref: Tensor,
+    period: int = 1,
 ) -> tuple[DenseTensor, dict[str, Any]]:
     """Matrix-free implicit backward for reference-mode C4v CTM.
 
-    Differentiates the sweep aligned to the fixed reference projector
-    ``P_ref`` that the forward polish converged against, so that
-    ``(C, T)`` is an element-wise fixed point of the map (#1324).
+    Differentiates ``period`` sweeps aligned to the fixed reference
+    projector ``P_ref`` that the forward polish converged against, so that
+    ``(C, T)`` is an element-wise fixed point of the map (#1324, #1327).
     """
     a = _build_double_layer_tensor(A)
     g_c, g_t = g
+    period = int(period)
+
+    def _aligned_map(c, t, a_site):
+        for _ in range(period):
+            c, t, _P = _c4v_sweep_with_projector(
+                c, t, a_site, config.chi, config.projector_method, align_to=P_ref
+            )
+        return c, t
 
     def _step_env(env_pair):
         c_in, t_in = env_pair
-        c_out, t_out, _P = _c4v_sweep_with_projector(
-            c_in, t_in, a, config.chi, config.projector_method, align_to=P_ref
-        )
-        return c_out, t_out
+        return _aligned_map(c_in, t_in, a)
 
     _, vjp_env_fn = jax.vjp(_step_env, (C, T))
 
     def _step_site(A_in):
-        a_in = _build_double_layer_tensor(A_in)
-        c_out, t_out, _P = _c4v_sweep_with_projector(
-            C, T, a_in, config.chi, config.projector_method, align_to=P_ref
-        )
-        return c_out, t_out
+        return _aligned_map(C, T, _build_double_layer_tensor(A_in))
 
     _, vjp_site_fn = jax.vjp(_step_site, A)
 
@@ -369,15 +391,16 @@ def ctm_tensor_c4v_reference_backward(
     config: CTMConfig,
     *,
     P_ref: Tensor,
+    period: int = 1,
 ) -> tuple[DenseTensor, dict[str, Any]]:
     """Run one implicit-adjoint solve for diagnostics/testing.
 
-    ``(C, T)`` and ``P_ref`` must come from the same forward:
-    ``_ctm_tensor_c4v_reference_fixed_point_reduced`` returns ``P_ref`` in
-    its ``meta``.  Without it the step map has no fixed gauge (#1324).
+    ``(C, T)``, ``P_ref`` and ``period`` must come from the same forward:
+    ``_ctm_tensor_c4v_reference_fixed_point_reduced`` returns them in its
+    ``meta``.  Without ``P_ref`` the step map has no fixed gauge (#1324).
     """
     return _ctm_tensor_c4v_reference_implicit_backward(
-        A, C, T, (g_c, g_t), config, P_ref
+        A, C, T, (g_c, g_t), config, P_ref, period
     )
 
 
@@ -393,7 +416,8 @@ def ctm_tensor_c4v_reference_converge_reduced(
 
 def _ctm_tensor_c4v_reference_converge_reduced_fwd(A: DenseTensor, config: CTMConfig):
     C, T, meta = _ctm_tensor_c4v_reference_fixed_point_reduced(A, config)
-    return (C, T), (A, C, T, meta["P_ref"])
+    # ``period`` rides along as a Python int: this path runs eagerly.
+    return (C, T), (A, C, T, meta["P_ref"], meta["period"])
 
 
 def _ctm_tensor_c4v_reference_converge_reduced_bwd(
@@ -401,10 +425,10 @@ def _ctm_tensor_c4v_reference_converge_reduced_bwd(
     residuals,
     g,
 ):
-    A, C, T, P_ref = residuals
+    A, C, T, P_ref, period = residuals
     g_c, g_t = g
     dA, _solve_meta = _ctm_tensor_c4v_reference_implicit_backward(
-        A, C, T, (g_c, g_t), config, P_ref
+        A, C, T, (g_c, g_t), config, P_ref, period
     )
     return (dA,)
 

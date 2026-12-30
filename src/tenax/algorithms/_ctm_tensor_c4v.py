@@ -23,6 +23,7 @@ __all__ = [
 
 import warnings
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
@@ -85,10 +86,10 @@ def _c4v_sweep_with_projector(
         a: Double-layer tensor with labels ``(u2, d2, l2, r2)``.
         chi: Environment bond dimension.
         projector_method: ``"eigh"`` or ``"qr"``.
-        align_to: A projector from an earlier sweep.  When given, each kept
-            column of the new projector is multiplied by the phase that
-            makes its overlap with the same column of ``align_to`` real and
-            positive (:func:`_align_projector_phases`).  Dense input only.
+        align_to: A projector from an earlier sweep.  When given, the new
+            projector is rotated within its column span to the element of
+            its gauge orbit closest to ``align_to``
+            (:func:`_align_projector`).  Dense input only.
 
     Without ``align_to`` the eigensolver's arbitrary column phases pass
     into ``T``.  A converged ``(C, T)`` is then a fixed point only up to a
@@ -140,7 +141,7 @@ def _c4v_sweep_with_projector(
         Qf, Qf, chi, projector_method
     )  # C4v eigh/qr: P_1 == P_2, second slot intentionally discarded
     if align_to is not None:
-        P = _align_projector_phases(P, align_to)
+        P = _align_projector(P, align_to)
 
     # 4. Apply projector to edge: T_new = P† · Tg · P (paired projector
     # contraction; see _ctm_tensor_moves note for why this stays .bar())
@@ -176,17 +177,37 @@ def _c4v_sweep_with_projector(
     return C_new, T_new, P
 
 
-def _align_projector_phases(P: Tensor, P_ref: Tensor) -> Tensor:
-    """Rephase each column of ``P`` so its overlap with ``P_ref``'s is positive.
+_POLAR_NEWTON_STEPS = 12
 
-    ``eigh`` fixes each kept eigenvector only up to a phase (a sign for real
-    input).  Choosing it against a *fixed* reference makes the sweep map
-    single-valued, so its fixed point holds element-wise (#1324).  The phase
-    ``conj(o) / |o|`` of the column overlap ``o`` is smooth in ``P`` while
-    ``o != 0``.  A degenerate kept eigenvalue leaves a rotation free that
-    this does not fix; there the eigh backward is singular too.  A column
-    with zero overlap (a zero padding column, past the corner's rank) is
-    left as it is.
+
+def _polar_factor(X: jax.Array) -> jax.Array:
+    """Unitary polar factor of a nonsingular square ``X`` by Newton iteration.
+
+    ``X_{k+1} = (X_k + X_k^{-H}) / 2`` converges quadratically to the unitary
+    factor ``U`` of ``X = U H``.  It is used instead of an SVD because the
+    overlaps it is applied to are near-unitary: every singular value is near
+    1, and the SVD backward divides by their differences.  The fixed step
+    count keeps it traceable; 12 steps converge to rounding from singular
+    values in [1e-2, 1e2].
+    """
+    for _ in range(_POLAR_NEWTON_STEPS):
+        X = 0.5 * (X + jnp.linalg.inv(X).conj().T)
+    return X
+
+
+def _align_projector(P: Tensor, P_ref: Tensor) -> Tensor:
+    """Rotate ``P`` within its column span to the gauge closest to ``P_ref``.
+
+    ``eigh`` and the SVD fix the kept subspace but not the basis inside it:
+    a phase per column, and any rotation inside a degenerate block.  The
+    unitary polar factor ``W`` of the overlap ``P^H P_ref`` makes ``P W`` the
+    element of ``P``'s gauge orbit closest to ``P_ref``; it depends on the
+    span of ``P`` and on ``P_ref``, not on the basis the decomposition
+    returned.  Against a *fixed* reference that makes the sweep map
+    single-valued, so its fixed point holds element-wise (#1324), and it
+    covers exactly degenerate kept eigenvalues (#1327).  This is the
+    alignment ``_ctm_c4v_root_implicit._align_isometry`` uses, with a
+    Newton polar factor in place of the SVD so its backward is defined.
     """
     if not isinstance(P, DenseTensor) or not isinstance(P_ref, DenseTensor):
         raise TypeError(
@@ -194,10 +215,8 @@ def _align_projector_phases(P: Tensor, P_ref: Tensor) -> Tensor:
             f"{type(P).__name__} and {type(P_ref).__name__}."
         )
     p = P.todense()
-    overlap = jnp.sum(jnp.conj(P_ref.todense()) * p, axis=0)
-    # Fence the argument, not the result, so the VJP stays finite (#789).
-    overlap = jnp.where(jnp.abs(overlap) > 0, overlap, jnp.ones_like(overlap))
-    return DenseTensor(p * (jnp.conj(overlap) / jnp.abs(overlap))[None, :], P.indices)
+    overlap = p.conj().T @ P_ref.todense()
+    return DenseTensor(p @ _polar_factor(overlap), P.indices)
 
 
 def _c4v_to_full_env(C: Tensor, T: Tensor) -> CTMTensorEnv:
