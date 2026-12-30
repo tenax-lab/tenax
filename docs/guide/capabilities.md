@@ -77,8 +77,10 @@ research.
     checkerboard cells -- `unit_cell="2site"`, #894; arXiv:2607.15030): differentiates a system of characteristic equations
     instead of back-propagating the CTM sweep, so **no SVD or eigh backward
     appears in the gradient path**. Choose it for accuracy/stability, never
-    for speed -- it is ~63x slower than explicit AD at D=2, χ=6, matching the
-    paper's own §VI.3. Its reason to exist is that explicit backprop returns
+    for speed -- it is ~63x slower than explicit AD at D=2, χ=6, and 3.5-145x
+    slower per step than the default implicit backward (the guide's table);
+    the paper's §VI.3 also has asymmetric CTMRG winning only at large D and
+    χ. Its reason to exist is that explicit backprop returns
     NaN for every entry at D=3, χ=4, where this path stays finite and
     finite-difference-correct. Note `chi` must not be over-provisioned here:
     raising it past the directions the environment supports fires the rank

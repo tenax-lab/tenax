@@ -885,9 +885,19 @@ Backward: solve the adjoint of F -- no SVD or eigh backward anywhere in
           the gradient path
 ```
 
-**This is an accuracy/stability lever, not a speed one.** The paper's own
-§VI.3 shows implicit differentiation *losing* to fixed-point iteration at
-the bond dimensions we run. The reason to reach for it is #566 and #687:
+**Here, this is an accuracy/stability lever, not a speed one.** The paper
+(§VI) times the gradient's linear solve against nested fixed-point
+differentiation in three cases.  Implicit differentiation is faster at every
+size for C4v CTMRG (§VI.1) and for single-site boundary MPS (§VI.2), both on
+the Heisenberg model.  For CTMRG without spatial symmetry on a 2×2 cell
+(§VI.3, Fermi–Hubbard, fZ2 × U(1) tensors) the fixed-point method is usually
+faster at low and moderate D and chi, and implicit wins only at large D and
+chi, with better asymptotic scaling.  The engines here are the §V ones
+(asymmetric CTMRG); the §III C4v engine exists
+(`_ctm_c4v_root_implicit.py`) but no `ctm_ad_mode` selects it.  The paper
+does not time single-site asymmetric CTMRG.  Against our own default
+backward, the §V engines are slower at every size measured (the table
+below).  The reason to reach for it is #566 and #687:
 the block-sparse SVD/eigh VJP compile wall, and the accuracy floor of the
 SVD backward on a degenerate discarded spectrum. At `D=3, chi=4` explicit
 back-propagation returns **NaN for every entry** — the SVD backward
@@ -1103,8 +1113,8 @@ The two land 7.9e-04 apart, and explicit AD is still descending at
 remaining progress, not a disagreement between the gradients.
 
 The 63x is the point to take seriously, and it is not a defect to be tuned
-away: it is the same conclusion as the paper's §VI.3. **Do not choose this
-path for speed.** Choose it when explicit back-propagation cannot produce a
+away: it fits the paper's §VI.3, where asymmetric CTMRG wins only at large D
+and chi. **Do not choose this path for speed.** Choose it when explicit back-propagation cannot produce a
 gradient at all — at `D=3, chi=4` it returns NaN for every entry while this
 path is finite and finite-difference-correct — or to avoid the block-sparse
 SVD/eigh VJP compile wall (#566, #687).
