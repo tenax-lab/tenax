@@ -10,7 +10,7 @@ What lives here:
   - :class:`AdjointResidualError` — its subclass for an unconverged adjoint
     solve (#1004).
   - :func:`_fix_svd_signs` — gauge-fix SVD vectors.
-  - :func:`truncated_svd_ad` (+ helpers) — Lorentzian-regularized truncated SVD.
+  - :func:`truncated_svd_ad` (+ helpers) — regularized truncated SVD.
   - :func:`truncated_svd_ad_vh_only` — half-SVD variant returning ``(s, Vh)``.
   - :func:`regularized_svd` — full-SVD wrapper with regularized backward.
   - :func:`regularized_eigh` — Hermitian eigendecomposition with regularized
@@ -255,8 +255,9 @@ def truncated_svd_ad(
     """Truncated SVD with correct and stable backward pass.
 
     Forward: standard SVD truncated to *chi* singular values.
-    Backward: Lorentzian-regularized F-matrix, with the kept/discarded coupling
-    handled exactly via zero-padded cotangents (#752).
+    Backward: the split core of :func:`_split_core` (the common rotation of a
+    pair broadened, the relative rotation kept, #1328), with the
+    kept/discarded coupling handled exactly via zero-padded cotangents (#752).
 
     Args:
         M:   2-D matrix of shape ``(m, n)``.
@@ -351,7 +352,7 @@ def _svd_sector_backward(
     eps: float = 1e-12,
     split_eps: float | None = _SPLIT_BACKWARD_WIDTH,
 ) -> jax.Array:
-    """Lorentzian-regularized SVD backward for one dense matrix sector.
+    """Regularized SVD backward for one dense matrix sector.
 
     Computes the gradient of the input matrix from the gradients of the
     truncated SVD factors, using the Lorentzian broadening from Francuz
@@ -552,7 +553,7 @@ def _truncated_svd_ad_bwd(
     residuals: tuple,
     g: tuple[jax.Array, jax.Array, jax.Array],
 ) -> tuple[jax.Array]:
-    """Backward pass with Lorentzian regularization and exact truncation.
+    """Backward pass with the split core and exact truncation.
 
     Implements the stable SVD adjoint from Francuz et al. PRR 7, 013237:
     - Lorentzian broadening ``s_i^2 - s_j^2 / ((s_i^2-s_j^2)^2 + eps^2)``
@@ -583,7 +584,7 @@ def truncated_svd_ad_vh_only(
 ) -> tuple[jax.Array, jax.Array]:
     """Truncated SVD returning only ``(s, Vh)`` — U is discarded.
 
-    Uses the same Lorentzian-regularized backward as ``truncated_svd_ad``
+    Uses the same regularized backward as ``truncated_svd_ad``
     but with ``dU=0``, saving memory by not storing U in residuals.
     """
     U, s_full, Vh = _dense_svd(M, full_matrices=False)
@@ -629,7 +630,7 @@ truncated_svd_ad_vh_only.defvjp(
 
 @partial(jax.custom_vjp)
 def regularized_svd(M: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Full SVD with Lorentzian-regularized backward pass.
+    """Full SVD with regularized backward pass.
 
     Same as ``jnp.linalg.svd(M, full_matrices=False)`` but the VJP uses
     the Lorentzian-regularized F-matrix to prevent NaN gradients from

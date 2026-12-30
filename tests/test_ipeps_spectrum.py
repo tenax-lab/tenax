@@ -524,12 +524,17 @@ def test_exact_u1_column_matches_finite_differences(
     assert np.abs(g_h).max() < 1.0
 
 
-def test_only_the_spectrum_sweep_takes_the_split_backward(monkeypatch):
+def test_both_sweeps_take_the_split_backward(monkeypatch):
+    """The spectrum sweep pins its own width; the ground state takes the default.
+
+    Until #1328 the ground-state sweep took the Lorentzian F-matrix here.
+    """
     seen = []
     backward = ad_module._svd_sector_backward
 
     def spy(*args, **kwargs):
-        seen.append(kwargs.get("split_eps"))
+        # The width that applies: an explicit one, else the kernel's default.
+        seen.append(kwargs.get("split_eps", ad_module._SPLIT_BACKWARD_WIDTH))
         return backward(*args, **kwargs)
 
     monkeypatch.setattr(ad_module, "_svd_sector_backward", spy)
@@ -539,7 +544,7 @@ def test_only_the_spectrum_sweep_takes_the_split_backward(monkeypatch):
     assert seen, "the spectrum sweep reached no SVD backward"
     assert set(seen) == {_SPLIT_BACKWARD_WIDTH}
 
-    # What the ground-state path passes: its gradients must not move.
+    # What the ground-state path takes.
     seen.clear()
 
     def ground_state_sweep(tensor):
@@ -551,7 +556,8 @@ def test_only_the_spectrum_sweep_takes_the_split_backward(monkeypatch):
 
     jax.grad(ground_state_sweep)(ctm.A)
     assert seen, "the ground-state sweep reached no SVD backward"
-    assert set(seen) == {None}
+    assert set(seen) == {ad_module._SPLIT_BACKWARD_WIDTH}
+    assert None not in seen
 
 
 # ---------------------------------------------------------------------------
@@ -746,7 +752,7 @@ def test_damaged_checkpoint_names_the_file(tmp_path, basis):
     [
         (projector_module, "_PROJECTOR_BACKWARD_FLOW_SPLIT", "another backward"),
         (projector_module, "_SPLIT_BACKWARD_WIDTH", 1e-10),
-        (spectrum_module, "_CHECKPOINT_VERSION", 2),
+        (spectrum_module, "_CHECKPOINT_VERSION", 3),
     ],
     ids=["backward", "split width", "version"],
 )
