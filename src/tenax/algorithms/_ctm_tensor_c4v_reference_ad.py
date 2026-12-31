@@ -362,7 +362,15 @@ def _ctm_tensor_c4v_reference_implicit_backward(
     # number at ``(sigma_max + tau) / tau`` at the cost of an O(tau) bias in
     # the gradient along the near-null directions. See the module docstring
     # for references (Liao et al. 2019; Francuz et al. 2025; variPEPS).
-    tikhonov = float(getattr(config, "adjoint_tikhonov", 0.0) or 0.0)
+    from tenax.algorithms.ipeps_config import adjoint_tikhonov_for
+
+    # Default 0.0 (#1327): the canonical-gauge sweep has no gauge eigenvalue
+    # at 1, so the undamped solve converges.
+    # P_ref is set exactly for complex input (the #1324 alignment), where the
+    # undamped default is not measured; real input defaults to 0.0.
+    tikhonov = adjoint_tikhonov_for(
+        config, "c4v_reference" if P_ref is None else "c4v_reference_complex"
+    )
 
     if tikhonov > 0.0:
 

@@ -284,7 +284,9 @@ def _converge_bwd(layout, ctm, record, res, cot):
     """Solve (I - J^T + tau I) lambda = g; return (dF~/dA)^T lambda (spec 2, section 3)."""
     A, C, T = res
     b, _unravel = ravel_pytree(cot)
-    tau = float(ctm.adjoint_tikhonov or 0.0)
+    from tenax.algorithms.ipeps_config import adjoint_tikhonov_for
+
+    tau = adjoint_tikhonov_for(ctm, "c4v_charged")
     matvecs = [0]
 
     def matvec(v):

@@ -121,7 +121,7 @@ Deprecated, no effect: no optimizer or CTM entry point reads it, and a non-defau
 (`"lorentzian"` is the Lorentzian-regularized one; Francuz et al.,
 arXiv:2311.11894).
 
-### `CTMConfig.adjoint_tikhonov` (default `1e-6`)
+### `CTMConfig.adjoint_tikhonov` (default `None`)
 
 Tikhonov damping on the linear adjoint system
 
@@ -136,13 +136,18 @@ condition number at the cost of a small O(τ) gradient bias.
 
 | τ | Use case |
 |---|---|
-| `0.0` | strictly exact gradient; use for publication runs *if* the solver converges |
-| `1e-6` (default) | robustness floor — smaller than `adjoint_tol`, so it can't bias beyond already-accepted tolerance |
+| `None` (default) | the path's own value: `0.0` for `ctm_ad_mode="c4v_reference"` on real input, `1e-6` on complex input and on the charged C4v path |
+| `0.0` | strictly exact gradient; the reference mode's default since #1327, whose canonical-gauge sweep makes the undamped solve converge |
+| `1e-6` | robustness floor — smaller than `adjoint_tol`, so it can't bias beyond already-accepted tolerance; the charged C4v default |
 | `1e-4` | first fallback when you hit `"Krylov adjoint failed to converge"` |
 | `1e-3` | benchmark / smoke-run setting; noticeable bias (~0.1%) but reliably stable |
 | `≥ 1e-2` | too aggressive — gradient direction is wrong |
 
-Applies only when `CTMConfig.ctm_ad_mode="c4v_reference"`.
+Read by `ctm_ad_mode="c4v_reference"` and by the charged C4v path. On the
+reference mode, τ = 1e-6 biased the gradient by 1.6e-6-9.4e-6 relative on
+the 8 states of `benchmarks/bench_c4v_root_implicit.py`; τ = 0 matched a
+central FD to 1.0e-8-2.6e-7 at the same cost (see the C4v reference path in
+{doc}`algorithms/ipeps_ad_paths`).
 
 References: Liao et al. (arXiv:1903.09650), Francuz et al.
 (arXiv:2311.11894), variPEPS (arXiv:2308.12358).

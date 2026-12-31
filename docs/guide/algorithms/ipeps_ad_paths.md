@@ -697,6 +697,18 @@ config = iPEPSConfig(
   `ctm.ctm_ad_mode="c4v_reference"`,
 - supports `gs_num_steps>0` optimization with implicit gradients.
 
+**The adjoint is undamped by default on real input** (`adjoint_tikhonov=None`,
+which is 0.0 there; complex input keeps 1e-6, because its forward keeps the
+#1324 alignment and the undamped solve is not measured on it). The canonical-gauge sweep (#1327) has no gauge eigenvalue
+at 1, so `(I - J^T)` is consistent and the solve converges at the default
+`adjoint_tol=1e-8`. On the 8 states of `benchmarks/bench_c4v_root_implicit.py`
+(D=2-4, χ=8-36, `svd` and `eigh` projectors) every solve converged, and the
+gradient matched a central FD to 1.0e-8-2.6e-7, against 1.6e-6-9.4e-6 with
+τ = 1e-6, at about the same cost per gradient. At `adjoint_tol=1e-10` the
+`svd` projector at D=2, χ=32 did not converge (GMRES stalled at 3.6e-8), and
+`eigh` at D=4, χ=32 took 5× longer. Pass `adjoint_tikhonov=1e-6` (or larger)
+to damp the solve.
+
 ### Path 4b: Charged C4v Symmetric Input
 
 A charged C4v `SymmetricTensor` has a virtual charge q with `q != dual(q)`:
@@ -754,7 +766,7 @@ A, env, E = optimize_gs_ad(sublattice_rotate_gate(heisenberg_gate()),
   `((-4, 1), (-2, 9), (0, 16), (2, 9), (4, 1))`, and 50 more steps logged no
   mismatch.
 - The solve reads `adjoint_tol` (default 1e-8), `adjoint_maxiter` (default
-  50) and `adjoint_tikhonov` (default 1e-6). `adjoint_maxiter` counts GMRES
+  50) and `adjoint_tikhonov` (default `None`, which is 1e-6 on this path). `adjoint_maxiter` counts GMRES
   restarts: after one initial residual, each restart costs 31 matvecs (30
   Krylov steps and one residual). `history["adjoint_matvecs"]` lists the
   matvecs of each step's solve; one gradient took 32 (one restart) at D=2,
