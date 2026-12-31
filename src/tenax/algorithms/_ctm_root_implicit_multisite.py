@@ -424,7 +424,15 @@ def _absorbed_edge(edges, a_by_cell, co: Coord, nrows: int, ncols: int):
 
 
 def sweep_multisite(
-    corners, edges, a_by_cell, chi: int, nrows: int, ncols: int, prev=None
+    corners,
+    edges,
+    a_by_cell,
+    chi: int,
+    nrows: int,
+    ncols: int,
+    prev=None,
+    *,
+    align: bool = True,
 ):
     """One simultaneous sweep over the whole cell.
 
@@ -436,24 +444,181 @@ def sweep_multisite(
     The same tables the characteristic equations will use — a sweep and an
     equation that disagree give a fixed point that is not a root, which is
     how #718 started.
+
+    With ``align`` (the default) the new bond gauges are then rotated onto the
+    *input* environment by :func:`_align_bond_gauges`, and the returned
+    projectors carry the same rotation, so that at a fixed point modulo gauge
+    the sweep returns its input element for element (#1322).
     """
     from tenax.algorithms._ctm_root_implicit_asym import _normalize
 
     ECs = all_enlarged_corners(corners, edges, a_by_cell, nrows, ncols)
     projs = all_projectors_multisite(ECs, chi, nrows, ncols, prev)
 
-    new_corners, new_edges = {}, {}
-    for co in coordinates(nrows, ncols):
-        P_left = projs[co][0]
-        P_right_prev = projs[prev_coordinate(co, nrows, ncols)][1]
-        new_corners[co] = _normalize(P_right_prev @ _as_matrix(ECs[co]) @ P_left)
+    def renormalise(projs):
+        new_corners, new_edges = {}, {}
+        for co in coordinates(nrows, ncols):
+            P_left = projs[co][0]
+            P_right_prev = projs[prev_coordinate(co, nrows, ncols)][1]
+            new_corners[co] = _normalize(P_right_prev @ _as_matrix(ECs[co]) @ P_left)
 
-        P_right_lp = projs[left_projector(co, nrows, ncols)][1]
-        raw = _absorbed_edge(edges, a_by_cell, co, nrows, ncols)
-        new_edges[co] = _normalize(
-            jnp.einsum("ai,ixj,jb->axb", P_right_lp, raw, P_left)
+            P_right_lp = projs[left_projector(co, nrows, ncols)][1]
+            raw = _absorbed_edge(edges, a_by_cell, co, nrows, ncols)
+            new_edges[co] = _normalize(
+                jnp.einsum("ai,ixj,jb->axb", P_right_lp, raw, P_left)
+            )
+        return new_corners, new_edges
+
+    new_corners, new_edges = renormalise(projs)
+    if align and all(
+        corners[co].shape == new_corners[co].shape
+        and edges[co].shape == new_edges[co].shape
+        for co in new_corners
+    ):
+        sigma = _align_bond_gauges(
+            new_corners, new_edges, corners, edges, projs, nrows, ncols, prev=prev
         )
+        projs = _rotate_projectors(projs, sigma, chi)
+        new_corners, new_edges = renormalise(projs)
     return new_corners, new_edges, projs
+
+
+# Width of an "exact" degenerate cluster of retained singular values, RELATIVE
+# to the largest one.  Same width as the split SVD backward's (#1328): a pair
+# that a symmetry makes degenerate sits at roundoff, 1e-17..5e-15 relative on
+# the D=3 Heisenberg state of #1322, and the nearest distinct pair there is
+# 3.8e-4 away.
+_DEGENERATE_CLUSTER_RTOL = 1e-12
+
+
+def _align_bond_gauges(
+    new_corners,
+    new_edges,
+    ref_corners,
+    ref_edges,
+    projs,
+    nrows,
+    ncols,
+    *,
+    prev=None,
+    sweeps=100,
+):
+    """Per-bond unitaries ``σ`` that bring the new environment onto the reference.
+
+    Why this exists (#1322).  An SVD fixes each retained singular vector up to
+    a phase *only where the singular values are distinct*; inside an exactly
+    degenerate cluster it returns an arbitrary rotation, chosen by roundoff.
+    :func:`~tenax.algorithms._ctm_root_implicit_asym._pin_bond_gauge` pins a
+    phase per column and so cannot see that rotation.  The D=3 Heisenberg
+    simple-update state on the 2-site cell has *every* retained value of
+    every cut in an exact pair, and there the energy converged to 1e-16 and
+    the corner spectra to 1e-15 while the element-wise change stayed O(1)
+    for 200 sweeps.
+
+    Pins that act on the new isometry alone were tried first and fail,
+    because its rows are in the *incoming* bond gauge, so such a pin makes
+    the new gauge a function of the old one.  Measured on the chi=16 state: a
+    Procrustes step on ``P_left`` against the previous sweep stalled at an
+    element change of 4e-3; a polar alignment of ``U`` to a fixed random
+    matrix wandered at 0.6-0.8; and diagonalising ``U† (1 ⊗ X) U``, with a
+    generic ``X`` on the ``d2`` leg alone, cannot split the pairs at all --
+    it came out degenerate to 6e-14 on every pair, so whatever relates the
+    two vectors of a pair acts on the ``chi`` leg only.  What works is to
+    compare *environments*: every leg of every new tensor is a new bond, so
+    ``σ`` is a well-posed gauge between two environments, and when the
+    sweep's output equals its input up to gauge, ``σ`` undoes that gauge.
+
+    ``σ[co]`` acts on the bond the projector pair at ``co`` creates:
+    ``P_left -> P_left σ``, ``P_right -> σ† P_right``.  It is restricted to the
+    degenerate clusters of that cut's spectrum (a sign or phase on a
+    singleton), so it commutes with ``S`` and ``(U σ, S, σ† Vh)`` is still an
+    SVD of the same matrix -- a pure gauge, which is what lets the
+    characteristic equations reuse the rotated isometries.
+
+    Found by block coordinate ascent, one orthogonal Procrustes problem per
+    bond (the bonds couple through the corners and edges).  The ascent is
+    local: from ``σ = 1`` it does not reliably undo an O(1) rotation, so
+    with ``prev`` it starts from the rotation that maps the new ``U`` onto
+    the previous sweep's -- exact once the incoming gauge has stopped
+    moving, which is the regime the element-wise test needs.
+    """
+    import numpy as np
+
+    coords = coordinates(nrows, ncols)
+    nc = {co: np.asarray(x) for co, x in new_corners.items()}
+    ne = {co: np.asarray(x) for co, x in new_edges.items()}
+    rc = {co: np.asarray(x) for co, x in ref_corners.items()}
+    re_ = {co: np.asarray(x) for co, x in ref_edges.items()}
+    nc = {co: x / (np.linalg.norm(x) + 1e-300) for co, x in nc.items()}
+    ne = {co: x / (np.linalg.norm(x) + 1e-300) for co, x in ne.items()}
+    rc = {co: x / (np.linalg.norm(x) + 1e-300) for co, x in rc.items()}
+    re_ = {co: x / (np.linalg.norm(x) + 1e-300) for co, x in re_.items()}
+
+    masks = {}
+    for co in coords:
+        s = np.real(np.diag(np.asarray(projs[co][3])))
+        masks[co] = np.abs(s[:, None] - s[None, :]) <= _DEGENERATE_CLUSTER_RTOL * (
+            np.max(np.abs(s)) + 1e-300
+        )
+    # Tensors whose *row* (first) leg is bond b: corner[c] with prev(c) == b
+    # and edge[c] with left_projector(c) == b.
+    row_corner = {prev_coordinate(c, nrows, ncols): c for c in coords}
+    row_edge = {left_projector(c, nrows, ncols): c for c in coords}
+
+    dtype = np.result_type(*nc.values(), *ne.values())
+    sigma = {}
+    for co in coords:
+        k = masks[co].shape[0]
+        if prev is None or prev[co][2].shape != projs[co][2].shape:
+            sigma[co] = np.eye(k, dtype=dtype)
+            continue
+        # Start from the rotation that brings the new isometry onto the last
+        # sweep's.  Its rows sit in the incoming gauge, so it is only a guess,
+        # but near convergence that gauge has stopped moving and the guess is
+        # nearly exact; the ascent below then needs a few passes, not hundreds.
+        ov = np.asarray(projs[co][2][:, :k]).conj().T @ np.asarray(prev[co][2][:, :k])
+        W, _sv, Vh = np.linalg.svd(np.where(masks[co], ov, 0.0))
+        sigma[co] = (W @ Vh).astype(dtype)
+    for _ in range(int(sweeps)):
+        change = 0.0
+        for b in coords:
+            # Maximise Re tr(N σ_b) with every other σ held fixed.
+            p = prev_coordinate(b, nrows, ncols)
+            lp = left_projector(b, nrows, ncols)
+            X = sigma[p].conj().T @ nc[b]
+            N = rc[b].conj().T @ X
+            Xe = np.einsum("ai,ixj->axj", sigma[lp].conj().T, ne[b])
+            chi = Xe.shape[2]
+            N = N + re_[b].reshape(-1, chi).conj().T @ Xe.reshape(-1, chi)
+            c = row_corner[b]
+            Y = nc[c] @ sigma[c]
+            N = N + rc[c] @ Y.conj().T
+            c = row_edge[b]
+            Ye = np.einsum("axj,jb->axb", ne[c], sigma[c])
+            N = N + re_[c].reshape(chi, -1) @ Ye.reshape(chi, -1).conj().T
+            N = np.where(masks[b], N, 0.0)
+            W, _sv, Vh = np.linalg.svd(N)
+            new = Vh.conj().T @ W.conj().T
+            change = max(change, float(np.max(np.abs(new - sigma[b]))))
+            sigma[b] = new
+        if change < 1e-14:
+            break
+    return sigma
+
+
+def _rotate_projectors(projs, sigma, chi: int):
+    """Fold the bond rotations ``σ`` into ``(P_left, P_right, U, S, Vh)``."""
+    out = {}
+    for co, (P_left, P_right, U, S_keep, Vh) in projs.items():
+        sg = jnp.asarray(sigma[co], dtype=P_left.dtype)
+        out[co] = (
+            P_left @ sg,
+            sg.conj().T @ P_right,
+            U.at[:, :chi].set(U[:, :chi] @ sg.astype(U.dtype)),
+            S_keep,
+            Vh.at[:chi, :].set(sg.conj().T.astype(Vh.dtype) @ Vh[:chi, :]),
+        )
+    return out
 
 
 def init_cell_env(a_by_cell, A_by_cell, chi: int, nrows: int, ncols: int):
@@ -789,9 +954,13 @@ def root_parametrize_multisite(
         corners = {co: C / (jnp.linalg.norm(C) + 1e-300) for co, C in corners.items()}
         edges = {co: E / (jnp.linalg.norm(E) + 1e-300) for co, E in edges.items()}
 
-        ECs = all_enlarged_corners(corners, edges, a_by_cell, nrows, ncols)
-        projs = all_projectors_multisite(ECs, chi, nrows, ncols, prev_projs)
-        prev_projs = projs
+        # One sweep's projectors, rotated onto *this* environment's bond gauge
+        # (#1322): the root is (x, U*, Vh*) only if the sweep these isometries
+        # drive returns x, and on a degenerate cut the bare SVD's isometries
+        # return x in a different gauge.
+        new_corners, new_edges, projs = sweep_multisite(
+            corners, edges, a_by_cell, chi, nrows, ncols, prev_projs
+        )
 
         U_star, U_perp, Vh_star, Vh_perp, s_map, s_inv = {}, {}, {}, {}, {}, {}
         for co in coordinates(nrows, ncols):
@@ -833,9 +1002,7 @@ def root_parametrize_multisite(
             best = (root, residual)
         if residual <= polish_tol:
             break
-        corners, edges, prev_projs = sweep_multisite(
-            corners, edges, a_by_cell, chi, nrows, ncols, projs
-        )
+        corners, edges, prev_projs = new_corners, new_edges, projs
 
     assert best is not None
     return best

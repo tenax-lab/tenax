@@ -613,6 +613,9 @@ _FILE_MARKERS = {
     # Previously absent from this table entirely, so all 33 tests were
     # deselected by ``-m core`` and never ran in a required check (#730).
     "test_ctm_root_implicit_multisite.py": "core",
+    # #1322: exact singular-value pairs on the 2-site D=3 cut; one D=3 chi=6
+    # forward plus one gradient, ~1 min.
+    "test_ctm_root_implicit_degenerate_1322.py": "algorithm",
     "test_ctm_root_implicit_sym_sectors.py": "core",
     # Symmetric root-implicit AD (#715 Phase 3): the structural half of this
     # file is cheap and belongs in the required gate, but the gradient tests

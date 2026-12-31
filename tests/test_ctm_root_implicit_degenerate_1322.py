@@ -1,0 +1,205 @@
+"""#1322: the 2-site root-implicit forward on a cut of exact singular-value pairs.
+
+The D=3 Heisenberg simple-update state on the 2-site cell has, at chi=6 (and
+at chi=16, the case in the issue), every retained singular value of every cut
+in an *exactly* degenerate pair.  An SVD returns an arbitrary rotation of the
+singular vectors inside such a pair, and the per-column phase pin cannot see
+it, so the forward's corner spectra and energy converged while the
+element-wise change stayed O(1): measured 0.76 after 150 sweeps at chi=6,
+0.5-1.2 after 200 at chi=16.  The fix rotates each sweep's new bond gauges
+onto the input environment (``_align_bond_gauges``).
+
+The ``paired_state`` fixture asserts that regime first: if a change upstream
+(simple update, initial environment, truncation) moved the spectrum off exact
+pairs, every test below would pass for the wrong reason.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+CHI = 6
+
+
+@pytest.fixture(scope="module")
+def paired_state():
+    import jax.numpy as jnp
+
+    import tenax.algorithms._ctm_root_implicit_multisite as M
+    from tenax import CTMConfig, iPEPSConfig
+    from tenax.algorithms.ipeps import heisenberg_gate, ipeps
+
+    gate = heisenberg_gate(dtype=jnp.float64)
+    su = iPEPSConfig(
+        max_bond_dim=3, num_imaginary_steps=200, dt=0.05, ctm=CTMConfig(chi=4)
+    )
+    _E, (A, B), _envs = ipeps(gate, None, su, compute_energy=False)
+    A = A * (1.0 / (A.norm() + 1e-10))
+    B = B * (1.0 / (B.norm() + 1e-10))
+    cells = {(0, 0): A, (1, 1): A, (0, 1): B, (1, 0): B}
+    corners, edges, meta, projs, a_by_cell = M.converge_multisite(
+        cells, CHI, 2, 2, max_iter=200, conv_tol=1e-10, return_projectors=True
+    )
+
+    # Regime: every cut is a set of exact pairs, well separated from each
+    # other -- the degenerate subspaces are 2-dimensional and unambiguous.
+    for co, proj in projs.items():
+        s = np.real(np.diag(np.asarray(proj[3])))
+        s = s / s[0]
+        within = np.abs(s[0::2] - s[1::2])
+        across = np.abs(s[1:-1:2] - s[2::2])
+        assert within.max() < 1e-12, f"{co}: pair split {within.max():.1e}"
+        assert across.min() > 1e-3, f"{co}: pairs not separated {across.min():.1e}"
+    return {
+        "cells": cells,
+        "gate": gate,
+        "corners": corners,
+        "edges": edges,
+        "meta": meta,
+        "projs": projs,
+        "a_by_cell": a_by_cell,
+    }
+
+
+def test_forward_converges_element_wise_on_exact_pairs(paired_state):
+    """Before the fix: ``converged=False``, residual 0.76 after 150 sweeps."""
+    meta = paired_state["meta"]
+    assert meta["converged"], meta
+    assert meta["residual"] < 1e-10, meta
+
+
+def test_root_satisfies_the_characteristic_equations(paired_state):
+    """The isometries the root freezes must drive a sweep back to ``x`` itself,
+    not to ``x`` in another gauge, or ``F(y*)`` is O(1)."""
+    import tenax.algorithms._ctm_root_implicit_multisite as M
+
+    s = paired_state
+    _root, residual = M.root_parametrize_multisite(
+        s["corners"],
+        s["edges"],
+        s["a_by_cell"],
+        CHI,
+        2,
+        2,
+        prev_projs=s["projs"],
+        polish_steps=3,
+    )
+    assert residual < 1e-9, f"||F(y*)|| = {residual:.3e}"
+
+
+def _planted(corners, edges, sigma):
+    """``corner[co] -> σ[prev]† C σ[co]``, ``edge[co] -> σ[lp]† E σ[co]``."""
+    import jax.numpy as jnp
+
+    import tenax.algorithms._ctm_root_implicit_multisite as M
+
+    nc, ne = {}, {}
+    for co in corners:
+        p = M.prev_coordinate(co, 2, 2)
+        lp = M.left_projector(co, 2, 2)
+        nc[co] = sigma[p].T @ np.asarray(corners[co]) @ sigma[co]
+        ne[co] = np.einsum(
+            "ia,ixj,jb->axb", sigma[lp], np.asarray(edges[co]), sigma[co]
+        )
+    return (
+        {k: jnp.asarray(v) for k, v in nc.items()},
+        {k: jnp.asarray(v) for k, v in ne.items()},
+    )
+
+
+def _pair_rotations(rng, max_angle):
+    """One random 2x2 rotation per exact pair, block diagonal on every bond."""
+    sig = np.zeros((CHI, CHI))
+    for i in range(CHI // 2):
+        th = rng.uniform(-max_angle, max_angle)
+        sig[2 * i : 2 * i + 2, 2 * i : 2 * i + 2] = [
+            [np.cos(th), -np.sin(th)],
+            [np.sin(th), np.cos(th)],
+        ]
+    return sig
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        # What a sweep sees: an O(1) rotation that the SVD chose, with the
+        # previous sweep's isometries available as the starting guess.
+        "large_rotation_warm",
+        # The ascent on its own, from sigma = 1, for a rotation it can reach.
+        "small_rotation_cold",
+    ],
+)
+def test_alignment_undoes_a_planted_rotation_inside_each_pair(paired_state, case):
+    """The mechanism: a gauge rotation inside every exact pair of every bond --
+    invisible to the corner spectra -- is found and undone element for
+    element, while the returned rotations stay inside the pairs (so they
+    commute with ``S`` and keep ``(U σ, S, σ† Vh)`` an SVD)."""
+    import jax.numpy as jnp
+
+    import tenax.algorithms._ctm_root_implicit_multisite as M
+
+    s = paired_state
+    rng = np.random.default_rng(1322)
+    max_angle = np.pi if case == "large_rotation_warm" else 0.2
+    sigma_true = {co: _pair_rotations(rng, max_angle) for co in s["projs"]}
+    new_c, new_e = _planted(s["corners"], s["edges"], sigma_true)
+    if case == "large_rotation_warm":
+        projs = M._rotate_projectors(
+            s["projs"], {co: jnp.asarray(v) for co, v in sigma_true.items()}, CHI
+        )
+        prev = s["projs"]
+    else:
+        projs, prev = s["projs"], None
+
+    # The planted gauge moves the tensors ...
+    moved = max(
+        float(np.max(np.abs(np.asarray(new_c[co]) - np.asarray(s["corners"][co]))))
+        for co in new_c
+    )
+    assert moved > 1e-2, f"planted gauge did not move the corners ({moved:.1e})"
+
+    sigma = M._align_bond_gauges(
+        new_c, new_e, s["corners"], s["edges"], projs, 2, 2, prev=prev
+    )
+    for co, sg in sigma.items():
+        off = sg.copy()
+        for i in range(CHI // 2):
+            off[2 * i : 2 * i + 2, 2 * i : 2 * i + 2] = 0.0
+        assert np.max(np.abs(off)) < 1e-12, f"{co}: rotation mixes two pairs"
+    back_c, back_e = _planted(new_c, new_e, sigma)
+    err = max(
+        max(
+            float(np.max(np.abs(np.asarray(back_c[co]) - np.asarray(s["corners"][co]))))
+            for co in back_c
+        ),
+        max(
+            float(np.max(np.abs(np.asarray(back_e[co]) - np.asarray(s["edges"][co]))))
+            for co in back_e
+        ),
+    )
+    # ... and the alignment brings them back.
+    assert err < 1e-10, f"alignment left {err:.3e}"
+
+
+def test_cell_gradient_passes_its_gates_on_exact_pairs(paired_state):
+    """End to end: the forward converges, the root-residual gate (default
+    ``on_root_residual="raise"``) passes, and the adjoint solve converges."""
+    import tenax.algorithms._ctm_root_implicit_multisite as M
+
+    s = paired_state
+    energy, grad, diag = M.cell_root_implicit_energy_and_grad(
+        s["cells"],
+        gate=s["gate"],
+        chi=CHI,
+        nrows=2,
+        ncols=2,
+        max_iter=200,
+        conv_tol=1e-10,
+        return_diagnostics=True,
+    )
+    assert diag["converged"], diag
+    assert diag["root_residual"] < 1e-9, diag
+    assert diag["adjoint_residual"] < 1e-6, diag
+    assert all(np.all(np.isfinite(np.asarray(g))) for g in grad.values())
+    assert np.isfinite(float(energy))

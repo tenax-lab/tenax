@@ -975,9 +975,18 @@ config = iPEPSConfig(
   could not be passed as that `op`.) A general `Lattice` (kagome, honeycomb,
   ...) is not a rectangular periodic grid and is refused rather than silently
   optimising the wrong model. `root_implicit_symmetric` stays 1×1 only.
-  On the 2-site cell the forward CTM does not converge at D=3, chi=16: the
-  element change stays near 0.5 after 200 sweeps, where the default path
-  converges on the same state (#1322).  It runs at D=2, chi=8.
+  The cell engine's forward tests convergence element by element, so it
+  also fixes the bond gauge inside exactly degenerate singular-value
+  clusters, which a per-column phase pin cannot see (#1322). The D=3
+  Heisenberg simple-update state on the 2-site cell has every retained
+  value of every cut in an exact pair at chi=6 and chi=16. Before the fix
+  the energy converged to 1e-16 there, but the element change stayed at
+  0.5-1.2 after 200 sweeps and the first gradient raised
+  `CTMNotConvergedError`. Each sweep now rotates its new bond gauges onto
+  the input environment. At chi=16 the forward converges in 95 sweeps to
+  an element change of 1.3e-12, and the root residual is 1.8e-12. The
+  gradient matches a central finite difference to a relative 4e-10
+  (h=1e-5).
 
 - **Rejected rather than silently ignored:** `chi_auto_bump`, `chi_ramp`,
   `ctmrg_heuristic_increase_chi`,
