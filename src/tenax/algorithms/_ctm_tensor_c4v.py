@@ -232,13 +232,21 @@ def _c4v_canonical_rotation(c: jax.Array, t: jax.Array) -> jax.Array:
     h = herm(jnp.einsum("kdl,d->kl", t, p))
     scale = jnp.linalg.norm(c_h) / jnp.maximum(jnp.linalg.norm(h), 1e-300)
     k_mat = c_h + _PROBE_WEIGHT * scale * h
-    _w, v = jnp.linalg.eigh(k_mat)
+    # Lorentzian-regularized backward, as for the projector's own eigh: a
+    # null space shared by C and every T slice (chi above the environment's
+    # rank) is a repeated zero eigenvalue of K, where the raw backward gives
+    # inf * 0.  The rotation inside it does not change D^H C D or D^H T D.
+    from tenax.algorithms._ad_primitives import regularized_eigh
+
+    _w, v = regularized_eigh(k_mat)
     v = v[:, ::-1]
     lq = v.conj().T @ jnp.einsum("kdl,d->kl", t, q) @ v
     z = lq[0, :]
     # Fence the argument, not the result, so the VJP stays finite (#789).
     z = jnp.where(jnp.abs(z) > 0, z, jnp.ones_like(z))
-    phase = z / jnp.abs(z)
+    # D' = D diag(phase) gives L'[0, k] = z_k phase_k, so conj(z_k) / |z_k|
+    # makes it real and positive (on real input it is the sign of z_k).
+    phase = z.conj() / jnp.abs(z)
     phase = phase.at[0].set(jnp.ones((), dtype=phase.dtype))
     return v * phase[None, :]
 

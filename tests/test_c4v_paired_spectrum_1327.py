@@ -255,3 +255,67 @@ def test_root_engine_finds_the_root_and_matches_fd(coeffs, chi):
 
     fd = _central_fd(energy, A, v)
     assert abs(float(np.sum(np.real(g) * v)) - fd) <= 1e-6 * abs(fd)
+
+
+def test_canonical_gauge_depends_on_the_orbit_only_for_complex_input():
+    """The column phases are fixed for a complex unitary gauge too.
+
+    With ``D' = D diag(phi)``, ``L'[0, k] = z_k phi_k`` (``phi_0 = 1``), so
+    ``phi_k = conj(z_k) / |z_k|`` makes it real and positive.  On real input
+    ``z_k / |z_k|`` is the same sign, so only a complex gauge tests this.
+    """
+    rng = np.random.default_rng(5)
+    n, d2 = 4, 4
+    q = _random_unitary(rng, n)
+    c = (q @ np.diag([1.0, 0.6, 0.3, 0.1]) @ q.T).astype(np.complex128)
+    t = rng.standard_normal((n, d2, n)) + 1j * rng.standard_normal((n, d2, n))
+    z = rng.standard_normal((n, n)) + 1j * rng.standard_normal((n, n))
+    v, r = np.linalg.qr(z)
+    v = v * (np.diag(r) / np.abs(np.diag(r)))[None, :]
+    c_v = v.conj().T @ c @ v
+    t_v = np.einsum("ak,adb,bl->kdl", v.conj(), t, v)
+    # Regime: the gauge has non-real phases, and the inputs really differ.
+    assert np.abs(np.imag(v)).max() > 0.1
+    assert np.linalg.norm(t_v - t) > 0.1
+
+    c1, t1 = _canonical(c, t)
+    c2, t2 = _canonical(c_v, t_v)
+    np.testing.assert_allclose(c1, c2, atol=1e-12)
+    np.testing.assert_allclose(t1, t2, atol=1e-12)
+
+
+def test_canonical_gauge_gradient_is_finite_on_a_rank_deficient_environment():
+    """A null space shared by ``C`` and every ``T`` slice gives ``K`` a
+    repeated zero eigenvalue; the gradient through the gauge stays finite.
+
+    The rotation inside that null space does not change ``D^H C D`` or
+    ``D^H T D``, so a regularized eigh backward (zero for a zero gap) is
+    exact there, and a raw one gives ``inf * 0``.
+    """
+    rng = np.random.default_rng(7)
+    n, d2, rank = 6, 4, 3
+    # The null space is exact zero rows and columns, as a chi above the
+    # environment's rank leaves them (a zero-padded corner and edge).
+    q = _random_unitary(rng, rank)
+    c = np.zeros((n, n))
+    c[:rank, :rank] = q @ np.diag([1.0, 0.5, 0.2]) @ q.T
+    t = np.zeros((n, d2, n))
+    blk = rng.standard_normal((rank, d2, rank))
+    t[:rank, :, :rank] = 0.5 * (blk + blk.transpose(2, 1, 0))
+    # Regime: the eigh of K returns an exactly repeated zero eigenvalue.
+    from tenax.algorithms._ctm_tensor_c4v import _gauge_probe
+
+    p = _gauge_probe(d2, 0.3)
+    h = np.einsum("kdl,d->kl", t, p)
+    k_mat = c + 1e-2 * np.linalg.norm(c) / np.linalg.norm(h) * 0.5 * (h + h.T)
+    w = np.asarray(jnp.linalg.eigvalsh(jnp.asarray(k_mat)))
+    assert np.sum(w == 0.0) == n - rank, w
+
+    def loss(c_, t_):
+        d = _c4v_canonical_rotation(c_, t_)
+        t_c = jnp.einsum("ak,adb,bl->kdl", d.conj(), t_, d)
+        return jnp.sum(jnp.sin(3.0 * t_c)) + jnp.sum((d.conj().T @ c_ @ d) ** 2)
+
+    gc, gt = jax.grad(loss, argnums=(0, 1))(jnp.asarray(c), jnp.asarray(t))
+    assert np.all(np.isfinite(np.asarray(gc)))
+    assert np.all(np.isfinite(np.asarray(gt)))
