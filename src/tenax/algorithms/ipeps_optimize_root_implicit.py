@@ -370,6 +370,28 @@ def _gradient_forward_check(ctm_cfg, step: int, metric: str = "max element chang
     return check
 
 
+def _final_env_ctm_kwargs(ctm_cfg) -> dict:
+    """Forward-CTM kwargs for the 2-site cell's final environment (#1322).
+
+    That forward is the ordinary python loop, not a root-implicit engine, so
+    ``forward_gauge="auto"`` resolves here as it does on the default
+    implicit-AD path, to ``"bond_phase"`` -- not as the ``ctm_ad_mode`` rule
+    of :func:`~tenax.algorithms.ipeps_config.resolve_forward_gauge` reads it
+    for the engines, to ``"phase"``.  The loop tests convergence element by
+    element, and the D=3 Heisenberg state on the 2-site cell has every
+    retained singular value of every cut in an exact pair, a rotation inside
+    which the per-column ``"phase"`` gauge cannot fix: measured at chi=16,
+    conv_tol=1e-8, ``"phase"`` stopped on the plateau bail at sweep 43 with a
+    change of 1.05, ``"bond_phase"`` converged in 57 sweeps.  An explicit
+    ``forward_gauge`` is passed through unchanged.
+    """
+    import dataclasses
+
+    from tenax.algorithms.ipeps_ad_policy import ctm_converge_kwargs
+
+    return ctm_converge_kwargs(dataclasses.replace(ctm_cfg, ctm_ad_mode=None))
+
+
 def _check_final_ctm(info, ctm_cfg) -> None:
     """#1059 site 4: the CTM behind the returned energy (#1084)."""
     from tenax.algorithms._ctm_convergence_policy import check_ctm_converged
@@ -575,7 +597,7 @@ def optimize_gs_ad_root_implicit(
         def _final_env(params):
             A_by_cell = _fan(params)
             envs, info = python_loop_ctm_converge(
-                A_by_cell, _NBRS, **ctm_converge_kwargs(ctm_cfg)
+                A_by_cell, _NBRS, **_final_env_ctm_kwargs(ctm_cfg)
             )
             _check_final_ctm(info, ctm_cfg)
             E = float(

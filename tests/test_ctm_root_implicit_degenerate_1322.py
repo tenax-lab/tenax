@@ -216,3 +216,32 @@ def test_cell_gradient_passes_its_gates_on_exact_pairs(paired_state):
     assert diag["adjoint_residual"] < 1e-6, diag
     assert all(np.all(np.isfinite(np.asarray(g))) for g in grad.values())
     assert np.isfinite(float(energy))
+
+
+def test_final_env_kwargs_resolve_auto_as_the_default_forward():
+    """``"auto"`` becomes ``"bond_phase"`` for the cell's final forward, and an
+    explicit gauge is passed through."""
+    from tenax import CTMConfig
+    from tenax.algorithms.ipeps_optimize_root_implicit import _final_env_ctm_kwargs
+
+    auto = CTMConfig(chi=CHI, ctm_ad_mode="root_implicit")
+    assert _final_env_ctm_kwargs(auto)["forward_gauge"] == "bond_phase"
+    explicit = CTMConfig(chi=CHI, ctm_ad_mode="root_implicit", forward_gauge="phase")
+    assert _final_env_ctm_kwargs(explicit)["forward_gauge"] is None
+
+
+def test_final_env_forward_converges_on_exact_pairs(paired_state):
+    """The 2-site cell's reported environment comes from the ordinary forward
+    CTM, which also tests convergence element by element.  Under the engines'
+    ``"phase"`` gauge it stopped on the plateau bail on this state (change
+    0.97 at sweep 41); under ``"bond_phase"`` it converges."""
+    import tenax.algorithms._ctm_root_implicit_multisite as M
+    from tenax import CTMConfig
+    from tenax.algorithms._ctm_python_loop import python_loop_ctm_converge
+    from tenax.algorithms.ipeps_optimize_root_implicit import _final_env_ctm_kwargs
+
+    cfg = CTMConfig(chi=CHI, max_iter=200, conv_tol=1e-10, ctm_ad_mode="root_implicit")
+    _envs, info = python_loop_ctm_converge(
+        paired_state["cells"], M.cell_neighbors(2, 2), **_final_env_ctm_kwargs(cfg)
+    )
+    assert info.converged, info
