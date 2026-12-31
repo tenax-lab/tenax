@@ -27,7 +27,6 @@ from tenax.algorithms.ipeps_config import CTMConfig, iPEPSConfig
         ({"forward_gauge": "bond_phase"}, True, "flow"),
         ({}, False, "auto"),  # explicit AD: no adjoint solve, stays frozen
         ({"forward_gauge": "phase"}, True, "auto"),  # not the measured gauge
-        ({"fuse_virtual_legs": False}, True, "auto"),  # split CTM -> "phase"
         ({"ctm_ad_mode": "root_implicit"}, True, "auto"),
         ({"projector_backward": "standard"}, True, "standard"),  # explicit wins
         ({"projector_backward": "flow"}, False, "flow"),
@@ -77,11 +76,18 @@ def test_the_implicit_dispatcher_resolves_auto(monkeypatch, forward_gauge, expec
 
 
 def _su_state(D):
+    """The legacy engine's SU state (deprecated, #869), where the docstring
+    below measured the frozen bias.  On the rewrite's state the frozen
+    gradient misses FD by only 1.4e-5, so the control cannot see #1028
+    (#1314 CI)."""
+    import warnings
+
     from tenax.algorithms.ipeps import heisenberg_gate, ipeps
 
-    _, (A_su, _), _ = ipeps(
-        heisenberg_gate(), None, iPEPSConfig(max_bond_dim=D, num_imaginary_steps=100)
-    )
+    cfg = iPEPSConfig(max_bond_dim=D, num_imaginary_steps=100, su_engine="legacy")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        _, (A_su, _), _ = ipeps(heisenberg_gate(), None, cfg)
     data = jnp.asarray(A_su.todense())
     return data / jnp.linalg.norm(data)
 

@@ -146,6 +146,12 @@ def _random_unitary(rng, n):
     return q * np.sign(np.diag(r))[None, :]
 
 
+def _wrap_like(template, data):
+    from tenax.core.tensor import DenseTensor
+
+    return DenseTensor(jnp.asarray(data), template.indices)
+
+
 def _canonical(c, t):
     d = _c4v_canonical_rotation(jnp.asarray(c), jnp.asarray(t))
     return (
@@ -255,3 +261,164 @@ def test_root_engine_finds_the_root_and_matches_fd(coeffs, chi):
 
     fd = _central_fd(energy, A, v)
     assert abs(float(np.sum(np.real(g) * v)) - fd) <= 1e-6 * abs(fd)
+
+
+def _complex_state(seed: int) -> np.ndarray:
+    basis = _basis().astype(jnp.complex128)
+    rng = np.random.default_rng(seed)
+    nb = basis.shape[0]
+    coef = rng.standard_normal(nb) + 1j * rng.standard_normal(nb)
+    data = np.array(c4v_tensor_from_coeffs(jnp.asarray(coef), basis, _SHAPE))
+    return data / np.linalg.norm(data)
+
+
+def test_canonical_gauge_is_real_orthogonal_on_complex_input():
+    """For a complex state the C4v gauge group is real orthogonal, not unitary.
+
+    ``_c4v_to_full_env`` builds the other orientations by transposing, so a
+    complex unitary rotation changes the energy (a diagonal phase by 7.6e-4
+    on this state) and only a real orthogonal one is a gauge.  The canonical
+    ``D`` must be in that group, and the canonical pair must depend on the
+    real orthogonal orbit only.
+    """
+    gate = _gate()
+    A = _wrap_as_dense_tensor(jnp.asarray(_complex_state(0)))
+    C, T = ctm_tensor_c4v_reference_converge_reduced(A, _cfg(4))
+    c = np.asarray(C.todense())
+    t = np.asarray(T.todense())
+    # Regime: a genuinely complex environment.
+    assert np.abs(t.imag).max() > 1e-2
+
+    def energy(c_, t_):
+        env = _c4v_to_full_env(_wrap_like(C, c_), _wrap_like(T, t_))
+        return float(np.real(compute_energy_ctm_tensor(A, env, gate)))
+
+    rng = np.random.default_rng(5)
+    v = _random_unitary(rng, c.shape[0])  # real orthogonal
+    c_v = v.T @ c @ v
+    t_v = np.einsum("ak,adb,bl->kdl", v, t, v)
+    assert np.linalg.norm(t_v - t) > 0.1
+
+    d = np.asarray(_c4v_canonical_rotation(jnp.asarray(c_v), jnp.asarray(t_v)))
+    assert np.abs(d.imag).max() == 0.0
+    c1, t1 = _canonical(c, t)
+    c2, t2 = _canonical(c_v, t_v)
+    np.testing.assert_allclose(c1, c2, atol=1e-12)
+    np.testing.assert_allclose(t1, t2, atol=1e-12)
+    e0 = energy(c, t)
+    assert abs(energy(c2, t2) - e0) <= 1e-12 * abs(e0)
+
+
+def test_both_engines_match_fd_on_a_complex_state():
+    """The complex root engine keeps its polar alignment (2e-9 against FD
+    here); a real canonical ``D`` on top of eigh's complex phases gave 2e-6,
+    and the unitary one 30% (Codex on #1331)."""
+    from tenax.algorithms._ctm_c4v_root_implicit import (
+        c4v_root_implicit_energy,
+        c4v_root_implicit_energy_and_grad,
+    )
+
+    gate = _gate()
+    cfg = _cfg(4)
+    A = _complex_state(0)
+    v = _complex_state(1)
+
+    def ref_loss(data):
+        a = _wrap_as_dense_tensor(data)
+        C, T = ctm_tensor_c4v_reference_converge_reduced(a, cfg)
+        return jnp.real(compute_energy_ctm_tensor(a, _c4v_to_full_env(C, T), gate))
+
+    g_ref = np.asarray(jax.grad(ref_loss)(jnp.asarray(A)))
+    fd_ref = _central_fd(lambda x: float(ref_loss(jnp.asarray(x))), A, v)
+    assert abs(float(np.real(np.sum(g_ref * v))) - fd_ref) <= 1e-6 * abs(fd_ref)
+
+    _e, g = c4v_root_implicit_energy_and_grad(
+        _wrap_as_dense_tensor(jnp.asarray(A)), gate, chi=4
+    )
+    g = np.asarray(g.todense() if hasattr(g, "todense") else g)
+
+    def root_energy(x):
+        return float(
+            np.real(
+                c4v_root_implicit_energy(
+                    _wrap_as_dense_tensor(jnp.asarray(x)), gate, chi=4
+                )
+            )
+        )
+
+    fd = _central_fd(root_energy, A, v)
+    assert abs(float(np.real(np.sum(g * v))) - fd) <= 1e-6 * abs(fd)
+
+
+def test_canonical_gauge_gradient_is_finite_on_a_rank_deficient_environment():
+    """A null space shared by ``C`` and every ``T`` slice gives ``K`` a
+    repeated zero eigenvalue; the gradient through the gauge stays finite.
+
+    The rotation inside that null space does not change ``D^H C D`` or
+    ``D^H T D``, so a regularized eigh backward (zero for a zero gap) is
+    exact there, and a raw one gives ``inf * 0``.
+    """
+    rng = np.random.default_rng(7)
+    n, d2, rank = 6, 4, 3
+    # The null space is exact zero rows and columns, as a chi above the
+    # environment's rank leaves them (a zero-padded corner and edge).
+    q = _random_unitary(rng, rank)
+    c = np.zeros((n, n))
+    c[:rank, :rank] = q @ np.diag([1.0, 0.5, 0.2]) @ q.T
+    t = np.zeros((n, d2, n))
+    blk = rng.standard_normal((rank, d2, rank))
+    t[:rank, :, :rank] = 0.5 * (blk + blk.transpose(2, 1, 0))
+    # Regime: the eigh of K returns an exactly repeated zero eigenvalue.
+    from tenax.algorithms._ctm_tensor_c4v import _gauge_probe
+
+    p = _gauge_probe(d2, 0.3)
+    h = np.einsum("kdl,d->kl", t, p)
+    k_mat = c + 1e-2 * np.linalg.norm(c) / np.linalg.norm(h) * 0.5 * (h + h.T)
+    w = np.asarray(jnp.linalg.eigvalsh(jnp.asarray(k_mat)))
+    assert np.sum(w == 0.0) == n - rank, w
+
+    def loss(c_, t_):
+        d = _c4v_canonical_rotation(c_, t_)
+        t_c = jnp.einsum("ak,adb,bl->kdl", d.conj(), t_, d)
+        return jnp.sum(jnp.sin(3.0 * t_c)) + jnp.sum((d.conj().T @ c_ @ d) ** 2)
+
+    gc, gt = jax.grad(loss, argnums=(0, 1))(jnp.asarray(c), jnp.asarray(t))
+    assert np.all(np.isfinite(np.asarray(gc)))
+    assert np.all(np.isfinite(np.asarray(gt)))
+
+
+def test_reference_polish_converges_on_a_complex_state():
+    """Complex input polishes against a fixed reference projector (#1324).
+
+    The real canonical gauge cannot remove the eigensolver's complex column
+    phases: on this state its polish ended at a change of 0.591 after 200
+    sweeps, and the adjoint did not converge (Codex on #1331).  This path
+    gives main's numbers here.
+    """
+    from tenax.algorithms._ctm_tensor_c4v_reference_ad import (
+        _ctm_tensor_c4v_reference_fixed_point_reduced,
+    )
+
+    gate = _gate()
+    cfg = _cfg(4)
+    A = _complex_state(5)
+    _C, T, meta = _ctm_tensor_c4v_reference_fixed_point_reduced(
+        _wrap_as_dense_tensor(jnp.asarray(A)), cfg
+    )
+    # Regime: a genuinely complex environment.
+    assert np.abs(np.asarray(T.todense()).imag).max() > 1e-2
+    assert meta["P_ref"] is not None
+    # As on main: the aligned polish does not reach conv_tol on this state
+    # (4.4e-7 after 200 sweeps, 2.2e-6 after 1000), but stays far below the
+    # canonical-gauge 0.591, and the gradient below matches FD to ~1e-8.
+    assert meta["gauge_residual"] < 1e-5
+
+    def loss(data):
+        a = _wrap_as_dense_tensor(data)
+        C, T = ctm_tensor_c4v_reference_converge_reduced(a, cfg)
+        return jnp.real(compute_energy_ctm_tensor(a, _c4v_to_full_env(C, T), gate))
+
+    v = _complex_state(6)
+    g = np.asarray(jax.grad(loss)(jnp.asarray(A)))
+    fd = _central_fd(lambda x: float(loss(jnp.asarray(x))), A, v)
+    assert abs(float(np.real(np.sum(g * v))) - fd) <= 1e-6 * abs(fd)

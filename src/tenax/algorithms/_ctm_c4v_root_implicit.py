@@ -197,6 +197,28 @@ def c4v_characteristic_residual(
     return (R_C, R_E, R_u)
 
 
+def _align_isometry(U: jax.Array, U_prev: jax.Array | None) -> jax.Array:
+    """Rotate ``U`` inside the kept subspace to align it with ``U_prev``.
+
+    The complex-input gauge of :func:`c4v_root_parametrize` (the real-input
+    one is :func:`_c4v_canonical_rotation`).  ``eigh`` fixes the kept
+    subspace but not the basis inside it: column phases and near-degenerate
+    eigenvectors move freely between calls on nearly equal matrices.
+    Maximal alignment is the unitary polar factor of the overlap
+    ``O = U_prev^H U``: writing ``O = W S Vh``, the rotation ``Q = W Vh``
+    makes ``U Q^H`` the element of the gauge orbit closest to ``U_prev``.
+
+    This is forward-pass bookkeeping only -- the backward never sees it,
+    which is the point of the null-space parametrisation (paper section
+    III.3).
+    """
+    if U_prev is None:
+        return U
+    overlap = U_prev.conj().T @ U
+    w_o, _s_o, vh_o = jnp.linalg.svd(overlap, full_matrices=False)
+    return U @ (w_o @ vh_o).conj().T
+
+
 def c4v_root_parametrize(
     C: jax.Array,
     E: jax.Array,
@@ -228,6 +250,7 @@ def c4v_root_parametrize(
         (paper Fig. 1) — callers should surface or gate on it.
     """
     best: tuple[C4vRoot, float] | None = None
+    U_prev: jax.Array | None = None
 
     for _step in range(max(int(polish_steps), 1)):
         M = _enlarged_corner(C, E, a)
@@ -248,10 +271,22 @@ def c4v_root_parametrize(
         # holds element-wise (#1327).  Aligning to the previous isometry
         # instead left a paired spectrum (w, -w or w, w) going round a gauge
         # orbit, and the residual stalled at O(0.1).
+        #
+        # Real input only.  For complex input, eigh's column phases are not a
+        # gauge of the C4v environment (its group there is real orthogonal,
+        # see _c4v_canonical_rotation), and a real D cannot remove them: on a
+        # complex D=2 state at chi=4 the gradient then matched FD to only
+        # 2e-6.  Complex input keeps the polar alignment to the previous
+        # isometry, which matched FD to 2e-9 there; a paired spectrum on a
+        # complex state is not fixed by this.
         U0 = V[:, :chi]
         N = _enlarged_edge(E, a)
-        D = _c4v_canonical_rotation(_project_corner(M, U0), _project_edge(N, U0))
-        U_star = U0 @ D
+        if jnp.iscomplexobj(M):
+            U_star = _align_isometry(U0, U_prev)
+            U_prev = U_star
+        else:
+            D = _c4v_canonical_rotation(_project_corner(M, U0), _project_edge(N, U0))
+            U_star = U0 @ D
 
         proj_C = _project_corner(M, U_star)
         C_star = proj_C / jnp.linalg.norm(proj_C)
@@ -482,6 +517,7 @@ def c4v_root_implicit_energy_and_grad(
     on_root_residual: str = "raise",
     solve_residual_warn: float = 1e-6,
     return_diagnostics: bool = False,
+    on_forward=None,
 ):
     """Energy and ``dE/dA`` for dense C4v iPEPS via root implicit AD.
 
@@ -503,6 +539,12 @@ def c4v_root_implicit_energy_and_grad(
         solve_tol/solve_maxiter/solve_restart: GMRES controls for Eq. 17.
         return_diagnostics: Also return a dict with the forward CTM meta,
                            ``‖F(y*)‖`` and the adjoint solve residual.
+        on_forward:        When given, called with the forward's ``{"iters",
+                           "residual", "converged"}`` right after it runs, before
+                           the root-residual gate, so a caller's convergence
+                           policy sees an unconverged forward first (#1084).
+                           ``residual`` is the change of the normalised corner
+                           singular values over the last sweep.
 
     Returns:
         ``(energy, grad_A)`` where ``grad_A`` is a dense array shaped like
@@ -527,6 +569,8 @@ def c4v_root_implicit_energy_and_grad(
         min_iter=min_iter,
         projector_method=projector_method,
     )
+    if on_forward is not None:
+        on_forward(dict(meta))
     a_arr = _a_dense(a_t)
     root, root_residual = c4v_root_parametrize(
         jnp.asarray(C_t.todense()),

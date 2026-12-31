@@ -28,8 +28,6 @@
 1 tests/test_pess_validation.py
 1 tests/test_root_implicit_gradient_check.py
 1 tests/test_root_implicit_symmetric_wiring.py
-1 tests/test_split_ctm_doublelayer_projector.py
-1 tests/test_split_ctm_large_d_memory.py
 1 tests/test_su_667_product_state.py
 1 tests/test_trg.py
 2 tests/test_coarse_grain.py
@@ -58,8 +56,5 @@
 3 tests/test_optimizer_run_independence_973.py
 3 tests/test_projector_backward_default_1028.py
 3 tests/test_root_implicit_ignored_knobs.py
-3 tests/test_split_ctm_2site_ad.py
-3 tests/test_split_ctm_chi_frozen_726.py
-3 tests/test_split_ctm_tensor.py
 3 tests/test_su_865_symmetric_collapse.py
 3 tests/test_symmetric_2site_ad_gradient.py

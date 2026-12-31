@@ -78,9 +78,9 @@ def absorb_sqrt_singular_values(
     """
     # Backward-safe sqrt.  The adjoint of ``jnp.sqrt`` is ``0.5 / sqrt(s)``,
     # which is ``+inf`` at ``s == 0``.  Rank-deficient SVD bonds carry exact
-    # zero singular values — e.g. the lossless split-CTM edge SVD padded to
-    # ``chi_I > rank`` (exposed once the env corner is the rank-1
-    # variPEPS ``chi_init=1`` seed) — so the naive sqrt NaNs the gradient.
+    # zero singular values — first seen on a lossless edge SVD padded past
+    # its rank (the since-removed split CTM, on the rank-1 variPEPS
+    # ``chi_init=1`` seed) — so the naive sqrt NaNs the gradient.
     # Mask sub-threshold entries with the standard double-``where`` guard: the
     # forward value ``sqrt(0) = 0`` is unchanged (those bond entries carry no
     # weight), but the masked adjoint is ``0`` instead of ``inf``.  Mirrors the

@@ -335,23 +335,3 @@ def _real_start(unit_cell):
         "a": _wrap_as_dense_tensor(_real_site(0)),
         "b": _wrap_as_dense_tensor(_real_site(1)),
     }
-
-
-# ``slow``: the split CTM compiles its own forward and backward, 17-72 s per
-# case on 12 CPU cores (2026-12-04), and it guards an experimental path.
-@pytest.mark.slow
-@pytest.mark.parametrize("unit_cell", UNIT_CELLS)
-def test_a_split_ctm_run_ignores_a_stale_residual(monkeypatch, unit_cell):
-    """On the multisite cell only the step gradient is checked.  A split
-    multisite dφ probe fails before any residual check: the fused env that
-    seeds it reaches the split sweep (``AttributeError: 'CTMTensorEnv' object
-    has no attribute 'T1_ket'``, 2026-12-04).  The split CTM is frozen."""
-    _report_residual(monkeypatch, _BLOWN_UP)
-    multisite = unit_cell == "multisite"
-    outcomes = _dphi_outcomes(monkeypatch, probe=not multisite)
-    ctm = CTMConfig(chi=4, fuse_virtual_legs=False)
-    _run(_config(unit_cell, ctm=ctm, gs_num_steps=1), _real_start(unit_cell))
-    if multisite:
-        assert outcomes == ["searched"], outcomes
-    else:
-        assert _one_kept_probe(outcomes), f"{unit_cell}: {outcomes}"

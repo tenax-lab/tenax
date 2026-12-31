@@ -303,12 +303,25 @@ def su_pair():
     ``todense()`` on a symmetric pair is licensed here because the result is
     small (CLAUDE.md): the assertion reads the size off the indices.
     """
+    import warnings
+
     from tenax import iPEPSConfig
     from tenax.algorithms.ipeps import heisenberg_gate_u1sz, ipeps
     from tenax.core.tensor import DenseTensor, SymmetricTensor
 
-    cfg = iPEPSConfig(max_bond_dim=2, num_imaginary_steps=_SU_STEPS, dt=_SU_DT)
-    _, (A, B), _ = ipeps(heisenberg_gate_u1sz(), _pair(), cfg, compute_energy=False)
+    # The legacy engine (deprecated, #869): the regime of
+    # ``test_one_ad_step_under_raise_matches_dense`` (one step descends below
+    # -0.6595 from the SU energy -0.65900337) was measured on its state.  On
+    # the rewrite's state the step ends at -0.6594969.
+    cfg = iPEPSConfig(
+        max_bond_dim=2,
+        num_imaginary_steps=_SU_STEPS,
+        dt=_SU_DT,
+        su_engine="legacy",
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        _, (A, B), _ = ipeps(heisenberg_gate_u1sz(), _pair(), cfg, compute_energy=False)
     for name, t in (("A", A), ("B", B)):
         assert isinstance(t, SymmetricTensor) and len(t.blocks) > 1, (
             f"{name} is not a charged SymmetricTensor after simple update"

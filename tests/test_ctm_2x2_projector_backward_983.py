@@ -196,72 +196,17 @@ def test_flow_survives_the_config_and_the_jit_boundary():
         CTMConfig(projector_backward="not-a-mode")
 
 
-def test_flow_reaches_the_split_2x2_projector_too():
-    """The split recipe calls the same projector and must honour the option.
-
-    ``_compute_split_plaquette_projector_pair`` used to call
-    ``_compute_2x2_projector`` without forwarding ``projector_backward``, so
-    the split 2x2 path silently kept the frozen default no matter what the
-    caller asked for.  Asserts the forward is untouched and the gradient
-    genuinely moves.
-    """
-    from tenax.algorithms._split_ctm_tensor_convergence import (
-        _split_ctm_sweep_multisite,
-    )
-    from tenax.algorithms._split_ctm_tensor_init import (
-        initialize_split_ctm_tensor_env,
-    )
-
-    chi = 4
-    A_data = _random_site(D=2, seed=5)
-    env0 = jax.tree.map(
-        jax.lax.stop_gradient,
-        initialize_split_ctm_tensor_env(_wrap_as_dense_tensor(A_data), chi, chi),
-    )
-
-    def f(p, projector_backward):
-        A = _wrap_as_dense_tensor(p)
-        out = _split_ctm_sweep_multisite(
-            {(0, 0): env0},
-            {(0, 0): A},
-            {(0, 0): A.bar()},
-            SINGLE_SITE_NEIGHBORS,
-            chi,
-            chi,
-            True,
-            "2x2",
-            projector_backward=projector_backward,
-        )[(0, 0)]
-        s = jnp.linalg.svd(out.C1.todense(), compute_uv=False)
-        w = jnp.arange(1, s.shape[0] + 1, dtype=s.dtype)
-        return jnp.sum(w * s / (s[0] + 1e-30))
-
-    assert float(f(A_data, "auto")) == float(f(A_data, "flow")), (
-        "the forward moved -- only the VJP may change"
-    )
-
-    g_auto = jax.grad(lambda p: f(p, "auto"))(A_data)
-    g_flow = jax.grad(lambda p: f(p, "flow"))(A_data)
-    assert jnp.all(jnp.isfinite(g_flow))
-    assert float(jnp.linalg.norm(g_flow - g_auto)) > 1e-10, (
-        "'flow' changed nothing on the split recipe -- projector_backward is "
-        "not reaching _compute_2x2_projector through the split call chain"
-    )
-
-
 @pytest.mark.parametrize(
-    ("fuse_virtual_legs", "coords", "leaf"),
+    ("coords", "leaf"),
     [
-        (True, [(0, 0)], "ctm_energy_explicit"),
-        (False, [(0, 0)], "ctm_energy_split_explicit"),
-        (False, [(0, 0), (1, 0)], "ctm_energy_split_explicit_2site"),
+        ([(0, 0)], "ctm_energy_explicit"),
     ],
 )
-def test_the_optimizer_dispatcher_forwards_flow(fuse_virtual_legs, coords, leaf):
+def test_the_optimizer_dispatcher_forwards_flow(coords, leaf):
     """``make_ctm_energy_fn`` must hand ``projector_backward`` to every leaf.
 
     This option has now been dropped at three successive layers -- the
-    projector itself, then the split sweep/energy chain, then the optimizer
+    projector itself, then a sweep/energy chain, then the optimizer
     dispatcher that ``optimize_gs_ad`` actually calls.  Each time the layer
     below was correct and the caller simply did not pass the argument, which
     is invisible to any test that exercises only the layer below.
@@ -270,7 +215,7 @@ def test_the_optimizer_dispatcher_forwards_flow(fuse_virtual_legs, coords, leaf)
     energy functions, and read back the kwarg they were called with.  No CTM
     runs, so it is nearly free and it fails loudly if a fourth layer forgets.
     """
-    from tenax.algorithms import _ctm_energy_ad, _split_ctm_energy_ad
+    from tenax.algorithms import _ctm_energy_ad
     from tenax.algorithms.ipeps_ad_policy import make_ctm_energy_fn
     from tenax.algorithms.ipeps_config import CTMConfig
 
@@ -282,8 +227,6 @@ def test_the_optimizer_dispatcher_forwards_flow(fuse_virtual_legs, coords, leaf)
 
     targets = {
         "ctm_energy_explicit": _ctm_energy_ad,
-        "ctm_energy_split_explicit": _split_ctm_energy_ad,
-        "ctm_energy_split_explicit_2site": _split_ctm_energy_ad,
     }
     originals = {name: getattr(mod, name) for name, mod in targets.items()}
     for name, mod in targets.items():
@@ -292,7 +235,6 @@ def test_the_optimizer_dispatcher_forwards_flow(fuse_virtual_legs, coords, leaf)
         cfg = CTMConfig(
             chi=4,
             projector_backward="flow",
-            fuse_virtual_legs=fuse_virtual_legs,
         )
         neighbors = {
             c: {d: c for d in ("left", "right", "top", "bottom")} for c in coords

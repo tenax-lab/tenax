@@ -461,6 +461,7 @@ def _su_pair_d2():
     import warnings
 
     from tenax import CTMConfig, heisenberg_gate, ipeps, iPEPSConfig
+    from tenax.algorithms.ipeps import _perturb_su_start
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -475,6 +476,8 @@ def _su_pair_d2():
             ),
             compute_energy=False,
         )
+    # Off the near-symmetric SU state (#1314).
+    A, B = _perturb_su_start((A, B))
     return {(0, 0): A * (1 / A.norm()), (1, 0): B * (1 / B.norm())}
 
 

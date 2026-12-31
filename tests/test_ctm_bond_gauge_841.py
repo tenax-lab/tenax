@@ -443,7 +443,7 @@ def test_complex_gradient_is_finite_with_a_dead_chi_index(dense_2site):
 
 
 # --------------------------------------------------------------------------
-# 6. Codex P1s on #1057: block-sparse, and refused on split CTM
+# 6. Codex P1 on #1057: block-sparse
 # --------------------------------------------------------------------------
 
 
@@ -467,22 +467,6 @@ def test_symmetric_path_never_densifies(ferm_2site, monkeypatch):
     fixed = _bond_phase_fix_envs(scrambled, envs, fams)
     monkeypatch.undo()
     assert _env_dist(envs, fixed) < 1e-12
-
-
-def test_bond_phase_is_refused_on_split_ctm():
-    """The split forwards never read ``forward_gauge``; accepting
-    ``bond_phase`` there would silently run another gauge."""
-    from tenax.algorithms.ipeps_ad_policy import validate_split_ctm_config
-    from tenax.algorithms.ipeps_config import CTMConfig
-
-    cfg = CTMConfig(chi=4, fuse_virtual_legs=False, forward_gauge="bond_phase")
-    for recipe in ("1x1", "2x2"):
-        with pytest.raises(NotImplementedError, match="bond_phase"):
-            validate_split_ctm_config(cfg, recipe)
-    # Regime: the same split config with the default gauge is accepted.
-    validate_split_ctm_config(
-        CTMConfig(chi=4, fuse_virtual_legs=False, forward_gauge="phase"), "2x2"
-    )
 
 
 # --------------------------------------------------------------------------

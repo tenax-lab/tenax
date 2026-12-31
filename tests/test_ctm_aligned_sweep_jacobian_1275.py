@@ -60,8 +60,16 @@ def fixed_point():
         return g
 
     mp.setattr(ead, "_make_jit_ctm_step", wrap)
+    # The legacy engine (deprecated, #869): the regime above was measured on
+    # its state.  On the rewrite's near-symmetric state, perturbed or not, the
+    # pairs are not split the same way and the backward is 3e-4 to 1.5e-2 off
+    # the FD (#1314); the fix has to be certified on the state it was built on.
     su = iPEPSConfig(
-        max_bond_dim=3, num_imaginary_steps=100, dt=0.05, ctm=CTMConfig(chi=CHI)
+        max_bond_dim=3,
+        num_imaginary_steps=100,
+        dt=0.05,
+        ctm=CTMConfig(chi=CHI),
+        su_engine="legacy",
     )
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")

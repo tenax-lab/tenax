@@ -215,7 +215,7 @@ converged variational value), scales cleanly to chi=64+, never NaNs.
 - `gs_implicit_ad=False` — backprop through unrolled steps (explicit AD; opt-in, the default is `True` / implicit diff).
 - `gs_projector_method="qr"` — QR projectors (recommended for explicit AD).
 - `forward_gauge`: leave it at `"auto"`, the config default.  The explicit
-  energy (`ctm_energy_explicit`, and its split variants) and its warm-start,
+  energy (`ctm_energy_explicit`) and its warm-start,
   probe and final-evaluation forwards apply **no** forward gauge, so
   `optimize_gs_ad` raises `NotImplementedError` for every other value
   (`"phase"`, `"bond_phase"`, `"sigma"`, `"qr"`, `"none"`; #1074) instead of
@@ -258,9 +258,9 @@ constants (#983). `"standard"` and `"lorentzian"` freeze them. `"auto"`
   against 1–5e-6 flowing, with the adjoint residual at ~3e-11. The adjoint is
   solvable because `"bond_phase"` gives the forward an element-wise fixed
   point (#841).
-- **Every other path** (explicit AD, split CTM, `"phase"` gauge,
+- **Every other path** (explicit AD, `"phase"` gauge,
   `ctm_ad_mode` engines): `"auto"` stays frozen. Pass `"flow"` explicitly on
-  explicit AD (`gs_implicit_ad=False`, fused or split). Measured AD-vs-finite-difference on `ctm_energy_explicit` goes from
+  explicit AD (`gs_implicit_ad=False`). Measured AD-vs-finite-difference on `ctm_energy_explicit` goes from
   0.229–0.928 frozen to 0.944–0.994 flowing, and on a single CTM sweep from
   ratios spanning −7.98…+14.95 (wrong by up to 15×, sometimes wrong in sign)
   to 1.000000.
@@ -344,9 +344,8 @@ graph in memory).
   (fused virtual legs, no `chi_ramp`, `ctm_ad_mode=None`) runs
   `"bond_phase"` (#841, below) in the loss and in every warm-start /
   line-search / final-evaluation forward; with `chi_ramp` it silently runs
-  `"phase"` instead, and with split CTM (`fuse_virtual_legs=False`) or a
-  `ctm_ad_mode` engine it resolves to `"phase"` (the split energies apply no
-  forward gauge, #1074).  Set `forward_gauge="phase"` explicitly to opt out of
+  `"phase"` instead, and with a `ctm_ad_mode` engine it resolves to
+  `"phase"`.  Set `forward_gauge="phase"` explicitly to opt out of
   the bond gauge.  These two are the only concrete values this path
   accepts; `validate_ctm_for_implicit_ad` (`ipeps_ad_policy.py`) raises
   `ValueError` for anything else, `"sigma"` included; there is no `sigma`
@@ -398,9 +397,7 @@ rollback.
 
 Between `gmres_tol` and the ceiling the gradient is used, as before. `None`
 turns the check off, and a ceiling below `gmres_tol` raises `ValueError`. Only
-the fused engine of this path reads the setting: the split CTM
-(`fuse_virtual_legs=False`) records no residual, and the other paths do not
-use this backward.
+this path reads the setting; the other paths do not use this backward.
 
 **Arnoldi spectral-radius precheck** (not run by `optimize_gs_ad`):
 
@@ -546,9 +543,7 @@ One run per mode; compile times on that host vary by about ±20%.  With
 the GMRES-path backward compile drops 51%.  Carrying `J_params^T λ` through
 the fused loop instead was measured and rejected: it doubled the fused
 program's compile.  `"separate"` keeps the old programs, for reproducing
-runs from before the flip.  The split CTM (`fuse_virtual_legs=False`) has
-its own chain rule: `"auto"` leaves it alone there and an explicit `"joint"`
-is refused.
+runs from before the flip.
 
 #### Persistent compilation cache
 
@@ -804,7 +799,7 @@ A, env, E = optimize_gs_ad(sublattice_rotate_gate(heisenberg_gate()),
   `ctm_conv_method="sv"`, `projector_backward` `"standard"` or
   `"lorentzian"`, `on_unconverged="warn"`, the χ-changing knobs and
   schedules, `gs_stall_recovery="noise"`, `gs_checkpoint_path`,
-  `gs_recipe="1x1"`, `cg_gates`, `fuse_virtual_legs=False`, `gs_optimizer`
+  `gs_recipe="1x1"`, `cg_gates`, `gs_optimizer`
   other than `"lbfgs"`, `gs_line_search=False`, `ctm_mixing > 0`, `ctm_anderson_depth > 0` and a
   `device_mesh` that is not `None`.
 - Not applied: `gs_metric_precond`, `gs_max_grad_norm`,
@@ -823,7 +818,7 @@ A, env, E = optimize_gs_ad(sublattice_rotate_gate(heisenberg_gate()),
   runs with `max_iter` and `conv_tol`. The settings that act only through
   a refused setting or on another engine are not read either: the
   `chi_auto_bump_*` and `ctmrg_heuristic_increase_chi_*` sub-settings,
-  `chi_max`, `qr_warmup_steps`, `chi_I`, `rel_floor` and `ctm_chunk_size`.
+  `chi_max`, `qr_warmup_steps`, `rel_floor` and `ctm_chunk_size`.
 - A charged C4v site with `unit_cell="2site"` and `gs_c4v=True` is refused:
   the 1x1 charged ansatz is already the 2-sublattice state.
 - `jax.grad` through `ctm_tensor_c4v` itself still raises on charged
@@ -881,7 +876,7 @@ many as Hasik's elementary tensors; whether the two span the same space was
 not checked.
 
 (root-implicit-ad)=
-### Path 5: Root Implicit AD (Opt-In; dense 1×1 and 2-site checkerboard)
+### Path 5: Root Implicit AD (Opt-In; dense 1×1, C4v 1×1 and 2-site checkerboard)
 
 Root implicit differentiation of the CTMRG fixed point, following
 Burgelman et al., [arXiv:2607.15030](https://arxiv.org/abs/2607.15030).
@@ -896,9 +891,19 @@ Backward: solve the adjoint of F -- no SVD or eigh backward anywhere in
           the gradient path
 ```
 
-**This is an accuracy/stability lever, not a speed one.** The paper's own
-§VI.3 shows implicit differentiation *losing* to fixed-point iteration at
-the bond dimensions we run. The reason to reach for it is #566 and #687:
+**Here, this is an accuracy/stability lever, not a speed one.** The paper
+(§VI) times the gradient's linear solve against nested fixed-point
+differentiation in three cases.  Implicit differentiation is faster at every
+size for C4v CTMRG (§VI.1) and for single-site boundary MPS (§VI.2), both on
+the Heisenberg model.  For CTMRG without spatial symmetry on a 2×2 cell
+(§VI.3, Fermi–Hubbard, fZ2 × U(1) tensors) the fixed-point method is usually
+faster at low and moderate D and chi, and implicit wins only at large D and
+chi, with better asymptotic scaling.  The engines here are the §V ones
+(asymmetric CTMRG); the §III C4v engine exists
+(`_ctm_c4v_root_implicit.py`) but no `ctm_ad_mode` selects it.  The paper
+does not time single-site asymmetric CTMRG.  Against our own default
+backward, the §V engines are slower at every size measured (the table
+below).  The reason to reach for it is #566 and #687:
 the block-sparse SVD/eigh VJP compile wall, and the accuracy floor of the
 SVD backward on a degenerate discarded spectrum. At `D=3, chi=4` explicit
 back-propagation returns **NaN for every entry** — the SVD backward
@@ -922,11 +927,37 @@ config = iPEPSConfig(
 )
 ```
 
-**Current scope: dense 1×1 and dense 2-site checkerboard cells; block-sparse 1×1.**
+**Current scope: dense 1×1 (asymmetric or C4v) and dense 2-site checkerboard cells; block-sparse 1×1.**
 
 - `ctm_ad_mode="root_implicit"` — the dense asymmetric engine. Takes a
   `DenseTensor`; a `SymmetricTensor` is refused and points at the mode
   below.
+- `ctm_ad_mode="root_implicit"` with **`gs_c4v=True`** on a 1×1 cell — the
+  paper's §III C4v engine (`c4v_root_implicit_energy_and_grad`). The
+  optimizer steps the coefficients in the orthonormal C4v basis, as the
+  default `gs_c4v` path does, so no update leaves the symmetric subspace;
+  the coefficient gradient is the engine's `dE/dA` projected on that basis.
+  Dense only. As on every C4v path, a Néel-ordered model needs
+  `sublattice_rotate_gate`. Against `ctm_ad_mode="c4v_reference"` on the
+  same states (`benchmarks/bench_c4v_root_implicit.py`) it matches finite
+  differences to 1e-7 and is 1.0–2.2× faster per gradient at D=2–4,
+  χ=8–36; the forward CTM dominates at the larger sizes.
+
+  ```python
+  config = iPEPSConfig(
+      max_bond_dim=2,
+      unit_cell="1x1",
+      gs_c4v=True,
+      gs_implicit_ad=True,
+      gs_num_steps=40,
+      gs_line_search=False,
+      gs_metric_precond=False,
+      ctm=CTMConfig(chi=8, max_iter=200, conv_tol=1e-10,
+                    ctm_ad_mode="root_implicit"),
+  )
+  A_opt, env, E = optimize_gs_ad(sublattice_rotate_gate(heisenberg_gate()),
+                                 None, config)
+  ```
 - `ctm_ad_mode="root_implicit_symmetric"` — the `SymmetricTensor` engine
   (#715 Phase 3), where this path's reason to exist actually pays off:
   #566 and #687 are the block-sparse SVD/eigh VJPs, and there are none
@@ -955,12 +986,16 @@ config = iPEPSConfig(
   could not be passed as that `op`.) A general `Lattice` (kagome, honeycomb,
   ...) is not a rectangular periodic grid and is refused rather than silently
   optimising the wrong model. `root_implicit_symmetric` stays 1×1 only.
+  On the 2-site cell the forward CTM does not converge at D=3, chi=16: the
+  element change stays near 0.5 after 200 sweeps, where the default path
+  converges on the same state (#1322).  It runs at D=2, chi=8.
 
 - **Rejected rather than silently ignored:** `chi_auto_bump`, `chi_ramp`,
-  `ctmrg_heuristic_increase_chi`, `fuse_virtual_legs=False`,
-  `gs_checkpoint_path`, `cg_gates`, `gs_optimizer="cg"`, `gs_c4v`, and
-  `rel_floor` on any variant but dense 1×1 (only that engine takes a
-  rank-clamp override). These depend on behaviour this path does not have,
+  `ctmrg_heuristic_increase_chi`,
+  `gs_checkpoint_path`, `cg_gates`, `gs_optimizer="cg"`, `gs_c4v` on the
+  2-site cell or with `root_implicit_symmetric` (no engine there projects
+  into the C4v basis), and `rel_floor` on any variant but the dense
+  asymmetric 1×1 one (only that engine takes a rank-clamp override). These depend on behaviour this path does not have,
   so it refuses them instead of quietly dropping them.
 - **Warns and falls back:** `gs_metric_precond` and `gs_line_search`. Both
   are effectively default-on, so refusing them would reject this path's own
@@ -1111,11 +1146,66 @@ The two land 7.9e-04 apart, and explicit AD is still descending at
 remaining progress, not a disagreement between the gradients.
 
 The 63x is the point to take seriously, and it is not a defect to be tuned
-away: it is the same conclusion as the paper's §VI.3. **Do not choose this
-path for speed.** Choose it when explicit back-propagation cannot produce a
+away: it fits the paper's §VI.3, where asymmetric CTMRG wins only at large D
+and chi. **Do not choose this path for speed.** Choose it when explicit back-propagation cannot produce a
 gradient at all — at `D=3, chi=4` it returns NaN for every entry while this
 path is finite and finite-difference-correct — or to avoid the block-sparse
 SVD/eigh VJP compile wall (#566, #687).
+
+**Against the default implicit backward** (Path 2), measured 2026-12-30 with
+`benchmarks/bench_root_implicit_ad.py`: Heisenberg, the same simple-update
+start (200 × 0.05) and the same optimizer for both modes (L-BFGS, no line
+search, no metric preconditioner, since this path runs neither), CTM
+`conv_tol=1e-8`, CPU, 12 cores.  "Per step" is the steady cost of one L-BFGS
+step, with compilation, the simple update and the first CTM taken out.
+
+| cell | D, chi | default per step | root implicit per step | ratio | peak RSS (default / root) |
+|------|--------|------------------|------------------------|-------|---------------------------|
+| 1×1 | 2, 8 | 0.24 s | 6.4 s | 26× | 1.2 / 2.4 GB |
+| 1×1 | 2, 16 | 0.67 s | 7.9 s | 12× | 1.4 / 2.5 GB |
+| 1×1 | 3, 16 | 1.87 s | 6.6 s | 3.5× | 1.8 / 3.0 GB |
+| 2-site | 2, 8 | 0.24 s | 35.5 s | 145× | 1.8 / 5.4 GB |
+| 2-site | 3, 16 | 11.0 s | does not converge (#1322) | — | 2.4 / — |
+
+After 11 steps the two modes reach the same energy: −0.66023109 at D=2 on
+both cells, and 1.2e-5 apart at D=3 on 1×1.  On 1×1 the root-implicit step
+cost is nearly flat in D and chi here (6.4 to 7.9 s), so the ratio falls as
+the default path's cost grows; where they cross is not measured.  At D=2,
+chi=16 on the 2-site cell neither mode ran: both forward CTMs stopped just
+above `conv_tol` (`CTMNotConvergedError`).  Run one case with:
+
+```
+JAX_PLATFORMS=cpu .venv/bin/python benchmarks/bench_root_implicit_ad.py \
+  --mode root_implicit --unit-cell 1x1 --size large --steps 10 --out OUT.json
+```
+
+**The C4v engine** (§III, `_ctm_c4v_root_implicit.c4v_root_implicit_energy_and_grad`;
+no `ctm_ad_mode` selects it) against the `"c4v_reference"` backward, measured
+2026-12-30 with `benchmarks/bench_c4v_root_implicit.py`: one energy and
+gradient on the same C4v state (a few `c4v_reference` L-BFGS steps from a
+fixed random start; at D=4 the optimized D=3 state embedded with 1e-2 noise,
+because the reference adjoint returned a NaN residual while building it), the
+rotated Heisenberg gate, forward `conv_tol=1e-10`, CPU, 12 cores.  "Error" is
+the relative error of `g · v` against a central difference (h=1e-4) along one
+fixed C4v direction `v`.
+
+| D | chi | root C4v | `c4v_reference` | speed-up | root error | reference error |
+|---|-----|----------|-----------------|----------|------------|-----------------|
+| 2 | 8 | 0.17 s | 0.36 s | 2.2× | 1.0e-7 | 2.0 |
+| 2 | 16 | 0.19 s | 0.43 s | 2.2× | 1.1e-7 | 2.0 |
+| 2 | 32 | 0.42 s | 0.53 s | 1.3× | 1.1e-7 | 9.3e-3 |
+| 3 | 9 | 0.42 s | 0.59 s | 1.4× | 1.0e-7 | 6.8e-3 |
+| 3 | 18 | 0.64 s | 0.83 s | 1.3× | 1.1e-7 | 5.0e-2 |
+| 3 | 36 | 1.66 s | 1.64 s | 1.0× | 3.8e-7 | 9.3e-4 |
+| 4 | 16 | 1.33 s | 1.20 s | 0.9× | 9.0e-9 | 1.4e-1 |
+| 4 | 32 | 5.50 s | 5.44 s | 1.0× | 6.4e-8 | 1.5e-1 |
+
+The times include the forward CTM, which dominates at the larger sizes, so
+the two are level there (run to run, a ratio moved by about 10%).  Peak RSS
+is 5–15% lower on the root path.  The energies agree to 2e-11.  The C4v
+engine's gradient is FD-accurate at every size; the `c4v_reference`
+gradient is not (a factor of 3 at D=2, chi=8 and 16, with its own forward
+and with or without damping, BiCGStab or GMRES, at `adjoint_tol=1e-10`; #1324).
 
 ## Seeded symmetric 2-site runs: the layout re-check
 
@@ -1141,8 +1231,7 @@ is re-checked:
   D=2 U(1) XXZ point: partner noise up to 1.5e-15, closest real gap 5.6e-5.
   Must be finite and `>= 0`.
 
-The re-check is skipped for a dense seed (no chi layout) and on the split-CTM
-path.  With `return_history=True`, `history["layout_changes"]` lists the steps
+The re-check is skipped for a dense seed (no chi layout).  With `return_history=True`, `history["layout_changes"]` lists the steps
 where the layout changed, and `history["layout_recheck_uncertified"]` the
 steps where a re-check found a different layout but did not certify it (not
 acted on).  A layout that recurs during a run raises a `RuntimeWarning`: the
@@ -1289,9 +1378,9 @@ Their intended use is summarized below:
 
 | Mode | Explicit AD (Path 1) | Implicit AD (Path 2, VJP) | Notes |
 |------|----------------------|----------------------------|-------|
-| ``"auto"`` (default) | Accepted; the explicit energy and its forwards apply no forward gauge (#1074) | Runs ``"bond_phase"``; resolves to ``"phase"`` with ``chi_ramp``, split CTM, or ``ctm_ad_mode`` (the split energies apply no forward gauge, #1074) | Resolved silently at the path entry; never reaches a CTM. The legacy ``ad_utils`` paths run ``"phase"``. |
+| ``"auto"`` (default) | Accepted; the explicit energy and its forwards apply no forward gauge (#1074) | Runs ``"bond_phase"``; resolves to ``"phase"`` with ``chi_ramp`` or ``ctm_ad_mode`` | Resolved silently at the path entry; never reaches a CTM. The legacy ``ad_utils`` paths run ``"phase"``. |
 | ``"phase"`` | Refused (`NotImplementedError`): no gauge is applied here (#1074) | Accepted (explicit opt-out of the bond gauge) | Cheapest gauge fix; Frobenius + differentiable phase fix. Works for 1-site and 2-site. |
-| ``"bond_phase"`` | Refused (`NotImplementedError`) | **Accepted (what ``"auto"`` runs)**, #841 | ``"phase"`` plus one sign/phase per chi index of every bond family, aligned to the previous env. Exact gauge transform. Removes the per-bond-index Z2 sign cycle that keeps ``"phase"`` from an element-wise fixed point (D=3 fermionic t-V, chi=12: stationarity residual 0.805 → ~5e-9). Not with ``chi_ramp``, split CTM, or ``ctm_ad_mode`` set (those engines own their CTM); explicit AD refuses it too. Charge sectors are grouped by block structure, not values: a bond whose stored blocks are numerically disconnected (exact zeros from rank deficiency) is only partly aligned, and the #841 stationarity guard then warns. |
+| ``"bond_phase"`` | Refused (`NotImplementedError`) | **Accepted (what ``"auto"`` runs)**, #841 | ``"phase"`` plus one sign/phase per chi index of every bond family, aligned to the previous env. Exact gauge transform. Removes the per-bond-index Z2 sign cycle that keeps ``"phase"`` from an element-wise fixed point (D=3 fermionic t-V, chi=12: stationarity residual 0.805 → ~5e-9). Not with ``chi_ramp`` or ``ctm_ad_mode`` set (those engines own their CTM); explicit AD refuses it too. Charge sectors are grouped by block structure, not values: a bond whose stored blocks are numerically disconnected (exact zeros from rank deficiency) is only partly aligned, and the #841 stationarity guard then warns. |
 | ``"qr"`` | Refused (`NotImplementedError`, #1074) | Refused (`ValueError`) | Forward-only CTM, notebooks, diagnostics. |
 | ``"sigma"`` | Refused (`NotImplementedError`, #1074) | Refused (`ValueError`) | Power iteration (30 steps) per sweep. |
 | ``"none"`` | Refused (`NotImplementedError`, #1074) | Refused (`ValueError`) | Legacy ``ad_utils`` paths: isolates gauge-fix cost from projector cost. |
@@ -1303,7 +1392,7 @@ the `sigma` row described a configuration that never ran (#808).
 
 **No silent gauge promotion**: only the ``"auto"`` default is resolved.
 On implicit AD ``optimize_gs_ad`` passes an explicit ``ctm.forward_gauge``
-through unchanged (the split energies then apply none, #1074); explicit AD
+through unchanged; explicit AD
 refuses every value but ``"auto"`` (#1074); and an explicit ``"bond_phase"``
 on any other path that cannot honour it raises.  This was
 previously achieved through an auto-promotion of ``"qr"`` → ``"phase"``;
@@ -1513,18 +1602,19 @@ resume is refused if the lattice's site order, bonds or neighbour map
 changed, because the saved per-site tensors and environments follow that
 order. With explicit AD (`gs_implicit_ad=False`)
 the fused gradient forward is checked as well (#1084), on the residual of its
-last differentiated sweep; see Path 1 for its converged warmup. Split CTM
-(`fuse_virtual_legs=False`) does not check convergence yet. Where a forward is
+last differentiated sweep; see Path 1 for its converged warmup. Where a forward is
 not checked, the optimizer continues on an unconverged forward without raising
 or warning.
 
-**Root-implicit engines** (`ctm_ad_mode="root_implicit"` on `"1x1"` and
-`"2site"`, and `"root_implicit_symmetric"`) check two forwards (#1084): each
-step's gradient forward, which the engine runs itself, and the CTM behind the
-final energy. The gradient forward is checked before the engine's
-root-residual gate. Its convergence measure is the largest element-wise change
-of the normalised environment over the last sweep, not the corner singular
-values, and the message names it as such. These engines have no rollback,
+**Root-implicit engines** (`ctm_ad_mode="root_implicit"` on `"1x1"`, with or
+without `gs_c4v`, and on `"2site"`, and `"root_implicit_symmetric"`) check two
+forwards (#1084): each step's gradient forward, which the engine runs itself,
+and the CTM behind the final energy. The gradient forward is checked before
+the engine's root-residual gate. Its convergence measure is the largest
+element-wise change of the normalised environment over the last sweep, not
+the corner singular values, and the message names it as such; the C4v engine
+is the exception, and reports the change of the normalised corner singular
+values. These engines have no rollback,
 line search or warm-start cache, and they refuse `gs_checkpoint_path`, so under
 `"raise"` an unconverged forward stops the run with `CTMNotConvergedError` and
 leaves no checkpoint.

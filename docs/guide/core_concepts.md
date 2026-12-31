@@ -172,7 +172,7 @@ All three methods are available on both `DenseTensor` and `SymmetricTensor`.
 - **`dagger()`** — full conjugate transpose: conjugate data, dual all charges
   (negate for U(1)), flip all flows, and apply fermionic twist phases.
 - **`bar()`** — conjugate with flipped flows but **no charge dual**. This is
-  used by the split CTM algorithm as the bra operation because it produces
+  the bra-layer operation of the CTM double layer because it produces
   opposite flows (needed for contraction) with identical charges (needed for
   equality-based block matching in the contraction engine).
 

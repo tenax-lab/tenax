@@ -311,8 +311,6 @@ result = idmrg(W, config)
 
 ### v0.9.0 refusals (not bugs)
 
-- `NotImplementedError` from the split CTM (`fuse_virtual_legs=False`,
-  `ctm_split_*`) on `SymmetricTensor` input — it is dense-only; use the fused CTM.
 - `NotImplementedError` for fermionic gates/sites with `gs_c4v=True`, a
   root-implicit `ctm_ad_mode`, or non-fermionic sites (#1059) — these used to
   drop the fermionic signs silently.

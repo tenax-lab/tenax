@@ -2,7 +2,7 @@
 
 Per architectural decision **P1** (parallel module families), this module
 mirrors the patterns of :mod:`tenax.algorithms._ctm_projector` WITHOUT
-importing from it.  The square / split CTM projector handles a rank-4
+importing from it.  The square CTM projector handles a rank-4
 "grown corner" with a 4-leg fused convention; the honeycomb projector
 handles a rank-3 "boundary" with the fused-flow convention established
 by :func:`tenax.algorithms._ctm_honeycomb_init._double_layer_honeycomb`.

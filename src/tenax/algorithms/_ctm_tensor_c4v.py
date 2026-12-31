@@ -77,6 +77,7 @@ def _c4v_sweep_with_projector(
     projector_method: str = "eigh",
     *,
     canonical_gauge: bool = False,
+    align_to: Tensor | None = None,
 ) -> tuple[Tensor, Tensor, Tensor]:
     """One C4v CTM sweep (single "down" move), returning its projector too.
 
@@ -88,7 +89,14 @@ def _c4v_sweep_with_projector(
         projector_method: ``"eigh"`` or ``"qr"``.
         canonical_gauge: Rotate the new projector inside its column span so
             that ``(C_new, T_new)`` is in the canonical gauge of
-            :func:`_c4v_canonical_rotation`.  Dense input only.
+            :func:`_c4v_canonical_rotation`.  Dense, real input: for complex
+            input the C4v gauge group is real orthogonal, which cannot
+            remove the eigensolver's complex column phases.
+        align_to: A projector from an earlier sweep.  When given, each kept
+            column of the new projector is multiplied by the phase that
+            makes its overlap with the same column of ``align_to`` real and
+            positive (:func:`_align_projector_phases`).  Dense input only;
+            the complex-input gauge of the ``c4v_reference`` path (#1324).
 
     Without ``canonical_gauge`` the eigensolver's arbitrary column basis
     passes into ``T``.  A converged ``(C, T)`` is then a fixed point only up
@@ -139,6 +147,10 @@ def _c4v_sweep_with_projector(
     P, _, _eps_t = _compute_projector_tensor(
         Qf, Qf, chi, projector_method
     )  # C4v eigh/qr: P_1 == P_2, second slot intentionally discarded
+    if canonical_gauge and align_to is not None:
+        raise ValueError("canonical_gauge and align_to are exclusive.")
+    if align_to is not None:
+        P = _align_projector_phases(P, align_to)
 
     # 4. Apply projector to edge: T_new = P† · Tg · P (paired projector
     # contraction; see _ctm_tensor_moves note for why this stays .bar())
@@ -197,12 +209,12 @@ _PROBE_WEIGHT = 1e-2
 
 
 def _c4v_canonical_rotation(c: jax.Array, t: jax.Array) -> jax.Array:
-    """The unitary ``D`` that puts a C4v ``(C, T)`` into its canonical gauge.
+    """The orthogonal ``D`` that puts a C4v ``(C, T)`` into its canonical gauge.
 
-    ``(C, T)`` and ``(D^H C D, D^H T D)`` are the same environment for any
-    unitary ``D``.  This returns the ``D`` that depends on that orbit only,
-    not on the element of it it is given: ``D(V^H C V, V^H T V) = V^H D(C, T)``
-    up to a column phase it then fixes.  A sweep that ends in this gauge
+    ``(C, T)`` and ``(D^T C D, D^T T D)`` are the same environment for any
+    real orthogonal ``D``.  This returns the ``D`` that depends on that orbit
+    only, not on the element of it it is given:
+    ``D(V^T C V, V^T T V) = V^T D(C, T)`` up to a column sign it then fixes.  A sweep that ends in this gauge
     satisfies ``f(V x V) = f(x)`` for every gauge ``V`` of its input, so
 
     - a converged environment is an element-wise fixed point, with no
@@ -215,32 +227,52 @@ def _c4v_canonical_rotation(c: jax.Array, t: jax.Array) -> jax.Array:
     Steps:
 
     1. ``K = C + eps * Herm(sum_d p_d T[:, d, :])`` with the fixed probe
-       ``p``.  ``K`` is covariant, ``K -> V^H K V``.  The probe term
+       ``p``.  ``K`` is covariant, ``K -> V^T K V``.  The probe term
        splits a degenerate eigenvalue of ``C`` (a ``w, w`` pair).
     2. ``eigh(K)``, columns ordered by descending signed eigenvalue.  The
        two members of a ``w, -w`` pair have distinct eigenvalues here, so
        their order is fixed.
-    3. Column phases: with ``L = D^H (sum_d q_d T[:, d, :]) D`` for a second
-       probe ``q``, make ``L[0, k]`` real and positive for ``k >= 1``.  Only
-       phase *differences* enter ``D^H T D``, so column 0 keeps its phase.
+    3. Column signs: with ``L = D^T (sum_d q_d T[:, d, :]) D`` for a second
+       probe ``q``, make ``Re + Im`` of ``L[0, k]`` positive for ``k >= 1``.
+       Only sign *differences* enter ``D^T T D``, so column 0 keeps its sign.
+
+    ``D`` is real orthogonal (``K`` is built from real symmetric parts), the
+    gauge group of a complex C4v environment as well as of a real one.
     """
-    herm = lambda x: 0.5 * (x + x.conj().T)  # noqa: E731
+    # Real symmetric parts only, so D is real orthogonal.  For a complex
+    # state the C4v environment's gauge group is O(n), not U(n): the full
+    # environment's other orientations are transposes, not conjugate
+    # transposes (``_c4v_to_full_env``).  Measured on a complex D=2 state at
+    # chi=4: a real orthogonal rotation changes the energy by 3e-17, a
+    # diagonal phase by 7.6e-4, a complex unitary by 1.6e-2.  The real and
+    # imaginary parts are each covariant under a real V; on real input this
+    # is exactly the Hermitian part.
+    sym = lambda x: 0.5 * (x + x.T)  # noqa: E731
     n = t.shape[1]
     p = jnp.asarray(_gauge_probe(n, 0.3), dtype=t.dtype)
     q = jnp.asarray(_gauge_probe(n, 1.1), dtype=t.dtype)
-    c_h = herm(c)
-    h = herm(jnp.einsum("kdl,d->kl", t, p))
-    scale = jnp.linalg.norm(c_h) / jnp.maximum(jnp.linalg.norm(h), 1e-300)
-    k_mat = c_h + _PROBE_WEIGHT * scale * h
-    _w, v = jnp.linalg.eigh(k_mat)
+    c_s = sym(jnp.real(c))
+    tp = jnp.einsum("kdl,d->kl", t, p)
+    h = sym(jnp.real(tp)) + sym(jnp.imag(tp))
+    scale = jnp.linalg.norm(c_s) / jnp.maximum(jnp.linalg.norm(h), 1e-300)
+    k_mat = c_s + _PROBE_WEIGHT * scale * h
+    # Lorentzian-regularized backward, as for the projector's own eigh: a
+    # null space shared by C and every T slice (chi above the environment's
+    # rank) is a repeated zero eigenvalue of K, where the raw backward gives
+    # inf * 0.  The rotation inside it does not change D^T C D or D^T T D.
+    from tenax.algorithms._ad_primitives import regularized_eigh
+
+    _w, v = regularized_eigh(k_mat)
     v = v[:, ::-1]
-    lq = v.conj().T @ jnp.einsum("kdl,d->kl", t, q) @ v
-    z = lq[0, :]
+    lq = v.T @ jnp.einsum("kdl,d->kl", t, q) @ v
+    # Column signs: D' = D diag(s) gives L'[0, k] = s_k L[0, k] (s_0 = 1), so
+    # s_k = sign(Re + Im of L[0, k]) makes that combination positive.
+    z = jnp.real(lq[0, :]) + jnp.imag(lq[0, :])
     # Fence the argument, not the result, so the VJP stays finite (#789).
-    z = jnp.where(jnp.abs(z) > 0, z, jnp.ones_like(z))
-    phase = z / jnp.abs(z)
-    phase = phase.at[0].set(jnp.ones((), dtype=phase.dtype))
-    return v * phase[None, :]
+    z = jnp.where(z != 0, z, jnp.ones_like(z))
+    sign = z / jnp.abs(z)
+    sign = sign.at[0].set(1.0)
+    return v * sign[None, :]
 
 
 def _apply_canonical_gauge(
@@ -264,6 +296,31 @@ def _apply_canonical_gauge(
         DenseTensor(t_new, T.indices),
         DenseTensor(p_new, P.indices),
     )
+
+
+def _align_projector_phases(P: Tensor, P_ref: Tensor) -> Tensor:
+    """Rephase each column of ``P`` so its overlap with ``P_ref``'s is positive.
+
+    ``eigh`` fixes each kept eigenvector only up to a phase (a sign for real
+    input).  Choosing it against a *fixed* reference makes the sweep map
+    single-valued, so its fixed point holds element-wise (#1324).  The phase
+    ``conj(o) / |o|`` of the column overlap ``o`` is smooth in ``P`` while
+    ``o != 0``.  A degenerate kept eigenvalue leaves a rotation free that
+    this does not fix; there the eigh backward is singular too.  A column
+    with zero overlap (a zero padding column, past the corner's rank) is
+    left as it is.  Used for complex input; real input uses the canonical
+    gauge (#1327).
+    """
+    if not isinstance(P, DenseTensor) or not isinstance(P_ref, DenseTensor):
+        raise TypeError(
+            "align_to supports dense projectors only; got "
+            f"{type(P).__name__} and {type(P_ref).__name__}."
+        )
+    p = P.todense()
+    overlap = jnp.sum(jnp.conj(P_ref.todense()) * p, axis=0)
+    # Fence the argument, not the result, so the VJP stays finite (#789).
+    overlap = jnp.where(jnp.abs(overlap) > 0, overlap, jnp.ones_like(overlap))
+    return DenseTensor(p * (jnp.conj(overlap) / jnp.abs(overlap))[None, :], P.indices)
 
 
 def _c4v_to_full_env(C: Tensor, T: Tensor) -> CTMTensorEnv:

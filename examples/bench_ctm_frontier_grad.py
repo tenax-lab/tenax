@@ -1,21 +1,19 @@
 """#632 large-D x large-chi multi-GPU frontier benchmark — value_and_grad reach.
 
 Per-device peak of ONE value_and_grad step across:
-  --path split               1-GPU  ctm_energy_split_implicit
   --path dense               1-GPU  ctm_energy_implicit
   --path dense --shard       N-GPU  + GSPMD device_mesh
   --path dense --shard --chunk K   N-GPU  + device_mesh + ctm_chunk_size
 
 One (path, D, chi) per process for a clean cumulative peak (shard-reach method).
 
-``--recipe`` selects the CTM projector on both arms, default ``2x2`` (the
+``--recipe`` selects the CTM projector, default ``2x2`` (the
 library default since #746). **The original 2026-07-01 run pinned the dense arm
 to ``1x1``**, whose corner-pair projector collapses the environment to a rank-1
 corner (#723/#726), so every (D, chi) reach number it produced describes a
-chi_eff=1 mean-field boundary rather than a converged CTM (#747). At D=8 the
-forward re-run showed split's realized peak equals dense's to within 3% once the
-recipe is correct -- the chi^2*D^4 vs chi^2*D^6 separation was a ``1x1``
-property. Pass ``--recipe 1x1`` to reproduce the historical run.
+chi_eff=1 mean-field boundary rather than a converged CTM (#747). (The split
+CTM arm of that run has since been removed from the library.) Pass
+``--recipe 1x1`` to reproduce the historical run.
 
 ``--gate`` runs the forward CTM instead of value_and_grad and reports
 ``rank(C1)``: the sound collapse detector (#747 comment 3). Expect rank == chi
@@ -24,11 +22,11 @@ trusting a grid.
 
 Usage (PREALLOCATE=false for a faithful peak; one config per process):
     CUDA_VISIBLE_DEVICES=1   XLA_PYTHON_CLIENT_PREALLOCATE=false \
-        uv run python examples/bench_ctm_frontier_grad.py --path split --D 10 --chi 48
+        uv run python examples/bench_ctm_frontier_grad.py --path dense --D 10 --chi 48
     CUDA_VISIBLE_DEVICES=1,2 XLA_PYTHON_CLIENT_PREALLOCATE=false \
         uv run python examples/bench_ctm_frontier_grad.py --path dense --D 10 --chi 24 --shard --chunk 8
     CUDA_VISIBLE_DEVICES=1   uv run python examples/bench_ctm_frontier_grad.py \
-        --path split --D 10 --chi 32 --gate
+        --path dense --D 10 --chi 32 --gate
 """
 
 import argparse
@@ -65,10 +63,9 @@ def peak_gb():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--path", choices=["dense", "split"], required=True)
+    ap.add_argument("--path", choices=["dense"], default="dense")
     ap.add_argument("--D", type=int, nargs="+", default=[6, 8, 10, 12])
     ap.add_argument("--chi", type=int, default=24)
-    ap.add_argument("--chi-I", type=int, default=None, dest="chi_I")
     ap.add_argument("--shard", action="store_true")
     ap.add_argument(
         "--chunk", type=int, default=0, help="ctm_chunk_size (0=off; dense only)"
@@ -79,7 +76,7 @@ def main():
         "--recipe",
         choices=["1x1", "2x2"],
         default="2x2",
-        help="CTM projector on both arms (default 2x2; 1x1 reproduces the "
+        help="CTM projector (default 2x2; 1x1 reproduces the "
         "collapsed 2026-07-01 run, see #747)",
     )
     ap.add_argument(
@@ -98,17 +95,13 @@ def main():
     from _frontier_grad_probe import frontier_corner_rank, frontier_energy_and_grad
 
     n = jax.device_count()
-    shard = args.shard and args.path == "dense"
-    if args.shard and args.path == "split":
-        print("# WARN: --shard ignored on split path (single-GPU only)")
-    chunk = args.chunk if (args.chunk > 0 and args.path == "dense") else None
-    if args.chunk > 0 and args.path == "split":
-        print("# WARN: --chunk ignored on split path")
+    shard = args.shard
+    chunk = args.chunk if args.chunk > 0 else None
     mesh = build_ctm_mesh() if shard else None
     mesh_n = n if shard else 1
     print(
         f"# path={args.path} devices={n} shard={shard} mesh_n={mesh_n} "
-        f"chi={args.chi} chi_I={args.chi_I} chunk={chunk} max_iter={args.max_iter} "
+        f"chi={args.chi} chunk={chunk} max_iter={args.max_iter} "
         f"recipe={args.recipe} gate={args.gate} x64=True"
     )
     for D in args.D:
@@ -123,7 +116,6 @@ def main():
                     path=args.path,
                     D=D,
                     chi=args.chi,
-                    chi_I=args.chi_I,
                     seed=args.seed,
                     well_conditioned=True,
                     max_iter=args.max_iter,
@@ -148,7 +140,6 @@ def main():
                 path=args.path,
                 D=D,
                 chi=args.chi,
-                chi_I=args.chi_I,
                 device_mesh=mesh,
                 ctm_chunk_size=chunk,
                 seed=args.seed,

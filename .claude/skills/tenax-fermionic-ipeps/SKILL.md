@@ -279,8 +279,6 @@ Fermionic input is guarded so its signs are never silently dropped:
   sites (including `optimize_gs_ad(..., A_init=None)`, which builds a dense
   site). Before v0.9.0 these ran a hard-core-boson model and reported its
   energy as the fermionic one.
-- The split CTM (`fuse_virtual_legs=False`) is dense-only and refuses
-  `SymmetricTensor` input; use the default fused CTM.
 
 The absolute-energy caveat above (#392) applies to the AD path too.
 

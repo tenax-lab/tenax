@@ -296,11 +296,13 @@ class _SweepRan(Exception):
 
 def _stub_sweep(monkeypatch):
     """Replace the simple update of ``ipeps()`` with a stub that raises
-    ``_SweepRan``."""
+    ``_SweepRan``: both engines, the rewrite's ``_su_evolve`` (the default
+    since #1314) and the legacy sweep."""
 
     def sweep(*args, **kw):
         raise _SweepRan
 
+    monkeypatch.setattr(ipeps_module, "_su_evolve", sweep)
     monkeypatch.setattr(ipeps_module, "_simple_update_checkerboard_sweep", sweep)
 
 

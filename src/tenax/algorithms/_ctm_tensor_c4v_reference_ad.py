@@ -147,7 +147,7 @@ def _ctm_tensor_c4v_reference_fixed_point_reduced(
                 break
         prev_sv = current_sv
 
-    C, T, gauge_residual, polish_iters = _polish_to_elementwise_fixed_point(
+    C, T, P_ref, gauge_residual, polish_iters = _polish_to_elementwise_fixed_point(
         C, T, a, config
     )
     meta = {
@@ -156,6 +156,7 @@ def _ctm_tensor_c4v_reference_fixed_point_reduced(
         "converged": converged and gauge_residual < float(config.conv_tol),
         "gauge_residual": gauge_residual,
         "polish_iters": polish_iters,
+        "P_ref": P_ref,
     }
     return C, T, meta
 
@@ -166,17 +167,35 @@ def _rel_change(new: Tensor, old: Tensor) -> float:
 
 
 def _polish_to_elementwise_fixed_point(C: Tensor, T: Tensor, a: Tensor, config):
-    """Sweep in the canonical gauge until ``(C, T)`` is fixed element-wise.
+    """Sweep in a fixed gauge until ``(C, T)`` is fixed element-wise.
 
-    Stops when the largest relative element-wise change of ``C`` and ``T``
-    over one sweep is below ``conv_tol``, or after ``max_iter`` sweeps.
-    Returns ``(C, T, change, sweeps)``.  See the module docstring.
+    Real input sweeps in the canonical gauge (#1327).  Complex input sweeps
+    against one fixed reference projector ``P*``, the first sweep's (#1324):
+    there the C4v gauge group is real orthogonal, which cannot remove the
+    eigensolver's complex column phases, and on a complex D=2 state at
+    chi=4 (``_complex_state(5)`` of the #1327 tests) the canonical-gauge
+    polish ended at a change of 0.591 after 200 sweeps.  Stops when the
+    largest relative element-wise change of ``C`` and ``T`` over one sweep
+    is below ``conv_tol``, or after ``max_iter`` sweeps.  Returns
+    ``(C, T, P*, change, sweeps)``, with ``P* = None`` on real input.
     """
+    P_ref = None
     change = float("inf")
     sweeps = 0
+    if jnp.iscomplexobj(T.todense()):
+        C, T, P_ref = _c4v_sweep_with_projector(
+            C, T, a, config.chi, config.projector_method
+        )
+        sweeps = 1
     for _ in range(max(int(config.max_iter), 1)):
         C_new, T_new, _P = _c4v_sweep_with_projector(
-            C, T, a, config.chi, config.projector_method, canonical_gauge=True
+            C,
+            T,
+            a,
+            config.chi,
+            config.projector_method,
+            canonical_gauge=P_ref is None,
+            align_to=P_ref,
         )
         sweeps += 1
         if sweeps > 1:
@@ -184,7 +203,7 @@ def _polish_to_elementwise_fixed_point(C: Tensor, T: Tensor, a: Tensor, config):
         C, T = C_new, T_new
         if change < float(config.conv_tol):
             break
-    return C, T, change, sweeps
+    return C, T, P_ref, change, sweeps
 
 
 def ctm_tensor_c4v_reference_fixed_point(
@@ -300,6 +319,7 @@ def _ctm_tensor_c4v_reference_implicit_backward(
     T: Tensor,
     g: tuple[Tensor, Tensor],
     config: CTMConfig,
+    P_ref: Tensor | None = None,
 ) -> tuple[DenseTensor, dict[str, Any]]:
     """Matrix-free implicit backward for reference-mode C4v CTM.
 
@@ -310,9 +330,17 @@ def _ctm_tensor_c4v_reference_implicit_backward(
     a = _build_double_layer_tensor(A)
     g_c, g_t = g
 
+    # The map the forward polish converged with: the canonical gauge on real
+    # input, the alignment to the fixed reference projector on complex input.
     def _canonical_map(c, t, a_site):
         c, t, _P = _c4v_sweep_with_projector(
-            c, t, a_site, config.chi, config.projector_method, canonical_gauge=True
+            c,
+            t,
+            a_site,
+            config.chi,
+            config.projector_method,
+            canonical_gauge=P_ref is None,
+            align_to=P_ref,
         )
         return c, t
 
@@ -373,13 +401,19 @@ def ctm_tensor_c4v_reference_backward(
     g_c: Tensor,
     g_t: Tensor,
     config: CTMConfig,
+    *,
+    P_ref: Tensor | None = None,
 ) -> tuple[DenseTensor, dict[str, Any]]:
     """Run one implicit-adjoint solve for diagnostics/testing.
 
-    ``(C, T)`` must be an element-wise fixed point of the canonical-gauge
-    sweep, as ``_ctm_tensor_c4v_reference_fixed_point_reduced`` returns it.
+    ``(C, T)`` must be an element-wise fixed point of the forward's polish,
+    as ``_ctm_tensor_c4v_reference_fixed_point_reduced`` returns it, and
+    ``P_ref`` its ``meta["P_ref"]``: ``None`` on real input (the canonical
+    gauge), the reference projector on complex input.
     """
-    return _ctm_tensor_c4v_reference_implicit_backward(A, C, T, (g_c, g_t), config)
+    return _ctm_tensor_c4v_reference_implicit_backward(
+        A, C, T, (g_c, g_t), config, P_ref
+    )
 
 
 @partial(jax.custom_vjp, nondiff_argnums=(1,))
@@ -394,7 +428,7 @@ def ctm_tensor_c4v_reference_converge_reduced(
 
 def _ctm_tensor_c4v_reference_converge_reduced_fwd(A: DenseTensor, config: CTMConfig):
     C, T, meta = _ctm_tensor_c4v_reference_fixed_point_reduced(A, config)
-    return (C, T), (A, C, T)
+    return (C, T), (A, C, T, meta["P_ref"])
 
 
 def _ctm_tensor_c4v_reference_converge_reduced_bwd(
@@ -402,10 +436,10 @@ def _ctm_tensor_c4v_reference_converge_reduced_bwd(
     residuals,
     g,
 ):
-    A, C, T = residuals
+    A, C, T, P_ref = residuals
     g_c, g_t = g
     dA, _solve_meta = _ctm_tensor_c4v_reference_implicit_backward(
-        A, C, T, (g_c, g_t), config
+        A, C, T, (g_c, g_t), config, P_ref
     )
     return (dA,)
 

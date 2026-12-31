@@ -606,16 +606,22 @@ _PAIR_GAPS = [1e-12 / 0.06, 1e-12, 0.0]
 
 
 @pytest.mark.parametrize("gap", _PAIR_GAPS)
-def test_flow_backward_scales_a_close_pair_by_the_lorentzian(gap):
-    """Ground-state gradients go through this form and must not move with the split."""
+def test_flow_backward_takes_the_split_core(gap):
+    """Ground-state gradients take the split form too since #1328.
+
+    Until then this test pinned the Lorentzian here, which also damps the regular
+    relative rotation of a pair (section 7).
+    """
     from tenax.algorithms._ctm_tensor_projector_2x2 import _regularized_dense_svd
 
     got, X, s = _gradient_in_the_singular_basis(
         _regularized_dense_svd, _pair_spectrum(gap)
     )
-    d = (s[None, :] ** 2 - s[:, None] ** 2) / s[0] ** 2
-    expected = _lorentzian(d, 1e-12) * X
-    np.fill_diagonal(expected, np.diag(X))
+    common = _lorentzian((s[None, :] - s[:, None]) / s[0], 1e-12)
+    relative = _lorentzian((s[None, :] + s[:, None]) / s[0], 1e-12)
+    expected = 0.5 * (common * (X + X.T) + relative * (X - X.T))
+    weight = (1.0 - common) / (1.0 + common)
+    np.fill_diagonal(expected, (weight @ np.diag(X)) / weight.sum(axis=1))
     assert np.abs(got - expected).max() < 1e-3
 
 
@@ -732,3 +738,83 @@ def test_split_backward_is_finite_on_an_all_zero_matrix():
         return jnp.sum(W * ((U * s) @ Vh))
 
     assert np.all(np.isfinite(np.asarray(jax.grad(loss)(jnp.zeros((4, 4))))))
+
+
+# ---------------------------------------------------------------------------
+# 7. Every shipped kernel at an exactly degenerate kept pair (#1328).
+# ---------------------------------------------------------------------------
+#
+# The plain Lorentzian F-matrix gives ``0 / eps^2 = 0`` for the whole entry of an
+# exact pair: right for the common rotation (the pair's gauge freedom), wrong for
+# the relative rotation, whose denominator ``s_j + s_i`` is regular.  Section 6
+# pinned the split form on compute_spectrum's sweep only; the ground-state
+# kernels kept the Lorentzian and lost 11-28% of the gradient below.
+#
+# The loss is the polar factor ``U_k V_k^H``.  It does not depend on the basis of
+# a pair, so FD is a reference, and its cotangent has no common-rotation part
+# (``J + K = 0`` identically), so the whole gradient is one the backward can
+# recover.  A loss with a common-rotation part, such as ``U_k S_k V_k^H``, needs
+# ``(J + K) / (s_j - s_i)`` in the limit of an exact pair, a finite 0 / 0 that
+# no kernel can recover from its cotangents; the split damps that term as the
+# Lorentzian did.
+
+_EXACT_PAIRS = np.array([1.0, 1.0, 0.4, 0.4, 0.1, 0.05])
+
+
+def _kept_pair_kernels():
+    from tenax.algorithms._ctm_tensor_projector_2x2 import _regularized_dense_svd
+
+    return {
+        "truncated_svd_ad": lambda A: truncated_svd_ad(A, 4),
+        "regularized_svd": lambda A: tuple(regularized_svd(A)),
+        "regularized_dense_svd": _regularized_dense_svd,
+    }
+
+
+def _pair_matrix(complex_, hermitian=False):
+    rng = _rng(53)
+    n = len(_EXACT_PAIRS)
+    Q, _ = np.linalg.qr(_mat(rng, (n, n), complex_))
+    W, _ = np.linalg.qr(_mat(rng, (n, n), complex_))
+    return Q @ np.diag(_EXACT_PAIRS) @ (Q if hermitian else W).conj().T
+
+
+def _polar_loss(svd_fn):
+    probe = _mat(_rng(54), (len(_EXACT_PAIRS),) * 2, False)
+
+    def loss(A):
+        U, _s, Vh = svd_fn(A)
+        return jnp.real(jnp.sum(probe * (U @ Vh)))
+
+    return loss
+
+
+@pytest.mark.parametrize(
+    "kernel", ["truncated_svd_ad", "regularized_svd", "regularized_dense_svd"]
+)
+@pytest.mark.parametrize("hermitian", [False, True], ids=["general", "hermitian"])
+@pytest.mark.parametrize("complex_", [False, True], ids=["real", "complex"])
+def test_an_exact_kept_pair_keeps_its_relative_rotation(kernel, hermitian, complex_):
+    """Measured with the plain Lorentzian: 1.1e-1 to 2.8e-1 off (#1328)."""
+    M = _pair_matrix(complex_, hermitian)
+    rel, _cos = _agreement(_polar_loss(_kept_pair_kernels()[kernel]), M)
+    assert rel < 1e-6, f"{kernel}: {rel:.2e}"
+
+
+def test_the_plain_lorentzian_is_still_reachable_and_still_drops_it():
+    """``split_eps=None`` keeps the old form; on the same pair it is wrong.
+
+    This pins that the fixture sees the defect, so the test above is not
+    vacuous, and that ``split_eps=None`` still selects the F-matrix.
+    """
+    U, s, Vh = (
+        np.asarray(f)
+        for f in _dense_svd(jnp.asarray(_pair_matrix(False)), full_matrices=False)
+    )
+    probe = _mat(_rng(54), (len(_EXACT_PAIRS),) * 2, False)
+    # Cotangents of sum(probe * U Vh): dU = probe Vh^T, dVh = U^T probe.
+    dU, dVh, ds = probe @ Vh.T, U.T @ probe, np.zeros_like(s)
+    args = tuple(jnp.asarray(x) for x in (U, s, Vh, dU, ds, dVh))
+    exact = np.asarray(_svd_sector_backward(*args))
+    plain = np.asarray(_svd_sector_backward(*args, split_eps=None))
+    assert np.linalg.norm(plain - exact) > 0.05 * np.linalg.norm(exact)

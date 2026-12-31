@@ -1,53 +1,14 @@
-"""Shared CTM utilities used by both standard and split CTM modules.
+"""Shared CTM utilities.
 
 Contains corner/edge initialization helpers and charge derivation
-that are needed by ``_ctm_tensor`` and ``_split_ctm_tensor``.
+that are needed by ``_ctm_tensor``.
 """
 
 from __future__ import annotations
 
-import jax.numpy as jnp
 import numpy as np
 
-from tenax.core.index import FlowDirection, Label, TensorIndex
-from tenax.core.tensor import DenseTensor
-
-
-def _trivial_symmetry():
-    from tenax.core.symmetry import U1Symmetry
-
-    return U1Symmetry()
-
-
-def _make_dense_corner(
-    chi: int,
-    D: int,  # noqa: ARG001 — kept for call-site compatibility (no longer used)
-    label_a: Label,
-    label_b: Label,
-    flow_a: FlowDirection,
-    flow_b: FlowDirection,
-    dtype,
-) -> DenseTensor:
-    """Create a rank-1 (variPEPS ``chi_init=1``) DenseTensor corner (chi x chi).
-
-    Writes only entry ``(0, 0) = 1``.  A rank-``min(chi, D)`` identity seed
-    (the previous ``eye(min(chi, D))``) drove the split CTM onto an
-    *artificially* degenerate corner fixed point (e.g. ``[0.5, 0.5, 0, 0]``
-    for D=2) whose degenerate subspace rotates every sweep — the env then
-    never converges element-wise, which blocks implicit-AD fixed-point
-    differentiation (#463).  Rank-1 mirrors the fused/standard
-    ``_make_rank1_dense_corner`` and converges element-wise to the
-    non-degenerate ``[1, 0, …]`` corner.  (Used only by the split env init.)
-    """
-    C_pad = jnp.zeros((chi, chi), dtype=dtype).at[0, 0].set(1.0)
-    sym = _trivial_symmetry()
-    idx_a = TensorIndex.from_charges(
-        sym, np.zeros(chi, dtype=np.int32), flow_a, label=label_a
-    )
-    idx_b = TensorIndex.from_charges(
-        sym, np.zeros(chi, dtype=np.int32), flow_b, label=label_b
-    )
-    return DenseTensor(C_pad, (idx_a, idx_b))
+from tenax.core.index import FlowDirection
 
 
 def _derive_charges(base_charges: np.ndarray, target_dim: int) -> np.ndarray:
@@ -211,15 +172,13 @@ def _record_tie_split(values, slot_charges, keep, floor_kept, taken) -> None:
 # A labels: (u, d, l, r, phys), flows: (OUT, IN, OUT, IN, IN)
 # Env label/flow conventions per the plan
 _CORNER_SPECS = {
-    # ref_axis is 0 (``u``) for EVERY corner leg, and every edge chi leg in
-    # ``_split_ctm_tensor_init`` uses 0 as well.  The chi bonds form a
+    # ref_axis is 0 (``u``) for EVERY corner leg.  The chi bonds form a
     # connected ring -- within a cell C1.c1_d meets T4.t4_d and C4.c4_u meets
     # T4.t4_u, and across cells T4(above).t4_u meets T4(below).t4_d -- so the
     # two ends of every seam, and the two ends of every edge, chain together
     # until a single layout has to serve all of them.  Pairwise matching is not
-    # enough.  See the note in ``_split_ctm_tensor_init._EDGE_KET_SPECS`` for
-    # why "an axis with the same charges" is not the same as "the same axis"
-    # (#1024).
+    # enough: "an axis with the same charges" is not the same as "the same
+    # axis" (#1024).
     "C1": ("c1_d", "c1_r", FlowDirection.IN, FlowDirection.OUT, 0),
     "C2": ("c2_l", "c2_d", FlowDirection.IN, FlowDirection.OUT, 0),
     "C3": ("c3_u", "c3_l", FlowDirection.OUT, FlowDirection.IN, 0),

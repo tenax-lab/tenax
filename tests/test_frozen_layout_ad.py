@@ -725,13 +725,13 @@ def test_envs_init_refuses_a_chi_ramp(light_AB):
 
 
 def test_envs_init_refuses_a_non_2site_unit_cell():
-    """The refusals the ruling lists: bump, mismatch, non-2site, split-CTM,
-    root-implicit, and (fix round 2, I1/M8) ctmrg_heuristic_increase_chi,
-    chi_ramp, and a key mismatch.  All raise ValueError before any CTM/AD
-    work.  This one and the root-implicit one below fire in
-    ``optimize_gs_ad`` itself, before ``A_init``/``hamiltonian_gate`` are
-    ever touched -- so they need no real tensors at all, not even the
-    cheap ``light_AB`` stand-in."""
+    """The refusals the ruling lists: bump, mismatch, non-2site, split-CTM
+    (removed with the split CTM), root-implicit, and (fix round 2, I1/M8)
+    ctmrg_heuristic_increase_chi, chi_ramp, and a key mismatch.  All raise
+    ValueError before any CTM/AD work.  This one and the root-implicit one
+    below fire in ``optimize_gs_ad`` itself, before ``A_init``/
+    ``hamiltonian_gate`` are ever touched -- so they need no real tensors at
+    all, not even the cheap ``light_AB`` stand-in."""
     cfg = dataclasses.replace(_ad_config(1), unit_cell="1x1")
     with pytest.raises(ValueError, match="envs_init.*2site"):
         optimize_gs_ad(None, None, cfg, envs_init=_fake_envs(CHI_D2))
@@ -745,13 +745,6 @@ def test_envs_init_refuses_the_c4v_path():
     cfg = dataclasses.replace(_ad_config(1), gs_c4v=True)
     with pytest.raises(ValueError, match="envs_init.*gs_c4v"):
         optimize_gs_ad(None, None, cfg, envs_init=_fake_envs(CHI_D2))
-
-
-def test_envs_init_refuses_the_split_ctm(light_AB):
-    A, B, H = light_AB
-    cfg = _ad_config(1, fuse_virtual_legs=False)
-    with pytest.raises(ValueError, match="envs_init.*split"):
-        optimize_gs_ad(H, (A, B), cfg, envs_init=_fake_envs(CHI_D2))
 
 
 def test_envs_init_refuses_the_root_implicit_path():

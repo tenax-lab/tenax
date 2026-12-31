@@ -153,7 +153,6 @@ it:
 |---|---|---|
 | ``ipeps()`` | The checkerboard simple update, then the CTM environments of the pair with the 2x2 recipe of ``ctm_tensor_2site`` (#1186), then the energy per site from the raw RDM builders of ``compute_energy_ctm_2site``: half the sum of the four bond energies of the cell.  ``compute_energy=False`` returns after the simple update.  On CPU, with ``compute_energy=True``, it raises before the simple update if the largest array of the energy step would hold ``2**31`` entries or more (#1201). | ``ipeps.py``, ``ipeps_simple_update.py``, ``ipeps_rdm.py`` |
 | ``ctm()``, ``ctm_2site()`` | **DEPRECATED** in 0.9.3 (#1183, #1186).  ``ctm()`` runs ``ctm_tensor(recipe="2x2")``, and ``ctm_2site()`` runs the 2x2 recipe of ``ctm_tensor_2site``.  ``ctm()`` returns one raw-array ``CTMEnvironment`` named tuple, and ``ctm_2site()`` returns a pair. | ``ipeps_ctm_convergence.py``, re-exported by ``ipeps_ctm.py`` |
-| ``ctm_split()`` | The raw-array split CTM (arXiv:2502.10298) of a 1x1 cell, with ``CTMConfig.chi_I``.  No library code calls it: the split AD path uses the Tensor-protocol split CTM, ``_split_ctm_tensor*.py``. | ``ipeps_ctm_convergence.py``, ``ipeps_ctm_moves.py`` |
 | ``compute_spectrum()``, ``spectral_function()`` | **EXPERIMENTAL.**  The excitation spectrum and spectral weights of a 1-site iPEPS on a 2x2 cell, from ``(H_k - E0 N_k) v = omega N_k v``.  Both matrices are mixed second derivatives of the energy and log-norm densities through the CTM, with the complete momentum sum (#1174).  Dense real ``float64`` ``A`` only, at ``k = (pi, 0)``, ``(0, pi)`` or ``(pi, pi)``; Gamma raises.  An optional ``gate_nnn`` adds a next-nearest-neighbour gate (#1175).  ``spectral_function`` gives the Lorentzian-broadened ``S(k, omega)`` of one operator.  Validation, cost and limits: [the excitations guide](guide/algorithms/ad_excitations.md). | ``ipeps_excitations.py``, ``_ipeps_excitation_ctm.py`` |
 | ``compute_excitations()`` | **DEPRECATED** (#1176): it truncates the momentum sum to nearest neighbours (#1052).  Use ``compute_spectrum``. | ``ipeps_excitations.py`` |
 
@@ -474,7 +473,7 @@ problem.  PR #301 (adaptive Lorentzian broadening in the
 | Charged C4v AD (``SymmetricTensor``) | **Working**   | A charged U(1)/Z_n C4v ``SymmetricTensor`` (a virtual charge with ``q != dual(q)``) with ``unit_cell="1x1"``, ``gs_c4v=True`` and no ``ctm_ad_mode``: implicit AD through the #1211 2-sublattice sweep at the frozen layout of its cold start, on the block data. FD-certified at D=2, χ=6 by the ``algorithm``-marked physics test (``tests/test_c4v_charged_ad_physics.py``, not in the required ``-m core`` checks) and at D=3, χ=36 in the benchmark (``benchmarks/ipeps_c4v_charged_ad.py``); at D=3, χ=36 a perturbed start from Hasik's U(1)-C4v state stops at the default gradient tolerance after 60 steps and a random start after 185 (``--steps 200``), both below the tenax energy of Hasik's state. Path 4b of [the AD-paths guide](guide/algorithms/ipeps_ad_paths.md). |
 | Root-implicit AD                  | **Working**      | ``ctm_ad_mode="root_implicit"`` (arXiv:2607.15030): the dense 1x1 engine (PR #773), or with ``unit_cell="2site"`` the dense checkerboard cell engine (#894, PR #1005); a general ``Lattice`` raises ``NotImplementedError``. ``ctm_ad_mode="root_implicit_symmetric"``: the 1x1 symmetric (bosonic abelian) engine. No engine takes fermionic tensors (#1059). |
 | QR-CTMRG (C4v)                    | **Working**      | Best-scaling projector at D=2 for explicit AD; recommended for ``chi ≥ 16`` on the explicit path. Implicit AD requires ``"svd"``. |
-| Phase gauge (``forward_gauge``)   | **Working**      | variPEPS-style Frobenius + first-above-threshold phase fix per absorption. What the ``"auto"`` default runs with ``chi_ramp``; what it resolves to on explicit AD, split CTM and ``ctm_ad_mode``, though the explicit and split energies apply no forward gauge (#1074); explicit opt-out on implicit AD. |
+| Phase gauge (``forward_gauge``)   | **Working**      | variPEPS-style Frobenius + first-above-threshold phase fix per absorption. What the ``"auto"`` default runs with ``chi_ramp``; what it resolves to on explicit AD and ``ctm_ad_mode``, though the explicit energy applies no forward gauge (#1074); explicit opt-out on implicit AD. |
 | Bond-phase gauge (``forward_gauge``) | **Working**   | Phase fix + per-chi-index sign/phase aligned to the previous env (#841). What the ``"auto"`` default runs on the fused implicit-AD path; refused (when set explicitly) elsewhere. |
 | Sigma gauge (``forward_gauge``)   | **Working**      | Transfer-matrix eigenvector alignment, **1-site only**. Breaks 2-site (inconsistent A/B alignment causes gradient explosion). Not auto-promoted; opt-in for 1-site users mirroring YASTN. Applied only by the legacy ``ad_utils`` paths: refused on implicit AD, ignored by ``optimize_gs_ad``'s explicit energy (#1074). |
 | ``forward_gauge="none"``          | **Working**      | Diagnostic / benchmark mode; accepted on the explicit-AD path, which applies no gauge under ``optimize_gs_ad`` anyway (#1074). |
@@ -490,9 +489,6 @@ problem.  PR #301 (adaptive Lorentzian broadening in the
 | Adjoint residual ceiling          | **Working**      | ``adjoint_residual_ceiling=1.0`` (default): the 1-site, 2-site and multisite optimizers do not use a gradient whose adjoint solve ended above it, that is a NaN residual or a λ worse than λ = 0. A step gradient goes to the gradient-error recovery, and a dφ probe stops the line search (#1004). Fused implicit AD only. |
 | Adjoint Tikhonov damping          | **Working**      | ``adjoint_tikhonov`` adds ``+τI`` to ``(I − J^T)`` to prevent Krylov stalls near a well-converged GS. Default ``None``: 0.0 on ``c4v_reference`` (the #1327 canonical gauge makes the undamped solve converge), 1e-6 on the charged C4v path. |
 | Auto-χ_E bump (variPEPS §2.8.2)  | **Working**      | ``CTMConfig(chi_auto_bump=True, chi_auto_bump_eps=1e-5, chi_auto_bump_step=2, chi_max=N)``. Dense single-site path only; SymmetricTensor + multisite are follow-up issues. |
-| Split CTM forward (raw arrays)    | **Working**      | ``ctm_split()``; no library code calls it (see Other Entry Points). |
-| Split CTM + implicit diff         | **Working** (single-site, dense) | ``CTMConfig(fuse_virtual_legs=False)`` + ``unit_cell="1x1"`` routes the whole 1-site ``optimize_gs_ad`` through the split χ²·D⁴ forward, on either ``gs_recipe`` (the default ``"2x2"`` since #746, or ``"1x1"`` -- which collapses the environment to rank-1 corners and is bisection-only, see #726) (warm-start, line-search probe, final env all split-aware; returns a ``SplitCTMTensorEnv``). Γ-gauge-fixed fixed-point ``custom_vjp`` with Neumann backward (``ctm_energy_split_implicit``); env_init warm-start carries zero cotangent. Implicit grad matches the trusted explicit grad to ~1e-12. Dense ``DenseTensor`` only (``SymmetricTensor`` input refused; symmetric iPEPS uses the fused CTM); fixed χ (``chi_ramp`` / ``chi_auto_bump`` / ``ctmrg_heuristic_increase_chi`` rejected via ``validate_split_ctm_config``); memory win is large-D (D≳16). PR #648/#651/#652. |
-| Split CTM + explicit diff         | **Working** (single-site, dense) | ``ctm_energy_split_explicit`` (unrolled warmup+backprop). Also dispatched through ``optimize_gs_ad`` via ``fuse_virtual_legs=False`` + ``gs_implicit_ad=False``; the unrolled forward re-initializes each eval (no env_init warm-start yet). No ``jax.checkpoint``, higher memory than implicit. |
 | ``ipeps()`` (SU + CTM + energy)   | **Working**      | The 2x2 recipe of ``ctm_tensor_2site``, all four bonds (#1186). On CPU, refuses a ``2**31``-entry energy step before the simple update (#1201). |
 | ``ctm()`` / ``ctm_2site()``       | **DEPRECATED**   | Since 0.9.3 they run the 2x2 recipe of ``ctm_tensor`` / ``ctm_tensor_2site`` (#1183, #1186). |
 | Raw RDM builders on CPU           | **Working**      | The builders of ``compute_energy_ctm``, ``compute_energy_ctm_2site`` and ``compute_excitations`` refuse a contraction of ``2**31`` entries or more, because XLA on CPU can return zeros past that size (#1193, #1200). See the [gotchas](guide/gotchas.md). |
@@ -542,7 +538,7 @@ for the full benchmark table and the projector × gauge comparison matrix.
 | AD method             | ``gs_implicit_ad``          | ``True``         | ``False`` = explicit AD              |
 | Implicit AD mode      | ``ctm_ad_mode``             | ``None``         | ``"c4v_reference"`` (Francuz et al., 1-site C4v) / ``"root_implicit"`` (dense root-implicit AD, arXiv:2607.15030; ``unit_cell="1x1"`` or ``"2site"``) / ``"root_implicit_symmetric"`` (1x1 symmetric) |
 | Implicit adjoint      | ``adjoint_solver``          | ``"bicgstab"``   | ``"gmres"`` (reference-mode only)    |
-| Adjoint chain rule    | ``adjoint_chain_rule``      | ``"auto"``       | ``"auto"`` = ``"joint"`` on the fused CTM (indirect term from a joint GMRES solve; same gradient, D=3 first-step compile −23%) and the split CTM's own chain rule there; ``"separate"`` = pre-flip behaviour; explicit ``"joint"`` refused on split CTM |
+| Adjoint chain rule    | ``adjoint_chain_rule``      | ``"auto"``       | ``"auto"`` = ``"joint"`` (indirect term from a joint GMRES solve; same gradient, D=3 first-step compile −23%); ``"separate"`` = pre-flip behaviour |
 | Adjoint max iters     | ``adjoint_maxiter``         | ``50``           | reference-mode only                  |
 | Adjoint tol           | ``adjoint_tol``             | ``1e-8``         | reference-mode only                  |
 | Adjoint Tikhonov      | ``adjoint_tikhonov``        | ``None`` (0.0 reference, 1e-6 charged) | ``0.0`` for strictly exact adjoint; raise to 1e-4…1e-3 near a well-converged GS |
@@ -568,7 +564,7 @@ for the full benchmark table and the projector × gauge comparison matrix.
 | Bump threshold        | ``chi_auto_bump_eps``       | ``1e-5``         | variPEPS §2.8.2 default             |
 | Bump step             | ``chi_auto_bump_step``      | ``2``            | additive increment per trigger      |
 | Max χ ceiling         | ``chi_max``                 | ``None``         | ``int`` = hard cap on bumped χ      |
-| CTM variant           | (function choice)           | standard         | split, C4v                          |
+| CTM variant           | (function choice)           | standard         | C4v                                 |
 
 The static defaults
 (``projector_method="svd"``, ``forward_gauge="auto"``, ``ctm_conv_method="elementwise"``)
@@ -610,23 +606,22 @@ gradients.
 | Config dataclasses                      | ``src/tenax/algorithms/ipeps_config.py``      |
 | Sublattice rotation, C4v symmetrization | ``src/tenax/algorithms/ipeps.py``             |
 | CTM fixed-point AD (implicit/explicit)  | ``src/tenax/algorithms/ad_utils.py``          |
-| CTM-to-energy AD entry points (Python-loop forward, configurable backward), standard and split CTM | ``src/tenax/algorithms/_ctm_energy_ad.py``, ``_split_ctm_energy_ad.py`` |
+| CTM-to-energy AD entry points (Python-loop forward, configurable backward) | ``src/tenax/algorithms/_ctm_energy_ad.py`` |
 | AD dispatch policy (``resolve_projector_backward``, ``validate_ctm_for_implicit_ad``) | ``src/tenax/algorithms/ipeps_ad_policy.py`` |
 | Root-implicit AD (dense 1x1, checkerboard cell, symmetric 1x1) | ``src/tenax/algorithms/ipeps_optimize_root_implicit.py``, ``_ctm_root_implicit_*.py``, ``_ctm_c4v_root_implicit.py`` (Phase 0, dense C4v; holds the adjoint solve that the other engines call) |
 | CTM convergence policy (``on_unconverged``, ``CTMNotConvergedError``) | ``src/tenax/algorithms/_ctm_convergence_policy.py`` |
 | Standard CTM (Tensor protocol)          | ``src/tenax/algorithms/_ctm_tensor*.py``      |
 | C4v CTM + QR-CTMRG                     | ``src/tenax/algorithms/_ctm_tensor_c4v.py``   |
 | Reference-mode C4v AD (Francuz et al.)  | ``src/tenax/algorithms/_ctm_tensor_c4v_reference_ad.py`` |
-| Split CTM (Tensor protocol)             | ``src/tenax/algorithms/_split_ctm_tensor*.py``|
 | CTM projectors (eigh/QR/SVD)            | ``src/tenax/algorithms/_ctm_projector.py``    |
 | Metric preconditioning                  | ``src/tenax/algorithms/_metric_precond.py``   |
-| Raw-array CTM API: deprecated ``ctm()`` / ``ctm_2site()``, ``ctm_split()`` | ``src/tenax/algorithms/ipeps_ctm*.py`` |
+| Raw-array CTM API: deprecated ``ctm()`` / ``ctm_2site()`` | ``src/tenax/algorithms/ipeps_ctm*.py`` |
 | Raw-array views of CTM environments     | ``src/tenax/algorithms/_ctm_env_dense.py``    |
 | Multi-GPU dense CTM (GSPMD sharding)    | ``src/tenax/algorithms/ctm_sharding.py``      |
 | Simple update                           | ``src/tenax/algorithms/ipeps_simple_update.py``, ``ipeps.py`` |
 | Simple update with no stored bond spectrum (#882 Phase 2; not wired into ``ipeps()``) | ``src/tenax/algorithms/ipeps_su.py`` |
 | Belief-propagation gauge                | ``src/tenax/algorithms/ipeps_bp_gauge.py``, ``ipeps_gauge.py`` |
-| Energy computation                      | ``src/tenax/algorithms/_ctm_tensor_energy.py``, ``_split_ctm_tensor_energy.py`` |
+| Energy computation                      | ``src/tenax/algorithms/_ctm_tensor_energy.py`` |
 | Raw RDM builders (the energy of ``ipeps()``, ``compute_energy_ctm*``) and the CPU size check | ``src/tenax/algorithms/ipeps_rdm.py``, ``_einsum_compat.py`` |
 | Excitation spectrum (``compute_spectrum``, ``spectral_function``, deprecated ``compute_excitations``) | ``src/tenax/algorithms/ipeps_excitations.py``, ``_ipeps_excitation_ctm.py`` |
 | Fermionic variant                       | ``src/tenax/algorithms/fermionic_ipeps.py``   |

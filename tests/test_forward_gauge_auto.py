@@ -7,7 +7,7 @@ The default gauge is the sentinel ``"auto"``, resolved per path by
   and ``ctm_ad_mode=None`` -- the loss closure, the warm-start / probe /
   final-evaluation forwards, and direct config-driven ``ctm_energy_implicit``
   callers (``pess_optimize``);
-* ``"phase"`` on every other path -- explicit AD, split CTM, ``chi_ramp``,
+* ``"phase"`` on every other path -- explicit AD, ``chi_ramp``,
   the ``ctm_ad_mode`` engines, and the legacy ``ad_utils`` paths, where the
   int encoding maps unknown spellings to ``"qr"`` and an unresolved ``"auto"``
   would silently have switched a default run to the QR gauge.
@@ -31,7 +31,6 @@ jax.config.update("jax_enable_x64", True)
 
 import tenax.algorithms._ctm_energy_ad as ead  # noqa: E402
 import tenax.algorithms._ctm_python_loop as pl  # noqa: E402
-import tenax.algorithms._split_ctm_energy_ad as sead  # noqa: E402
 from tenax.algorithms.ad_utils import (  # noqa: E402
     _config_from_tuple,
     _config_to_tuple,
@@ -42,7 +41,6 @@ from tenax.algorithms.ipeps_ad_policy import (  # noqa: E402
     ctm_converge_kwargs,
     make_ctm_energy_fn,
     validate_ctm_for_implicit_ad,
-    validate_split_ctm_config,
 )
 from tenax.algorithms.ipeps_config import (  # noqa: E402
     CTMConfig,
@@ -74,7 +72,6 @@ def test_default_is_the_auto_sentinel():
     [
         ({}, True, "bond_phase"),
         ({}, False, "phase"),
-        ({"fuse_virtual_legs": False}, True, "phase"),
         ({"chi_ramp": _RAMP}, True, "phase"),
         ({"ctm_ad_mode": "c4v_reference"}, True, "phase"),
         ({"ctm_ad_mode": "root_implicit"}, True, "phase"),
@@ -88,7 +85,7 @@ def test_auto_resolves_per_path(kw, implicit, expected):
 @pytest.mark.parametrize("implicit", [True, False])
 def test_explicit_values_are_never_promoted(gauge, implicit):
     """Even where ``"auto"`` would pick something else."""
-    for kw in ({}, {"fuse_virtual_legs": False}, {"chi_ramp": _RAMP}):
+    for kw in ({}, {"chi_ramp": _RAMP}):
         assert resolve_forward_gauge(gauge, implicit_ad=implicit, **kw) == gauge
 
 
@@ -108,7 +105,6 @@ def test_unknown_gauge_spelling_is_refused_at_construction():
     [
         ({}, {"gs_implicit_ad": True}, "bond_phase"),
         ({}, {"gs_implicit_ad": False}, "phase"),
-        ({"fuse_virtual_legs": False}, {"gs_implicit_ad": True}, "phase"),
         ({"chi_ramp": _RAMP}, {"gs_implicit_ad": True}, "phase"),
         ({"ctm_ad_mode": "root_implicit"}, {"gs_implicit_ad": True}, "phase"),
         ({"forward_gauge": "phase"}, {"gs_implicit_ad": True}, "phase"),
@@ -217,17 +213,6 @@ def test_explicit_closure_runs_the_default_without_refusing(monkeypatch):
     assert len(seen) == 1
     with pytest.raises(NotImplementedError, match="bond_phase"):
         _closure(_ctm(forward_gauge="bond_phase"), use_explicit=True)({(0, 0): None})
-
-
-def test_split_closure_runs_the_default_without_refusing(monkeypatch):
-    seen = _spy(monkeypatch, sead, "ctm_energy_split_implicit")
-    _closure(_ctm(fuse_virtual_legs=False))({(0, 0): None})
-    assert len(seen) == 1
-    validate_split_ctm_config(_ctm(fuse_virtual_legs=False), "2x2")
-    with pytest.raises(NotImplementedError, match="bond_phase"):
-        validate_split_ctm_config(
-            _ctm(fuse_virtual_legs=False, forward_gauge="bond_phase"), "2x2"
-        )
 
 
 # --------------------------------------------------------------------------

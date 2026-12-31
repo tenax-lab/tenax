@@ -115,35 +115,12 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "ctm_multisite": ("tenax.algorithms._ctm_tensor_convergence", "ctm_multisite"),
     # _krylov
     "krylov_expm": ("tenax.algorithms._krylov", "krylov_expm"),
-    # _split_ctm_tensor
-    "SplitCTMTensorEnv": ("tenax.algorithms._split_ctm_tensor", "SplitCTMTensorEnv"),
-    "compute_energy_split_ctm_tensor": (
-        "tenax.algorithms._split_ctm_tensor",
-        "compute_energy_split_ctm_tensor",
-    ),
-    "compute_energy_split_ctm_tensor_2site": (
-        "tenax.algorithms._split_ctm_tensor",
-        "compute_energy_split_ctm_tensor_2site",
-    ),
-    "compute_energy_split_ctm_tensor_multisite": (
-        "tenax.algorithms._split_ctm_tensor",
-        "compute_energy_split_ctm_tensor_multisite",
-    ),
-    "ctm_split_tensor": ("tenax.algorithms._split_ctm_tensor", "ctm_split_tensor"),
-    "ctm_split_tensor_2site": (
-        "tenax.algorithms._split_ctm_tensor",
-        "ctm_split_tensor_2site",
-    ),
     # _tensor_utils
     "fuse_indices": ("tenax.algorithms._tensor_utils", "fuse_indices"),
     "split_index": ("tenax.algorithms._tensor_utils", "split_index"),
     # coarse_grain
     "CGGates": ("tenax.algorithms.coarse_grain", "CGGates"),
     "compute_energy_cg": ("tenax.algorithms.coarse_grain", "compute_energy_cg"),
-    "compute_energy_cg_split": (
-        "tenax.algorithms.coarse_grain",
-        "compute_energy_cg_split",
-    ),
     "honeycomb_cg_gates": ("tenax.algorithms.coarse_grain", "honeycomb_cg_gates"),
     "kagome_cg_gates": ("tenax.algorithms.coarse_grain", "kagome_cg_gates"),
     # pess (kagome iPESS)
@@ -303,7 +280,6 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
         "CTMNotConvergedWarning",
     ),
     "CTMEnvironment": ("tenax.algorithms.ipeps_config", "CTMEnvironment"),
-    "SplitCTMEnvironment": ("tenax.algorithms.ipeps_config", "SplitCTMEnvironment"),
     "iPEPSConfig": ("tenax.algorithms.ipeps_config", "iPEPSConfig"),
     "resolve_forward_gauge": (
         "tenax.algorithms.ipeps_config",
@@ -316,7 +292,6 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     # ipeps_ctm
     "ctm": ("tenax.algorithms.ipeps_ctm", "ctm"),
     "ctm_2site": ("tenax.algorithms.ipeps_ctm", "ctm_2site"),
-    "ctm_split": ("tenax.algorithms.ipeps_ctm", "ctm_split"),
     "CTMConvergenceInfo": ("tenax.algorithms.ipeps_ctm", "CTMConvergenceInfo"),
     # honeycomb_ctm (native rank-4, 6-corner, 3-direction, 2-sublattice)
     "honeycomb_ctm_energy_implicit": (
@@ -378,10 +353,6 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "compute_energy_ctm_2site": (
         "tenax.algorithms.ipeps_rdm",
         "compute_energy_ctm_2site",
-    ),
-    "compute_energy_split_ctm": (
-        "tenax.algorithms.ipeps_rdm",
-        "compute_energy_split_ctm",
     ),
     # observables
     "correlation": ("tenax.algorithms.observables", "correlation"),
@@ -532,7 +503,6 @@ __all__ = [
     "CTMNotConvergedError",
     "CTMNotConvergedWarning",
     "CTMEnvironment",
-    "SplitCTMEnvironment",
     "resolve_forward_gauge",
     "aligned_ctm_schedules",
     "heisenberg_gate",
@@ -558,16 +528,13 @@ __all__ = [
     "xxz_z2_init_pair",
     "ctm",
     "ctm_2site",
-    "ctm_split",
     "CTMConvergenceInfo",
     "compute_energy_ctm_2site",
-    "compute_energy_split_ctm",
     "optimize_gs_ad",
     "optimize_gs_ad_chi_schedule",
     # Coarse-grained iPEPS (honeycomb / kagome via 1-site square pipeline)
     "CGGates",
     "compute_energy_cg",
-    "compute_energy_cg_split",
     "honeycomb_cg_gates",
     "kagome_cg_gates",
     "IPESSState",
@@ -600,13 +567,6 @@ __all__ = [
     "ctm_multisite",
     "compute_energy_ctm_tensor",
     "compute_energy_ctm_tensor_2site",
-    # Split CTM (Tensor protocol)
-    "SplitCTMTensorEnv",
-    "ctm_split_tensor",
-    "ctm_split_tensor_2site",
-    "compute_energy_split_ctm_tensor",
-    "compute_energy_split_ctm_tensor_2site",
-    "compute_energy_split_ctm_tensor_multisite",
     # fPEPS (fermionic iPEPS)
     "FPEPSConfig",
     "fpeps",
