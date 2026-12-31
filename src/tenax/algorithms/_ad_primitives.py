@@ -222,7 +222,20 @@ def _zero_subrank_singular_values(
        as discarded.
     2. Multiplet-aware boundary: when ``k < s_full.shape[0]`` and the chi cut
        lands inside a near-degenerate group, zero out any kept member matching
-       ``s_full[k-1]`` within tolerance. (Original Tenax behaviour, preserved.)
+       ``s_full[k-1]`` within tolerance.
+
+    The multiplet tolerance is relative to the value at the cut,
+    ``1e-6 * s_full[k-1] + rel_tol * s_full[0]``.  It used to be
+    ``1e-6 * s_full[0]``.  A C4v sweep decomposes ``Qf^H Qf``, whose spectrum
+    is the corner spectrum squared, and the absolute tolerance then fired on
+    modes that are well separated: at D=2, chi=16 it zeroed 6 of 16 kept
+    modes, whose cut gap was 17% of the value at the cut (#1330).  The
+    ``rel_tol * s_full[0]`` floor keeps a roundoff-split pair of very small
+    modes detected.
+
+    Every projector that truncates with this rule must apply it on its eager
+    path too: the implicit-AD paths converge the forward eagerly and
+    differentiate a traced sweep, and the two must be one function (#1330).
 
     Returns ``s_trunc`` with the appropriate slots set to 0.
     """
@@ -233,7 +246,7 @@ def _zero_subrank_singular_values(
         boundary_val = s_full[k - 1]
         next_val = s_full[k]
         gap = boundary_val - next_val
-        mult_threshold = 1e-6 * (s_full[0] + 1e-30)
+        mult_threshold = 1e-6 * boundary_val + rel_tol * (s_full[0] + 1e-30)
         is_in_split_multiplet = (gap < mult_threshold) & (
             jnp.abs(s_trunc - boundary_val) < mult_threshold
         )
