@@ -697,8 +697,9 @@ config = iPEPSConfig(
   `ctm.ctm_ad_mode="c4v_reference"`,
 - supports `gs_num_steps>0` optimization with implicit gradients.
 
-**The adjoint is undamped by default** (`adjoint_tikhonov=None`, which is
-0.0 on this path). The canonical-gauge sweep (#1327) has no gauge eigenvalue
+**The adjoint is undamped by default on real input** (`adjoint_tikhonov=None`,
+which is 0.0 there; complex input keeps 1e-6, because its forward keeps the
+#1324 alignment and the undamped solve is not measured on it). The canonical-gauge sweep (#1327) has no gauge eigenvalue
 at 1, so `(I - J^T)` is consistent and the solve converges at the default
 `adjoint_tol=1e-8`. On the 8 states of `benchmarks/bench_c4v_root_implicit.py`
 (D=2-4, χ=8-36, `svd` and `eigh` projectors) every solve converged, and the

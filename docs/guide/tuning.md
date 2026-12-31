@@ -136,7 +136,7 @@ condition number at the cost of a small O(τ) gradient bias.
 
 | τ | Use case |
 |---|---|
-| `None` (default) | the path's own value: `0.0` for `ctm_ad_mode="c4v_reference"`, `1e-6` for the charged C4v path |
+| `None` (default) | the path's own value: `0.0` for `ctm_ad_mode="c4v_reference"` on real input, `1e-6` on complex input and on the charged C4v path |
 | `0.0` | strictly exact gradient; the reference mode's default since #1327, whose canonical-gauge sweep makes the undamped solve converge |
 | `1e-6` | robustness floor — smaller than `adjoint_tol`, so it can't bias beyond already-accepted tolerance; the charged C4v default |
 | `1e-4` | first fallback when you hit `"Krylov adjoint failed to converge"` |

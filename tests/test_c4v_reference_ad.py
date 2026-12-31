@@ -67,6 +67,7 @@ def test_ctmconfig_reference_mode_defaults():
     assert cfg.adjoint_tikhonov is None
     assert adjoint_tikhonov_for(cfg, "c4v_reference") == 0.0
     assert adjoint_tikhonov_for(cfg, "c4v_charged") == 1e-6
+    assert adjoint_tikhonov_for(cfg, "c4v_reference_complex") == 1e-6
     # An explicit value wins on both paths, 0.0 included.
     for tau in (0.0, 2.5e-4):
         explicit = CTMConfig(adjoint_tikhonov=tau)
@@ -424,6 +425,20 @@ def test_the_reference_backward_is_undamped_by_default():
     assert cfg.adjoint_tikhonov is None
     _dA, meta = _reference_backward_on_random_A(cfg)
     assert meta["tikhonov"] == 0.0
+
+
+def test_the_complex_reference_backward_keeps_a_damped_default():
+    """Complex input keeps 1e-6: the undamped solve is measured on real input
+    only, and the complex forward keeps the #1324 alignment (#1327)."""
+    cfg = _make_reference_cfg()
+    A = jax.random.normal(jax.random.PRNGKey(404), (2, 2, 2, 2, 2)) * (1 + 0.5j)
+    A = _wrap_as_dense_tensor(A / jnp.linalg.norm(A))
+    C, T, fwd = _ctm_tensor_c4v_reference_fixed_point_reduced(A, cfg)
+    assert fwd["P_ref"] is not None  # regime: the complex path
+    _dA, meta = ctm_tensor_c4v_reference_backward(
+        A, C, T, C * 0.1, T * 0.1, cfg, P_ref=fwd["P_ref"]
+    )
+    assert meta["tikhonov"] == 1e-6
 
 
 def test_an_explicit_tikhonov_overrides_the_reference_default():

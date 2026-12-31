@@ -60,7 +60,11 @@ _NO_EFFECT_CTM_OPTIONS = {
 
 
 # The adjoint Tikhonov term of each path when ``adjoint_tikhonov`` is None.
-_ADJOINT_TIKHONOV_DEFAULTS = {"c4v_reference": 0.0, "c4v_charged": 1e-6}
+_ADJOINT_TIKHONOV_DEFAULTS = {
+    "c4v_reference": 0.0,
+    "c4v_reference_complex": 1e-6,
+    "c4v_charged": 1e-6,
+}
 
 
 def adjoint_tikhonov_for(config, path: str) -> float:
@@ -402,6 +406,10 @@ class CTMConfig:
     #     ``benchmarks/bench_c4v_root_implicit.py`` (D=2-4, chi=8-36, svd and
     #     eigh): every solve converged, the gradient matched a central FD to
     #     1.0e-8-2.6e-7 (1.6e-6-9.4e-6 at 1e-6), and the cost was the same.
+    #   - c4v_reference on complex input: 1e-6.  There the forward keeps the
+    #     #1324 alignment to a reference projector (#1327), whose polish need
+    #     not reach an element-wise fixed point, and the 8 states above are
+    #     all real; the undamped solve is not measured on complex input.
     #   - charged C4v: 1e-6, not measured without damping.
     # Pass a float to override on either path; 0.0 is a strictly exact adjoint.
     #

@@ -366,7 +366,11 @@ def _ctm_tensor_c4v_reference_implicit_backward(
 
     # Default 0.0 (#1327): the canonical-gauge sweep has no gauge eigenvalue
     # at 1, so the undamped solve converges.
-    tikhonov = adjoint_tikhonov_for(config, "c4v_reference")
+    # P_ref is set exactly for complex input (the #1324 alignment), where the
+    # undamped default is not measured; real input defaults to 0.0.
+    tikhonov = adjoint_tikhonov_for(
+        config, "c4v_reference" if P_ref is None else "c4v_reference_complex"
+    )
 
     if tikhonov > 0.0:
 
