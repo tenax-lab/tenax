@@ -77,6 +77,7 @@ def _c4v_sweep_with_projector(
     projector_method: str = "eigh",
     *,
     canonical_gauge: bool = False,
+    align_to: Tensor | None = None,
 ) -> tuple[Tensor, Tensor, Tensor]:
     """One C4v CTM sweep (single "down" move), returning its projector too.
 
@@ -88,7 +89,14 @@ def _c4v_sweep_with_projector(
         projector_method: ``"eigh"`` or ``"qr"``.
         canonical_gauge: Rotate the new projector inside its column span so
             that ``(C_new, T_new)`` is in the canonical gauge of
-            :func:`_c4v_canonical_rotation`.  Dense input only.
+            :func:`_c4v_canonical_rotation`.  Dense, real input: for complex
+            input the C4v gauge group is real orthogonal, which cannot
+            remove the eigensolver's complex column phases.
+        align_to: A projector from an earlier sweep.  When given, each kept
+            column of the new projector is multiplied by the phase that
+            makes its overlap with the same column of ``align_to`` real and
+            positive (:func:`_align_projector_phases`).  Dense input only;
+            the complex-input gauge of the ``c4v_reference`` path (#1324).
 
     Without ``canonical_gauge`` the eigensolver's arbitrary column basis
     passes into ``T``.  A converged ``(C, T)`` is then a fixed point only up
@@ -139,6 +147,10 @@ def _c4v_sweep_with_projector(
     P, _, _eps_t = _compute_projector_tensor(
         Qf, Qf, chi, projector_method
     )  # C4v eigh/qr: P_1 == P_2, second slot intentionally discarded
+    if canonical_gauge and align_to is not None:
+        raise ValueError("canonical_gauge and align_to are exclusive.")
+    if align_to is not None:
+        P = _align_projector_phases(P, align_to)
 
     # 4. Apply projector to edge: T_new = P† · Tg · P (paired projector
     # contraction; see _ctm_tensor_moves note for why this stays .bar())
@@ -284,6 +296,31 @@ def _apply_canonical_gauge(
         DenseTensor(t_new, T.indices),
         DenseTensor(p_new, P.indices),
     )
+
+
+def _align_projector_phases(P: Tensor, P_ref: Tensor) -> Tensor:
+    """Rephase each column of ``P`` so its overlap with ``P_ref``'s is positive.
+
+    ``eigh`` fixes each kept eigenvector only up to a phase (a sign for real
+    input).  Choosing it against a *fixed* reference makes the sweep map
+    single-valued, so its fixed point holds element-wise (#1324).  The phase
+    ``conj(o) / |o|`` of the column overlap ``o`` is smooth in ``P`` while
+    ``o != 0``.  A degenerate kept eigenvalue leaves a rotation free that
+    this does not fix; there the eigh backward is singular too.  A column
+    with zero overlap (a zero padding column, past the corner's rank) is
+    left as it is.  Used for complex input; real input uses the canonical
+    gauge (#1327).
+    """
+    if not isinstance(P, DenseTensor) or not isinstance(P_ref, DenseTensor):
+        raise TypeError(
+            "align_to supports dense projectors only; got "
+            f"{type(P).__name__} and {type(P_ref).__name__}."
+        )
+    p = P.todense()
+    overlap = jnp.sum(jnp.conj(P_ref.todense()) * p, axis=0)
+    # Fence the argument, not the result, so the VJP stays finite (#789).
+    overlap = jnp.where(jnp.abs(overlap) > 0, overlap, jnp.ones_like(overlap))
+    return DenseTensor(p * (jnp.conj(overlap) / jnp.abs(overlap))[None, :], P.indices)
 
 
 def _c4v_to_full_env(C: Tensor, T: Tensor) -> CTMTensorEnv:

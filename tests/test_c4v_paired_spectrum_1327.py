@@ -385,3 +385,40 @@ def test_canonical_gauge_gradient_is_finite_on_a_rank_deficient_environment():
     gc, gt = jax.grad(loss, argnums=(0, 1))(jnp.asarray(c), jnp.asarray(t))
     assert np.all(np.isfinite(np.asarray(gc)))
     assert np.all(np.isfinite(np.asarray(gt)))
+
+
+def test_reference_polish_converges_on_a_complex_state():
+    """Complex input polishes against a fixed reference projector (#1324).
+
+    The real canonical gauge cannot remove the eigensolver's complex column
+    phases: on this state its polish ended at a change of 0.591 after 200
+    sweeps, and the adjoint did not converge (Codex on #1331).  This path
+    gives main's numbers here.
+    """
+    from tenax.algorithms._ctm_tensor_c4v_reference_ad import (
+        _ctm_tensor_c4v_reference_fixed_point_reduced,
+    )
+
+    gate = _gate()
+    cfg = _cfg(4)
+    A = _complex_state(5)
+    _C, T, meta = _ctm_tensor_c4v_reference_fixed_point_reduced(
+        _wrap_as_dense_tensor(jnp.asarray(A)), cfg
+    )
+    # Regime: a genuinely complex environment.
+    assert np.abs(np.asarray(T.todense()).imag).max() > 1e-2
+    assert meta["P_ref"] is not None
+    # As on main: the aligned polish does not reach conv_tol on this state
+    # (4.4e-7 after 200 sweeps, 2.2e-6 after 1000), but stays far below the
+    # canonical-gauge 0.591, and the gradient below matches FD to ~1e-8.
+    assert meta["gauge_residual"] < 1e-5
+
+    def loss(data):
+        a = _wrap_as_dense_tensor(data)
+        C, T = ctm_tensor_c4v_reference_converge_reduced(a, cfg)
+        return jnp.real(compute_energy_ctm_tensor(a, _c4v_to_full_env(C, T), gate))
+
+    v = _complex_state(6)
+    g = np.asarray(jax.grad(loss)(jnp.asarray(A)))
+    fd = _central_fd(lambda x: float(loss(jnp.asarray(x))), A, v)
+    assert abs(float(np.real(np.sum(g * v))) - fd) <= 1e-6 * abs(fd)

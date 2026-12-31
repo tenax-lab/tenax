@@ -297,7 +297,9 @@ def test_reference_mode_krylov_backward_residual_below_threshold():
     C, T, _fwd = _ctm_tensor_c4v_reference_fixed_point_reduced(A, cfg)
     g_c = C * 0.1
     g_t = T * 0.1
-    dA, meta = ctm_tensor_c4v_reference_backward(A, C, T, g_c, g_t, cfg)
+    dA, meta = ctm_tensor_c4v_reference_backward(
+        A, C, T, g_c, g_t, cfg, P_ref=_fwd["P_ref"]
+    )
     assert isinstance(dA, DenseTensor)
     assert jnp.all(jnp.isfinite(dA.todense()))
     assert meta["residual"] <= max(cfg.adjoint_tol * 10.0, 1e-12)
@@ -380,7 +382,9 @@ def _reference_backward_on_random_A(cfg: CTMConfig, seed: int = 512):
     C, T, _fwd = _ctm_tensor_c4v_reference_fixed_point_reduced(A, cfg)
     g_c = C * 0.1
     g_t = T * 0.1
-    dA, meta = ctm_tensor_c4v_reference_backward(A, C, T, g_c, g_t, cfg)
+    dA, meta = ctm_tensor_c4v_reference_backward(
+        A, C, T, g_c, g_t, cfg, P_ref=_fwd["P_ref"]
+    )
     return dA, meta
 
 
