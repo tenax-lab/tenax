@@ -109,3 +109,24 @@ def test_an_exact_split_multiplet_is_zeroed_on_both_paths():
     zero_cols = lambda p: int(np.sum(np.abs(p).max(axis=0) < 1e-12))  # noqa: E731
     assert zero_cols(p_eager) == zero_cols(p_jit) == 1
     assert np.abs(_gauge_free(p_eager) - _gauge_free(p_jit)).max() < 1e-8
+
+
+def test_a_roundoff_split_pair_of_tiny_modes_is_still_detected():
+    """The ``rel_tol * s_max`` floor of the multiplet tolerance.
+
+    An exact pair at the cut with ``s = lam^2 = 1e-11``: the SVD splits it
+    by roundoff, about ``1e-16 * s_max``, which is above ``1e-6 * s[k-1]``.
+    Only the floor detects it.
+    """
+    lam = np.empty(N)
+    lam[: CHI - 1] = np.geomspace(1.0, 1e-5, CHI - 1)
+    lam[CHI - 1] = lam[CHI] = np.sqrt(1e-11)
+    lam[CHI + 1 :] = np.geomspace(1e-6, 1e-8, N - CHI - 1)
+    lam *= np.where(np.arange(N) % 2, -1.0, 1.0)
+    qf = _symmetric(lam)
+    s = np.linalg.svd(qf.T @ qf, compute_uv=False)
+    # Regime: the computed split is roundoff, above the relative tolerance.
+    assert 1e-6 * s[CHI - 1] < s[CHI - 1] - s[CHI] < 1e-12 * s[0], s[CHI - 2 : CHI + 1]
+    m = jnp.asarray(qf.T @ qf)
+    s_traced = np.asarray(jax.jit(lambda x: truncated_svd_ad(x, CHI)[1])(m))
+    assert s_traced[CHI - 1] == 0.0 and np.all(s_traced[: CHI - 1] > 0), s_traced
