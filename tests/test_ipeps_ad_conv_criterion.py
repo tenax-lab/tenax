@@ -255,7 +255,12 @@ def test_c4v_reference_returns_pre_step_best_on_grad_norm_exit():
     import jax.numpy as jnp
     import numpy as np
 
-    A0 = jax.random.normal(jax.random.PRNGKey(7), (2, 2, 2, 2, 2))
+    # Key 4, not 7: the C4v projection of key 7 has an exactly paired corner
+    # spectrum (1, -1, w, -w).  There the kept eigenvectors rotate freely
+    # inside each pair, the reference fixed point is not unique, and the
+    # adjoint returns a NaN residual once the forward converges (on main
+    # too; it passed only while its 8-sweep forward stopped short).  #1324.
+    A0 = jax.random.normal(jax.random.PRNGKey(4), (2, 2, 2, 2, 2))
     cfg = _c4v_reference_cfg(
         num_steps=3,
         gs_conv_criterion="grad_norm",

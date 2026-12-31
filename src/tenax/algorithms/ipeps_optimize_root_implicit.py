@@ -277,13 +277,15 @@ def _initial_cell_tensors(hamiltonian_gate, A_init, config: iPEPSConfig, gate, d
         )
     if config.su_init:
         from tenax.algorithms.ipeps import ipeps
+        from tenax.algorithms.ipeps_config import _su_warm_start_config
 
-        su_config = iPEPSConfig(
+        su_config = _su_warm_start_config(
             max_bond_dim=config.max_bond_dim,
             num_imaginary_steps=config.num_imaginary_steps,
             dt=config.dt,
             ctm=config.ctm,
             su_independent_bond_lambdas=config.su_independent_bond_lambdas,
+            su_engine=config.su_engine,
         )
         _E, (A_su, B_su), _envs = ipeps(gate, None, su_config, compute_energy=False)
         return A_su, B_su
