@@ -34,6 +34,28 @@ This smoothly approaches $1/(s_i^2 - s_j^2)$ when singular values are
 well-separated but stays finite when they are degenerate. The diagonal is
 zeroed (gauge freedom).
 
+Since #1328 every SVD backward broadens only the part of a pair that has the
+pole. With $J = U^\dagger \bar{U}_{\text{anti}}$ and
+$K = V^\dagger \bar{V}_{\text{anti}}$, the off-diagonal term splits as
+
+$$
+F_{ij}(J_{ij} s_j + s_i K_{ij})
+  = \frac{(J+K)_{ij}}{2(s_j - s_i)} + \frac{(J-K)_{ij}}{2(s_j + s_i)} .
+$$
+
+The first part rotates $u$ and $v$ together and is the gauge freedom of a
+degenerate pair; it takes the Lorentzian, with a width of $10^{-12}$ relative
+to $s_0$. The second part rotates them against each other and is regular, so it
+is kept. The Lorentzian on the whole $F_{ij}$ also dropped the second part: at an
+exactly degenerate kept pair, the gradient of a basis-independent loss such as
+the polar factor $U V^\dagger$ was 11-28% wrong.
+
+At an exact pair the first part is $0/0$. For a basis-independent loss it has a
+finite limit, but the backward cannot recover that limit from its cotangents,
+and it gives 0. A gradient that needs that limit, such as the one of the C4v
+CTM on a state whose corner spectrum comes in exact pairs, has to treat the
+pair above the SVD (#1327, #1328).
+
 **Truncation correction** (Francuz et al., the dominant error source) adds
 two terms to the backward pass:
 
@@ -429,8 +451,9 @@ these pairs:
   `ds` takes the same factor as the common rotation, so the result does not depend on
   that basis.
 
-The ground-state path (`projector_backward="flow"`) keeps one Lorentzian on the squared
-gap, and that damps both rotations. In these sweeps a column with its squared gap near
+Before #1328 the ground-state path (`projector_backward="flow"`) kept one Lorentzian on
+the squared gap, and that damps both rotations; it now takes the same split. With that
+Lorentzian, in these sweeps a column with its squared gap near
 the width grows by 3 to 7 decades per reverse sweep (measured on one state: U1B J2=0.25,
 D=3, chi=12), and another width or `fd_step` moves the problem to another column. At
 `fd_step=1e-4`:
