@@ -16,6 +16,8 @@ pairs, every test below would pass for the wrong reason.
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 import pytest
 
@@ -31,10 +33,20 @@ def paired_state():
     from tenax.algorithms.ipeps import heisenberg_gate, ipeps
 
     gate = heisenberg_gate(dtype=jnp.float64)
+    # The legacy SU engine (deprecated, #869): its D=3 state has the exact
+    # pairs this file is about.  Since #1314, ``ipeps()`` runs the rewrite,
+    # whose state at these settings has no exact pair at the cut (a split of
+    # 0.97 at chi=6), so the regime check below would fail on it.
     su = iPEPSConfig(
-        max_bond_dim=3, num_imaginary_steps=200, dt=0.05, ctm=CTMConfig(chi=4)
+        max_bond_dim=3,
+        num_imaginary_steps=200,
+        dt=0.05,
+        ctm=CTMConfig(chi=4),
+        su_engine="legacy",
     )
-    _E, (A, B), _envs = ipeps(gate, None, su, compute_energy=False)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        _E, (A, B), _envs = ipeps(gate, None, su, compute_energy=False)
     A = A * (1.0 / (A.norm() + 1e-10))
     B = B * (1.0 / (B.norm() + 1e-10))
     cells = {(0, 0): A, (1, 1): A, (0, 1): B, (1, 0): B}
