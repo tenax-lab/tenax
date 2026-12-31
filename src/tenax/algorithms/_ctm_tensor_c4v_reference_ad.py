@@ -19,6 +19,20 @@ References
   network library for variational ground state simulations in two spatial
   dimensions", SciPost Phys. Codebases (arXiv:2308.12358). Similar Krylov
   adjoint with diagonal scaling; we mirror its damping strategy.
+
+The gauge of the fixed point (#1324)
+------------------------------------
+The implicit backward differentiates ``x* = f(x*, A)`` and so needs the
+fixed point to hold element-wise.  A plain sweep does not give that: the
+eigensolver picks each kept projector column's phase freely, the diagonal
+``C`` does not see it, and ``T`` changes by O(1) on every sweep while its
+gauge-invariant content has converged.  The backward then solved the
+adjoint system of a point that is not a fixed point, and the gradient
+missed finite differences by a factor of up to 3.  So the forward ends
+with a *polish*: sweeps whose projector is rephased against one fixed
+reference projector ``P*`` (``_c4v_sweep_with_projector(align_to=...)``),
+run until ``(C, T)`` stops changing element-wise, and the backward
+differentiates that same aligned map with ``P*`` held constant.
 """
 
 from __future__ import annotations
@@ -31,7 +45,11 @@ import jax.numpy as jnp
 from jax.scipy.sparse.linalg import bicgstab as _krylov_bicgstab
 from jax.scipy.sparse.linalg import gmres as _krylov_gmres
 
-from tenax.algorithms._ctm_tensor_c4v import _c4v_sweep, _c4v_to_full_env
+from tenax.algorithms._ctm_tensor_c4v import (
+    _c4v_sweep,
+    _c4v_sweep_with_projector,
+    _c4v_to_full_env,
+)
 from tenax.algorithms._ctm_tensor_convergence import (
     _ctm_sv_diff,
     _forced_corner_rank,
@@ -120,8 +138,49 @@ def _ctm_tensor_c4v_reference_fixed_point_reduced(
                 break
         prev_sv = current_sv
 
-    meta = {"iters": iters, "residual": residual, "converged": converged}
+    C, T, P_ref, gauge_residual, polish_iters = _polish_to_elementwise_fixed_point(
+        C, T, a, config
+    )
+    meta = {
+        "iters": iters,
+        "residual": residual,
+        "converged": converged and gauge_residual < float(config.conv_tol),
+        "gauge_residual": gauge_residual,
+        "polish_iters": polish_iters,
+        "P_ref": P_ref,
+    }
     return C, T, meta
+
+
+def _rel_change(new: Tensor, old: Tensor) -> float:
+    old_d = old.todense()
+    return float(jnp.linalg.norm(new.todense() - old_d) / jnp.linalg.norm(old_d))
+
+
+def _polish_to_elementwise_fixed_point(C: Tensor, T: Tensor, a: Tensor, config):
+    """Sweep against one fixed reference projector until ``(C, T)`` is fixed.
+
+    The first sweep's projector becomes the reference ``P*``; every later
+    sweep rephases its projector against ``P*``.  Stops when the largest
+    relative element-wise change of ``C`` and ``T`` is below ``conv_tol``,
+    or after ``max_iter`` sweeps.  Returns ``(C, T, P*, change, sweeps)``.
+    See the module docstring (#1324).
+    """
+    C, T, P_ref = _c4v_sweep_with_projector(
+        C, T, a, config.chi, config.projector_method
+    )
+    change = float("inf")
+    sweeps = 1
+    for _ in range(int(config.max_iter)):
+        C_new, T_new, _P = _c4v_sweep_with_projector(
+            C, T, a, config.chi, config.projector_method, align_to=P_ref
+        )
+        sweeps += 1
+        change = max(_rel_change(C_new, C), _rel_change(T_new, T))
+        C, T = C_new, T_new
+        if change < float(config.conv_tol):
+            break
+    return C, T, P_ref, change, sweeps
 
 
 def ctm_tensor_c4v_reference_fixed_point(
@@ -237,20 +296,32 @@ def _ctm_tensor_c4v_reference_implicit_backward(
     T: Tensor,
     g: tuple[Tensor, Tensor],
     config: CTMConfig,
+    P_ref: Tensor,
 ) -> tuple[DenseTensor, dict[str, Any]]:
-    """Matrix-free implicit backward for reference-mode C4v CTM."""
+    """Matrix-free implicit backward for reference-mode C4v CTM.
+
+    Differentiates the sweep aligned to the fixed reference projector
+    ``P_ref`` that the forward polish converged against, so that
+    ``(C, T)`` is an element-wise fixed point of the map (#1324).
+    """
     a = _build_double_layer_tensor(A)
     g_c, g_t = g
 
     def _step_env(env_pair):
         c_in, t_in = env_pair
-        return _c4v_sweep(c_in, t_in, a, config.chi, config.projector_method)
+        c_out, t_out, _P = _c4v_sweep_with_projector(
+            c_in, t_in, a, config.chi, config.projector_method, align_to=P_ref
+        )
+        return c_out, t_out
 
     _, vjp_env_fn = jax.vjp(_step_env, (C, T))
 
     def _step_site(A_in):
         a_in = _build_double_layer_tensor(A_in)
-        return _c4v_sweep(C, T, a_in, config.chi, config.projector_method)
+        c_out, t_out, _P = _c4v_sweep_with_projector(
+            C, T, a_in, config.chi, config.projector_method, align_to=P_ref
+        )
+        return c_out, t_out
 
     _, vjp_site_fn = jax.vjp(_step_site, A)
 
@@ -296,9 +367,18 @@ def ctm_tensor_c4v_reference_backward(
     g_c: Tensor,
     g_t: Tensor,
     config: CTMConfig,
+    *,
+    P_ref: Tensor,
 ) -> tuple[DenseTensor, dict[str, Any]]:
-    """Run one implicit-adjoint solve for diagnostics/testing."""
-    return _ctm_tensor_c4v_reference_implicit_backward(A, C, T, (g_c, g_t), config)
+    """Run one implicit-adjoint solve for diagnostics/testing.
+
+    ``(C, T)`` and ``P_ref`` must come from the same forward:
+    ``_ctm_tensor_c4v_reference_fixed_point_reduced`` returns ``P_ref`` in
+    its ``meta``.  Without it the step map has no fixed gauge (#1324).
+    """
+    return _ctm_tensor_c4v_reference_implicit_backward(
+        A, C, T, (g_c, g_t), config, P_ref
+    )
 
 
 @partial(jax.custom_vjp, nondiff_argnums=(1,))
@@ -312,8 +392,8 @@ def ctm_tensor_c4v_reference_converge_reduced(
 
 
 def _ctm_tensor_c4v_reference_converge_reduced_fwd(A: DenseTensor, config: CTMConfig):
-    C, T, _meta = _ctm_tensor_c4v_reference_fixed_point_reduced(A, config)
-    return (C, T), (A, C, T)
+    C, T, meta = _ctm_tensor_c4v_reference_fixed_point_reduced(A, config)
+    return (C, T), (A, C, T, meta["P_ref"])
 
 
 def _ctm_tensor_c4v_reference_converge_reduced_bwd(
@@ -321,10 +401,10 @@ def _ctm_tensor_c4v_reference_converge_reduced_bwd(
     residuals,
     g,
 ):
-    A, C, T = residuals
+    A, C, T, P_ref = residuals
     g_c, g_t = g
     dA, _solve_meta = _ctm_tensor_c4v_reference_implicit_backward(
-        A, C, T, (g_c, g_t), config
+        A, C, T, (g_c, g_t), config, P_ref
     )
     return (dA,)
 

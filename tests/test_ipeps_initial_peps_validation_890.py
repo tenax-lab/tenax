@@ -5,9 +5,11 @@ reshape array of shape (D0,) into shape [...]``.  Warm-starting a larger-D run
 from a converged smaller-D state is the natural way to hit it, and neither the
 signature nor the docstring hinted the two had to agree.
 
-The fix validates the supplied pair up front on the default SU path and raises a
-clear ``ValueError``.  ``su_independent_bond_lambdas=True`` re-dimensions over a
-full four-bond cycle and is left exempt.
+The fix validates the supplied pair up front and raises a clear ``ValueError``.
+Since #869 the default engine (the rewrite) re-dimensions a pair over whole
+four-bond cycles, so the check fires only when ``num_imaginary_steps`` is not a
+positive multiple of 4; on the deprecated legacy engine it fires unless
+``su_independent_bond_lambdas=True``.
 """
 
 from __future__ import annotations
@@ -68,18 +70,42 @@ def test_validator_is_a_noop_when_bonds_match():
 # -- integration through ipeps() ---------------------------------------------
 
 
-def test_ipeps_rejects_mismatched_initial_peps_on_default_path():
-    """The reported repro: D=2 state, max_bond_dim=4 -> clear ValueError, not a
-    reshape TypeError from deep in the sweep.  Fires before SU, so it is cheap.
-    """
+def test_ipeps_rejects_mismatched_initial_peps_mid_cycle():
+    """D=2 state, max_bond_dim=4, and a run that does not end on a whole cycle
+    -> clear ValueError, not an error from deep in the sweep.  Fires before
+    SU, so it is cheap."""
     gate = _heisenberg_gate()
     A, B = _pair(2)
     with pytest.raises(ValueError, match=r"#890"):
-        ipeps(gate, (A, B), iPEPSConfig(max_bond_dim=4, num_imaginary_steps=4))
+        ipeps(gate, (A, B), iPEPSConfig(max_bond_dim=4, num_imaginary_steps=6))
 
-    # No TypeError leaks: the failure must be the validated ValueError.
-    with pytest.raises(ValueError):
-        ipeps(gate, (A, B), iPEPSConfig(max_bond_dim=4, num_imaginary_steps=4))
+
+def test_legacy_engine_rejects_mismatched_initial_peps():
+    """The reported repro, on the engine it was reported on: the legacy sweep
+    cannot re-dimension without independent spectra."""
+    gate = _heisenberg_gate()
+    A, B = _pair(2)
+    with pytest.warns(DeprecationWarning):
+        cfg = iPEPSConfig(max_bond_dim=4, num_imaginary_steps=4, su_engine="legacy")
+    with pytest.raises(ValueError, match=r"#890"):
+        ipeps(gate, (A, B), cfg)
+
+
+def test_ipeps_redimensions_over_whole_cycles():
+    """The default engine re-dimensions a supplied D=2 pair to max_bond_dim=4
+    when the run ends on a whole cycle (#897)."""
+    gate = _heisenberg_gate()
+    A, B = _pair(2)
+    _env, (A_out, B_out), _e = ipeps(
+        gate,
+        (A, B),
+        iPEPSConfig(max_bond_dim=4, num_imaginary_steps=4),
+        compute_energy=False,
+    )
+    for t in (A_out, B_out):
+        labels = t.labels()
+        for lbl in ("u", "d", "l", "r"):
+            assert int(t.indices[labels.index(lbl)].dim) == 4
 
 
 def test_ipeps_accepts_matching_initial_peps():
@@ -96,22 +122,20 @@ def test_ipeps_accepts_matching_initial_peps():
 
 
 def test_ipeps_allows_redimension_with_independent_bond_lambdas():
-    """The exempt path: ``su_independent_bond_lambdas=True`` re-dimensions a
-    supplied D=2 state up to max_bond_dim=4 over a full bond cycle.  The guard
-    must not block it -- else it would remove a capability the library has.
+    """The legacy exempt path: ``su_independent_bond_lambdas=True`` (both
+    deprecated, #869) re-dimensions a supplied D=2 state up to max_bond_dim=4
+    over a full bond cycle.  The guard must not block it.
     """
     gate = _heisenberg_gate()
     A, B = _pair(2)
-    _env, (A_out, B_out), _e = ipeps(
-        gate,
-        (A, B),
-        iPEPSConfig(
+    with pytest.warns(DeprecationWarning):
+        cfg = iPEPSConfig(
             max_bond_dim=4,
             num_imaginary_steps=4,
+            su_engine="legacy",
             su_independent_bond_lambdas=True,
-        ),
-        compute_energy=False,
-    )
+        )
+    _env, (A_out, B_out), _e = ipeps(gate, (A, B), cfg, compute_energy=False)
     # The state came back re-dimensioned to D=4 on every virtual leg.
     labels = A_out.labels()
     for lbl in ("u", "d", "l", "r"):

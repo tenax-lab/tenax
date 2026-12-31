@@ -34,8 +34,16 @@ COORDS = ((0, 0), (1, 0))
 
 @pytest.fixture(scope="module")
 def state():
+    # The legacy engine (deprecated, #869): the #1136 degenerate state is its
+    # state.  On the rewrite's state the flowing gradient misses FD by 6e-3
+    # (-1.1323e-2 vs -1.1390e-2, #1314 CI), so the regime is not the one the
+    # docstring measured; same pin as test_ctm_aligned_sweep_jacobian_1275.py.
     su = iPEPSConfig(
-        max_bond_dim=3, num_imaginary_steps=100, dt=0.05, ctm=CTMConfig(chi=CHI)
+        max_bond_dim=3,
+        num_imaginary_steps=100,
+        dt=0.05,
+        ctm=CTMConfig(chi=CHI),
+        su_engine="legacy",
     )
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
