@@ -986,7 +986,12 @@ config = iPEPSConfig(
   the input environment. At chi=16 the forward converges in 95 sweeps to
   an element change of 1.3e-12, and the root residual is 1.8e-12. The
   gradient matches a central finite difference to a relative 4e-10
-  (h=1e-5).
+  (h=1e-5). The final environment that `optimize_gs_ad` returns comes from
+  the ordinary forward CTM, which has the same element-wise test. On the
+  2-site cell that forward now resolves `forward_gauge="auto"` to
+  `"bond_phase"`, as on the default path, not to `"phase"`. With
+  `"phase"` it stopped on the plateau bail on the same state (a change of
+  1.05 at sweep 43, chi=16).
 
 - **Rejected rather than silently ignored:** `chi_auto_bump`, `chi_ramp`,
   `ctmrg_heuristic_increase_chi`,
@@ -1163,10 +1168,12 @@ step, with compilation, the simple update and the first CTM taken out.
 | 1×1 | 2, 16 | 0.67 s | 7.9 s | 12× | 1.4 / 2.5 GB |
 | 1×1 | 3, 16 | 1.87 s | 6.6 s | 3.5× | 1.8 / 3.0 GB |
 | 2-site | 2, 8 | 0.24 s | 35.5 s | 145× | 1.8 / 5.4 GB |
-| 2-site | 3, 16 | 11.0 s | does not converge (#1322) | — | 2.4 / — |
+| 2-site | 3, 16 | 11.0 s | 58.3 s on 6 cores (#1322) | — | 2.4 / 6.9 GB |
 
 After 11 steps the two modes reach the same energy: −0.66023109 at D=2 on
-both cells, and 1.2e-5 apart at D=3 on 1×1.  On 1×1 the root-implicit step
+both cells, and 1.2e-5 apart at D=3 on 1×1.  The 2-site D=3 root-implicit
+row was measured after the #1322 fix, on 6 cores rather than 12, so its
+ratio is not given; it reached −0.66034718 after 11 steps.  On 1×1 the root-implicit step
 cost is nearly flat in D and chi here (6.4 to 7.9 s), so the ratio falls as
 the default path's cost grows; where they cross is not measured.  At D=2,
 chi=16 on the 2-site cell neither mode ran: both forward CTMs stopped just
