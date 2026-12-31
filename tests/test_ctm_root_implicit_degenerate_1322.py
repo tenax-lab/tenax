@@ -301,7 +301,9 @@ def near_paired_state():
     # Regime: some retained pair is split by more than an "exact" 1e-12 but
     # less than the sqrt(eps) the SVD can resolve.  Eigenvalues, not the
     # diagonal: the alignment may have rotated S inside that pair.
-    eps_width = M._degenerate_cluster_rtol(np.float64)
+    # Spelled out, not read from _degenerate_cluster_rtol, so that the regime
+    # does not move with the width under test.
+    eps_width = float(np.finfo(np.float64).eps ** 0.5)
     near = 0
     for proj in projs.values():
         s = np.sort(np.linalg.eigvalsh(np.real(np.asarray(proj[3]))))[::-1]
@@ -342,3 +344,27 @@ def test_root_on_near_degenerate_pairs(near_paired_state):
         polish_steps=3,
     )
     assert residual < 1e-9, f"||F(y*)|| = {residual:.3e}"
+
+
+def test_rotating_the_projectors_keeps_the_factorisation_exact(near_paired_state):
+    """``_rotate_projectors`` rotates ``S`` with the isometries, so the triple
+    still factorises the same matrix for *any* ``σ`` -- even one mixing two
+    distinct singular values, where keeping ``S`` would be wrong at O(1)."""
+    import jax.numpy as jnp
+
+    import tenax.algorithms._ctm_root_implicit_multisite as M
+
+    projs = near_paired_state["projs"]
+    th = 0.7
+    sigma = {}
+    for co in projs:
+        sg = np.eye(CHI_NEAR)
+        sg[:2, :2] = [[np.cos(th), -np.sin(th)], [np.sin(th), np.cos(th)]]
+        sigma[co] = jnp.asarray(sg)
+    rotated = M._rotate_projectors(projs, sigma, CHI_NEAR)
+    for co, (_pl, _pr, U, S, Vh) in projs.items():
+        _pl2, _pr2, U2, S2, Vh2 = rotated[co]
+        before = np.asarray(U[:, :CHI_NEAR] @ S @ Vh[:CHI_NEAR])
+        after = np.asarray(U2[:, :CHI_NEAR] @ S2 @ Vh2[:CHI_NEAR])
+        err = np.max(np.abs(after - before)) / np.max(np.abs(before))
+        assert err < 1e-13, f"{co}: U S Vh moved by {err:.1e}"
