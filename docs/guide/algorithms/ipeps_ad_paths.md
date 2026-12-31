@@ -976,22 +976,31 @@ config = iPEPSConfig(
   ...) is not a rectangular periodic grid and is refused rather than silently
   optimising the wrong model. `root_implicit_symmetric` stays 1×1 only.
   The cell engine's forward tests convergence element by element, so it
-  also fixes the bond gauge inside exactly degenerate singular-value
-  clusters, which a per-column phase pin cannot see (#1322). The D=3
-  Heisenberg simple-update state on the 2-site cell has every retained
-  value of every cut in an exact pair at chi=6 and chi=16. Before the fix
-  the energy converged to 1e-16 there, but the element change stayed at
-  0.5-1.2 after 200 sweeps and the first gradient raised
-  `CTMNotConvergedError`. Each sweep now rotates its new bond gauges onto
-  the input environment. At chi=16 the forward converges in 95 sweeps to
-  an element change of 1.3e-12, and the root residual is 1.8e-12. The
-  gradient matches a central finite difference to a relative 4e-10
-  (h=1e-5). The final environment that `optimize_gs_ad` returns comes from
-  the ordinary forward CTM, which has the same element-wise test. On the
+  also fixes the bond gauge inside degenerate and near-degenerate
+  singular-value clusters, which a per-column phase pin cannot see
+  (#1322). Inside a pair split by `gap`, the SVD fixes the rotation of the
+  two vectors only to about `eps * s_max / gap`, so values closer than
+  `sqrt(eps) * s_max` count as one cluster. Each sweep rotates its new bond
+  gauges onto the input environment inside those clusters, and rotates
+  `S` with them, so the rotation is an exact gauge even for a split pair.
+  - On the legacy simple-update D=3 Heisenberg state (2-site cell), every
+    retained value of every cut is in an exact pair at chi=6 and chi=16.
+    Before the fix the energy converged to 1e-16 but the element change
+    stayed at 0.5-1.2 after 200 sweeps. Now, at chi=16, the forward
+    converges in 95 sweeps to 1.3e-12, the root residual is 1.8e-12, and
+    the gradient matches a central finite difference to 4e-10 (h=1e-5).
+  - On the rewrite's D=3 state (the default since #1314), the pairs are
+    split by 6e-12 to 6.6e-10 of `s_max`. With a cluster width of 1e-12,
+    the element change stalled near 6e-8 at chi=16. Now the forward
+    converges in 15 sweeps to 1.8e-11, the root residual is 8.6e-11, and
+    the gradient matches finite differences to 4e-9 (h=1e-5).
+
+  The final environment that `optimize_gs_ad` returns comes from the
+  ordinary forward CTM, which has the same element-wise test. On the
   2-site cell that forward now resolves `forward_gauge="auto"` to
-  `"bond_phase"`, as on the default path, not to `"phase"`. With
-  `"phase"` it stopped on the plateau bail on the same state (a change of
-  1.05 at sweep 43, chi=16).
+  `"bond_phase"`, as on the default path, not to `"phase"`. With `"phase"`
+  it stopped on the plateau bail on the legacy state (a change of 1.05 at
+  sweep 43, chi=16).
 
 - **Rejected rather than silently ignored:** `chi_auto_bump`, `chi_ramp`,
   `ctmrg_heuristic_increase_chi`,
@@ -1172,8 +1181,9 @@ step, with compilation, the simple update and the first CTM taken out.
 
 After 11 steps the two modes reach the same energy: −0.66023109 at D=2 on
 both cells, and 1.2e-5 apart at D=3 on 1×1.  The 2-site D=3 root-implicit
-row was measured after the #1322 fix, on 6 cores rather than 12, so its
-ratio is not given; it reached −0.66034718 after 11 steps.  On 1×1 the root-implicit step
+row was measured after the #1322 fix, on 6 cores rather than 12 and from
+the legacy simple-update start (before #1314), so its ratio is not given;
+it reached −0.66034718 after 11 steps.  On 1×1 the root-implicit step
 cost is nearly flat in D and chi here (6.4 to 7.9 s), so the ratio falls as
 the default path's cost grows; where they cross is not measured.  At D=2,
 chi=16 on the 2-site cell neither mode ran: both forward CTMs stopped just
