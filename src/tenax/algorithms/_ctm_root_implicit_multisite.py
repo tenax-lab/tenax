@@ -38,6 +38,7 @@ from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from tenax.algorithms._ctm_root_implicit_asym import AsymEnv, rotate_a
 
@@ -483,12 +484,24 @@ def sweep_multisite(
     return new_corners, new_edges, projs
 
 
-# Width of an "exact" degenerate cluster of retained singular values, RELATIVE
-# to the largest one.  Same width as the split SVD backward's (#1328): a pair
-# that a symmetry makes degenerate sits at roundoff, 1e-17..5e-15 relative on
-# the D=3 Heisenberg state of #1322, and the nearest distinct pair there is
-# 3.8e-4 away.
-_DEGENERATE_CLUSTER_RTOL = 1e-12
+def _degenerate_cluster_rtol(dtype) -> float:
+    """Width of a degenerate cluster of retained singular values, RELATIVE to
+    the largest one: ``sqrt(eps)`` of the working precision.
+
+    Inside a pair split by ``gap``, the SVD of a matrix carrying roundoff
+    ``eps * s_max`` fixes the rotation of the two singular vectors only to an
+    angle of about ``eps * s_max / gap``.  Below ``gap = sqrt(eps) * s_max``
+    that angle exceeds ``sqrt(eps)`` (1.5e-8 in float64), which is above the
+    element-wise ``conv_tol`` a forward is asked for, so the sweep must fix
+    the rotation itself.  An exact pair (#1322's legacy simple-update state:
+    1e-17 to 5e-15) is the limiting case.  The simple-update rewrite's state
+    has pairs split by 6e-12 to 6.6e-10 instead; with a width of 1e-12 the
+    element change stalled near 6e-8 for 300 sweeps, with 1e-8 it reached
+    1e-11 by sweep 20.  A split cluster costs nothing in exactness:
+    :func:`_rotate_projectors` rotates ``S`` with the isometries, so the
+    rotated triple is still an exact factorisation of the same matrix.
+    """
+    return float(np.finfo(np.dtype(dtype)).eps ** 0.5)
 
 
 def _align_bond_gauges(
@@ -531,9 +544,11 @@ def _align_bond_gauges(
     ``σ[co]`` acts on the bond the projector pair at ``co`` creates:
     ``P_left -> P_left σ``, ``P_right -> σ† P_right``.  It is restricted to the
     degenerate clusters of that cut's spectrum (a sign or phase on a
-    singleton), so it commutes with ``S`` and ``(U σ, S, σ† Vh)`` is still an
-    SVD of the same matrix -- a pure gauge, which is what lets the
-    characteristic equations reuse the rotated isometries.
+    singleton; cluster width :func:`_degenerate_cluster_rtol`), and
+    :func:`_rotate_projectors` rotates ``S`` with it, so
+    ``(U σ, σ† S σ, σ† Vh)`` is an exact factorisation of the same matrix -- a
+    pure gauge, which is what lets the characteristic equations reuse the
+    rotated isometries.  On an exact cluster ``σ† S σ = S``.
 
     Found by block coordinate ascent, one orthogonal Procrustes problem per
     bond (the bonds couple through the corners and edges).  The ascent is
@@ -543,8 +558,6 @@ def _align_bond_gauges(
     the new ``U`` onto the previous sweep's -- exact once the incoming gauge
     has stopped moving, which is the regime the element-wise test needs.
     """
-    import numpy as np
-
     coords = coordinates(nrows, ncols)
     nc = {co: np.asarray(x) for co, x in new_corners.items()}
     ne = {co: np.asarray(x) for co, x in new_edges.items()}
@@ -558,7 +571,8 @@ def _align_bond_gauges(
     masks = {}
     for co in coords:
         s = np.real(np.diag(np.asarray(projs[co][3])))
-        masks[co] = np.abs(s[:, None] - s[None, :]) <= _DEGENERATE_CLUSTER_RTOL * (
+        rtol = _degenerate_cluster_rtol(np.real(np.asarray(projs[co][3])).dtype)
+        masks[co] = np.abs(s[:, None] - s[None, :]) <= rtol * (
             np.max(np.abs(s)) + 1e-300
         )
     # Tensors whose *row* (first) leg is bond b: corner[c] with prev(c) == b
@@ -616,7 +630,11 @@ def _rotate_projectors(projs, sigma, chi: int):
             P_left @ sg,
             sg.conj().T @ P_right,
             U.at[:, :chi].set(U[:, :chi] @ sg.astype(U.dtype)),
-            S_keep,
+            # The same rotation on S keeps (U σ)(σ† S σ)(σ† Vh) = U S Vh exact,
+            # and is what P_left σ = B (σ† Vh)† (σ† S σ)^-1/2 already implies.
+            # Diagonal when σ only rotates exact clusters; off the diagonal
+            # by at most the split of a near-degenerate one.
+            sg.conj().T.astype(S_keep.dtype) @ S_keep @ sg.astype(S_keep.dtype),
             Vh.at[:chi, :].set(sg.conj().T.astype(Vh.dtype) @ Vh[:chi, :]),
         )
     return out
@@ -971,12 +989,18 @@ def root_parametrize_multisite(
             Vh_star[co] = Vh[:chi]
             Vh_perp[co] = Vh[chi:]
             s_map[co] = S_keep
-            diag = jnp.diag(S_keep).real
+            # S_keep is Hermitian but not always diagonal: the bond alignment
+            # rotates it inside near-degenerate clusters (_rotate_projectors).
+            # Its pseudo-inverse in its own eigenbasis; for a diagonal S_keep
+            # this is the elementwise inverse.
+            diag, basis = jnp.linalg.eigh(0.5 * (S_keep + S_keep.conj().T))
             cutoff = pinv_rtol * jnp.max(diag)
             inv_diag = jnp.where(
                 diag > cutoff, 1.0 / jnp.where(diag > cutoff, diag, 1.0), 0.0
             )
-            s_inv[co] = jnp.diag(inv_diag).astype(S_keep.dtype)
+            s_inv[co] = ((basis * inv_diag[None, :]) @ basis.conj().T).astype(
+                S_keep.dtype
+            )
 
         corners_t, edges_t = remove_inverse_roots_multisite(
             corners, edges, s_map, nrows, ncols

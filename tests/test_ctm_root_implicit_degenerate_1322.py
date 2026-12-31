@@ -54,14 +54,18 @@ def paired_state():
         cells, CHI, 2, 2, max_iter=200, conv_tol=1e-10, return_projectors=True
     )
 
-    # Regime: every cut is a set of exact pairs, well separated from each
-    # other -- the degenerate subspaces are 2-dimensional and unambiguous.
+    # Regime: every cut is a set of pairs, well separated from each other --
+    # the degenerate subspaces are 2-dimensional and unambiguous.  "Exact"
+    # here means far inside the sqrt(eps) cluster width: the splits sit at
+    # the forward's own convergence level (1.2e-11 at conv_tol=1e-10), not
+    # at roundoff, since the environment is only converged that far.
+    # Eigenvalues, not the diagonal: the alignment may have rotated S.
     for co, proj in projs.items():
-        s = np.real(np.diag(np.asarray(proj[3])))
+        s = np.sort(np.linalg.eigvalsh(np.real(np.asarray(proj[3]))))[::-1]
         s = s / s[0]
         within = np.abs(s[0::2] - s[1::2])
         across = np.abs(s[1:-1:2] - s[2::2])
-        assert within.max() < 1e-12, f"{co}: pair split {within.max():.1e}"
+        assert within.max() < 1e-10, f"{co}: pair split {within.max():.1e}"
         assert across.min() > 1e-3, f"{co}: pairs not separated {across.min():.1e}"
     return {
         "cells": cells,
@@ -257,3 +261,84 @@ def test_final_env_forward_converges_on_exact_pairs(paired_state):
         paired_state["cells"], M.cell_neighbors(2, 2), **_final_env_ctm_kwargs(cfg)
     )
     assert info.converged, info
+
+
+# ------------------------------------------------------------------ #
+# Near-degenerate pairs: the simple-update rewrite's state (#1314)
+# ------------------------------------------------------------------ #
+#
+# The rewrite's D=3 state (the default since #1314, and the start the cell
+# root-implicit path takes, unperturbed) has no exact pair but several
+# *near*-degenerate ones: split by 6e-12 to 6.6e-10 relative to s_max.  Inside
+# a pair split by 6.4e-12 the SVD fixes the rotation only to about
+# eps / 6.4e-12 ~ 3e-5, so with a cluster width of 1e-12 the forward stalled
+# at chi=8 (1.9e-8 after 150 sweeps) and at chi=16 (near 6e-8 for 300).
+
+CHI_NEAR = 8
+
+
+@pytest.fixture(scope="module")
+def near_paired_state():
+    import jax.numpy as jnp
+
+    import tenax.algorithms._ctm_root_implicit_multisite as M
+    from tenax import CTMConfig, iPEPSConfig
+    from tenax.algorithms.ipeps import heisenberg_gate, ipeps
+
+    gate = heisenberg_gate(dtype=jnp.float64)
+    su = iPEPSConfig(
+        max_bond_dim=3, num_imaginary_steps=200, dt=0.05, ctm=CTMConfig(chi=4)
+    )
+    assert su.su_engine == "rewrite", su.su_engine
+    _E, (A, B), _envs = ipeps(gate, None, su, compute_energy=False)
+    A = A * (1.0 / (A.norm() + 1e-10))
+    B = B * (1.0 / (B.norm() + 1e-10))
+    cells = {(0, 0): A, (1, 1): A, (0, 1): B, (1, 0): B}
+    corners, edges, meta, projs, a_by_cell = M.converge_multisite(
+        cells, CHI_NEAR, 2, 2, max_iter=150, conv_tol=1e-10, return_projectors=True
+    )
+
+    # Regime: some retained pair is split by more than an "exact" 1e-12 but
+    # less than the sqrt(eps) the SVD can resolve.  Eigenvalues, not the
+    # diagonal: the alignment may have rotated S inside that pair.
+    eps_width = M._degenerate_cluster_rtol(np.float64)
+    near = 0
+    for proj in projs.values():
+        s = np.sort(np.linalg.eigvalsh(np.real(np.asarray(proj[3]))))[::-1]
+        gaps = np.abs(np.diff(s / s[0]))
+        near += int(np.sum((gaps > 1e-12) & (gaps < eps_width)))
+    assert near > 0, "regime: no near-degenerate retained pair"
+    return {
+        "cells": cells,
+        "meta": meta,
+        "corners": corners,
+        "edges": edges,
+        "projs": projs,
+        "a_by_cell": a_by_cell,
+    }
+
+
+def test_forward_converges_on_near_degenerate_pairs(near_paired_state):
+    """With a 1e-12 cluster width: 1.9e-8 after 150 sweeps, not converged."""
+    meta = near_paired_state["meta"]
+    assert meta["converged"], meta
+    assert meta["residual"] < 1e-10, meta
+
+
+def test_root_on_near_degenerate_pairs(near_paired_state):
+    """Rotating a *split* pair rotates S with it (``σ† S σ``), so the frozen
+    triple still factorises the cut exactly and ``F(y*)`` vanishes."""
+    import tenax.algorithms._ctm_root_implicit_multisite as M
+
+    s = near_paired_state
+    _root, residual = M.root_parametrize_multisite(
+        s["corners"],
+        s["edges"],
+        s["a_by_cell"],
+        CHI_NEAR,
+        2,
+        2,
+        prev_projs=s["projs"],
+        polish_steps=3,
+    )
+    assert residual < 1e-9, f"||F(y*)|| = {residual:.3e}"
