@@ -34,7 +34,7 @@ def _heisenberg_gate():
     return H.reshape(2, 2, 2, 2)
 
 
-def _script_energy(monkeypatch, grad_scale: float):
+def _script_energy(monkeypatch, grad_scale: float, e_const: float = _E_CONST):
     """Replace the CTM energy with ``E == _E_CONST`` and ``|grad| ~ grad_scale``.
 
     ``s - stop_gradient(s)`` is identically zero in value but carries the
@@ -54,7 +54,7 @@ def _script_energy(monkeypatch, grad_scale: float):
                 w = jax.random.normal(jax.random.PRNGKey(11 + i), a.shape)
                 s = s + jnp.real(jnp.sum(a * w))
             s = grad_scale * s
-            return _E_CONST + (s - jax.lax.stop_gradient(s))
+            return e_const + (s - jax.lax.stop_gradient(s))
 
         return _energy
 
@@ -257,8 +257,15 @@ def test_su_init_stationary_start_is_not_converged_at_step_zero(monkeypatch, uni
     """(a) SU start with |g| << tol: step 0 must not converge; the optimizer
     step runs (its line search fails, so the default "reset" stall recovery
     fires and rolls back to the same state); the next evaluation, still
-    stationary, converges normally."""
-    _script_energy(monkeypatch, grad_scale=1e-9)
+    stationary, converges normally.
+
+    The line search's phi probes are not scripted: they measure the real
+    energy of the trial state.  The scripted energy sits far below any real
+    one, so no probe reads a decrease and the line search fails whatever the
+    SU start is.  At _E_CONST = -0.5 it depended on the start: from the
+    rewrite's Neel start (#1314) a probe read -0.5120, the step was accepted,
+    and the stall recovery never ran."""
+    _script_energy(monkeypatch, grad_scale=1e-9, e_const=-10.0)
     hist, log = _run_captured(_su_cfg(unit_cell))
     assert hist["converged"] is True
     assert hist["num_steps"] == 2, log

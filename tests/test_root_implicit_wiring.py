@@ -106,7 +106,6 @@ def test_a_plain_config_validates():
     [
         ("chi_auto_bump", True),
         ("chi_ramp", [(4, 10)]),
-        ("fuse_virtual_legs", False),
     ],
 )
 def test_ctm_knobs_that_cannot_be_honoured_are_rejected(field, value):
@@ -135,8 +134,7 @@ def test_metric_precond_warns_rather_than_rejecting():
     Every other unhonourable knob defaults off, so hard-erroring on those costs
     the user nothing.  ``gs_metric_precond=True`` is the default, and rejecting
     it would force an unrelated opt-out before root-implicit could be tried at
-    all.  The split-CTM path warns and falls back for the same knob for the
-    same reason; this follows it.
+    all.
     """
     from tenax.algorithms.ipeps_optimize_root_implicit import (
         optimize_gs_ad_root_implicit,
@@ -158,16 +156,15 @@ def test_metric_precond_warns_rather_than_rejecting():
 def test_the_error_names_every_offending_knob_at_once():
     """One run should not require N round-trips to discover N bad settings."""
     # chi_auto_bump and chi_ramp are mutually exclusive at construction, so
-    # pair the bump with the split-CTM flag instead.
+    # pair the bump with an iPEPSConfig-level knob instead.
     cfg = dataclasses.replace(
-        _cfg(chi_auto_bump=True, fuse_virtual_legs=False),
+        _cfg(chi_auto_bump=True),
         gs_checkpoint_path="/tmp/ckpt.pkl",
     )
     with pytest.raises(NotImplementedError) as exc:
         validate_root_implicit_config(cfg)
     msg = str(exc.value)
     assert "chi_auto_bump" in msg
-    assert "fuse_virtual_legs" in msg
     assert "gs_checkpoint_path" in msg
 
 

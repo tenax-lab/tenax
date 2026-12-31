@@ -37,13 +37,15 @@ Context: issues #676 / #702.
 
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
+import numpy as np
 import pytest
 
 from tenax.algorithms.ipeps import heisenberg_gate
 from tenax.algorithms.ipeps_config import CTMConfig, iPEPSConfig
 from tenax.algorithms.ipeps_optimize import optimize_gs_ad
-from tests.test_split_ctm_fuse_flag import _make_site
+from tests._dense_site import make_dense_site as _make_site
 
 QMC_FLOOR = -0.6694
 ORDERED_CEIL = -0.60
@@ -65,8 +67,6 @@ def test_bipartite_checkerboard_physical_energy():
         max_bond_dim=D,
         ctm=CTMConfig(
             chi=8,
-            chi_I=8,
-            fuse_virtual_legs=True,
             max_iter=60,
             conv_tol=1e-9,
             min_iter=4,

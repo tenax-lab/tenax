@@ -3,8 +3,8 @@ exactly gauge-invariant closed 2x2 torus contraction.
 
 Split out of ``test_ipeps_bp_gauge.py`` (#882) so ``test_ipeps_gauge.py`` can
 reuse them without one test module importing another -- ``_su_fixtures.py``
-and ``_split_ctm_oracle.py`` are the existing precedent for a shared,
-non-``test_``-prefixed helper module living in ``tests/``.
+is the existing precedent for a shared, non-``test_``-prefixed helper module
+living in ``tests/``.
 """
 
 from __future__ import annotations

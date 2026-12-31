@@ -43,12 +43,6 @@ EXEMPT: dict[str, str] = {
         "one sweep, not a run: called max_iter times by ctm_tensor and "
         "_ctm_tensor_multisite, both of which warn once at entry"
     ),
-    "algorithms/_split_ctm_tensor_convergence.py::_split_ctm_sweep_multisite": (
-        "one sweep; called by _split_ctm_multisite, which warns once at entry"
-    ),
-    "algorithms/_split_ctm_energy_ad.py::_split_step": (
-        "one sweep; called by ctm_energy_split_explicit, which warns at entry"
-    ),
     "algorithms/_ctm_python_loop.py::_make_jit_ctm_step": (
         "builds a single jitted sweep; the recipe is closed over, and the "
         "callers (python_loop_ctm_converge, _python_loop_chi_ramp) warn"
@@ -96,10 +90,6 @@ EXEMPT: dict[str, str] = {
     ),
     "algorithms/_ctm_energy_ad.py::_ctm_energy_implicit_dispatch": "internal dispatch under ctm_energy_implicit",
     "algorithms/_ctm_energy_ad.py::_make_implicit_vjp_fn": "backward-pass factory under ctm_energy_implicit",
-    "algorithms/_split_ctm_energy_ad.py::_converge_split_gauge_fixed": (
-        "inner convergence shared by ctm_energy_split_implicit and "
-        "converge_split_env; both warn at entry"
-    ),
     "algorithms/_ctm_python_loop.py::_python_loop_chi_ramp": (
         "per-stage helper under python_loop_ctm_converge, which warns; "
         "warning here would fire once per ramp stage"
@@ -108,10 +98,6 @@ EXEMPT: dict[str, str] = {
         "private, but warns anyway -- it is the single point every multisite "
         "caller passes through.  Listed here only so the rule below does not "
         "have to special-case private-functions-that-do-warn"
-    ),
-    "algorithms/_split_ctm_tensor_convergence.py::_split_ctm_multisite": (
-        "private, but warns anyway -- the single point ctm_split_tensor_2site "
-        "and every other split multisite caller passes through"
     ),
     # --- public, but delegate to a covered function in the same call ---
     # These pass ``_deprecation_stacklevel=4`` so the warning the delegate
@@ -125,15 +111,7 @@ EXEMPT: dict[str, str] = {
         "delegates to _ctm_tensor_multisite, which warns; passes "
         "_deprecation_stacklevel=4 so the warning names the caller"
     ),
-    "algorithms/_split_ctm_tensor_convergence.py::ctm_split_tensor_2site": (
-        "delegates to _split_ctm_multisite, which warns; passes "
-        "_deprecation_stacklevel=4 so the warning names the caller"
-    ),
     # --- takes the recipe but never runs a sweep ---
-    "algorithms/ipeps_ad_policy.py::validate_split_ctm_config": (
-        "validator: inspects the recipe and raises, never converges anything. "
-        "Warning here would fire on configs that are about to be rejected"
-    ),
     "algorithms/ipeps_ad_policy.py::make_ctm_energy_fn": (
         "factory: returns an energy_fn closing over the recipe.  The function "
         "it returns runs the CTM through an entry point that warns, so warning "

@@ -9,9 +9,6 @@ __all__ = [
     "_ctm_via_2x2",
     "_ctm_2site_via_2x2",
     "ctm_2site",
-    "_split_ctm_sweep",
-    "_split_env_to_standard",
-    "ctm_split",
 ]
 
 
@@ -30,41 +27,16 @@ from tenax.algorithms._ctm_tensor_convergence import (  # noqa: F401
 )
 from tenax.algorithms._ctm_tensor_convergence import (
     _ctm_sv_diff,
-    _forced_corner_rank,
-    _max_virtual_bond_dim,
 )
 from tenax.algorithms.ipeps_config import (
     CTMConfig,
     CTMEnvironment,
-    SplitCTMEnvironment,
 )
-from tenax.algorithms.ipeps_ctm_init import (
-    _initialize_split_ctm_env,
-)
-from tenax.algorithms.ipeps_ctm_moves import _split_ctm_move
-from tenax.core import EPS
 from tenax.core.tensor import DenseTensor, SymmetricTensor, Tensor
-from tenax.linalg import _dense_svd
 
-# ``_ctm_sv_diff`` is imported, not defined here.
-#
-# This module used to carry its own copy, and the copy is what the **public**
-# path ran: until 0.9.3 ``ipeps()`` measured with ``ctm_2site`` from here, so
-# #898's guard in ``_ctm_tensor_convergence`` protected the tensor loops while
-# every ``ipeps()`` call kept the unguarded comparison -- the rank-1 corner
-# still normalised to ``[1, 0, ..., 0]``, still compared equal to an unrelated
-# environment, and still reported convergence early.  A fix that leaves the
-# production path broken is worse than no fix, because the closed issue stops
-# anyone looking.
-#
-# The guarded implementation is written to be shared: it uses ``jnp.where``
-# rather than a Python ``if`` precisely so it could run inside the
-# ``jax.lax.while_loop`` that ``ctm`` and ``ctm_2site`` ran before 0.9.3, and
-# its own docstring says the guard belongs in one place so "a future tenth
-# loop inherits the guard instead of re-acquiring the bug".  ``ctm_split``,
-# the one loop left here, is that inheritance, and it also picks up the #670
-# zero-padding, which is a no-op on the dense path where the spectrum length
-# is fixed by ``chi``.
+# ``_ctm_sv_diff`` is imported, not defined here, and re-exported for the
+# ``ipeps_ctm`` shim.  This module used to carry its own unguarded copy, which
+# the public ``ipeps()`` path ran until 0.9.3 (#898): keep one implementation.
 
 
 def ctm(
@@ -383,153 +355,3 @@ def ctm_2site(
             stacklevel=2,
         )
     return _ctm_2site_via_2x2(A, B, config, return_meta=return_meta)
-
-
-# ---------------------------------------------------------------------------
-# Split-CTMRG: ket/bra layers kept separate (arXiv:2502.10298)
-# ---------------------------------------------------------------------------
-
-
-def _split_ctm_sweep(
-    env: SplitCTMEnvironment,
-    A: jax.Array,
-    chi: int,
-    chi_I: int,
-    renormalize: bool,
-) -> SplitCTMEnvironment:
-    """One full split-CTM sweep: L/R/T/B moves + optional renormalize."""
-    env = _split_ctm_move(env, A, chi, chi_I, "left")
-    env = _split_ctm_move(env, A, chi, chi_I, "right")
-    env = _split_ctm_move(env, A, chi, chi_I, "top")
-    env = _split_ctm_move(env, A, chi, chi_I, "bottom")
-    if renormalize:
-
-        def normalize(x: jax.Array) -> jax.Array:
-            norm = jnp.max(jnp.abs(x))
-            return x / (norm + EPS)
-
-        def normalize_pair(
-            T_ket: jax.Array, T_bra: jax.Array
-        ) -> tuple[jax.Array, jax.Array]:
-            """Normalize ket/bra pair using a shared factor.
-
-            Uses the geometric mean of the max-abs norms to preserve the
-            relative scaling set by the SVD split.
-            """
-            nk = jnp.max(jnp.abs(T_ket))
-            nb = jnp.max(jnp.abs(T_bra))
-            shared = jnp.sqrt(nk * nb) + EPS
-            return T_ket / shared, T_bra / shared
-
-        T1k, T1b = normalize_pair(env.T1_ket, env.T1_bra)
-        T2k, T2b = normalize_pair(env.T2_ket, env.T2_bra)
-        T3k, T3b = normalize_pair(env.T3_ket, env.T3_bra)
-        T4k, T4b = normalize_pair(env.T4_ket, env.T4_bra)
-
-        env = SplitCTMEnvironment(
-            C1=normalize(env.C1),
-            C2=normalize(env.C2),
-            C3=normalize(env.C3),
-            C4=normalize(env.C4),
-            T1_ket=T1k,
-            T1_bra=T1b,
-            T2_ket=T2k,
-            T2_bra=T2b,
-            T3_ket=T3k,
-            T3_bra=T3b,
-            T4_ket=T4k,
-            T4_bra=T4b,
-        )
-    return env
-
-
-def _split_env_to_standard(
-    env: SplitCTMEnvironment,
-) -> CTMEnvironment:
-    """Convert SplitCTMEnvironment to standard CTMEnvironment.
-
-    Contracts each ``(T_ket, T_bra)`` pair over the interlayer bond::
-
-        T_full[a, (uU), b] = sum_c T_ket[a, u, c] * T_bra[c, U, b]
-    """
-    chi = env.C1.shape[0]
-
-    def merge(T_ket, T_bra):
-        D = T_ket.shape[1]
-        T = jnp.einsum("auc,cUb->auUb", T_ket, T_bra)
-        return T.reshape(chi, D * D, chi)
-
-    return CTMEnvironment(
-        C1=env.C1,
-        C2=env.C2,
-        C3=env.C3,
-        C4=env.C4,
-        T1=merge(env.T1_ket, env.T1_bra),
-        T2=merge(env.T2_ket, env.T2_bra),
-        T3=merge(env.T3_ket, env.T3_bra),
-        T4=merge(env.T4_ket, env.T4_bra),
-    )
-
-
-def ctm_split(
-    A: jax.Array,
-    config: CTMConfig,
-    *,
-    return_meta: bool = False,
-) -> SplitCTMEnvironment | tuple[SplitCTMEnvironment, CTMConvergenceInfo]:
-    """Compute split-CTM environment for a PEPS with 1x1 unit cell.
-
-    Uses the split-CTMRG algorithm (arXiv:2502.10298) where ket and bra
-    layers are kept separate, reducing projector cost from O(chi^3 * D^6)
-    to O(chi^3 * D^3).
-
-    Args:
-        A:      Site tensor of shape ``(D, D, D, D, d)``.
-        config: CTMConfig with ``chi_I`` set.
-        return_meta: When True, also return a :class:`CTMConvergenceInfo`
-                     saying whether the loop converged or ran out of
-                     iterations (#839).  Keyword-only and off by default so
-                     the return arity is unchanged.
-
-    Returns:
-        The SplitCTMEnvironment, or ``(env, info)`` when ``return_meta=True``.
-        **The environment is not necessarily converged** -- that is what
-        ``info`` is for.  Its fields are Python scalars.
-    """
-    chi = config.chi
-    chi_I = config.chi_I if config.chi_I is not None else chi
-    # Cap ``min_iter`` at the budget so a small ``max_iter`` stays convergeable
-    # (#976).
-    min_iter = min(config.min_iter, config.max_iter)
-
-    env = _initialize_split_ctm_env(A, chi, chi_I)
-
-    prev_sv = None
-    converged = False
-    n_iter = 0
-    diff_val = float("inf")
-    for _ in range(config.max_iter):
-        env = _split_ctm_sweep(env, A, chi, chi_I, config.renormalize)
-        n_iter += 1
-
-        current_sv = _dense_svd(env.C1, compute_uv=False)
-        if prev_sv is not None:
-            diff_val = float(
-                _ctm_sv_diff(
-                    current_sv,
-                    prev_sv,
-                    max_rank=_forced_corner_rank(_max_virtual_bond_dim(A) ** 2),
-                )
-            )
-            # Honor ``min_iter`` before breaking on convergence (#976); keep
-            # updating ``prev_sv`` through the minimum window (no warm-up here).
-            if diff_val < config.conv_tol and n_iter >= min_iter:
-                converged = True
-                break
-        prev_sv = current_sv
-
-    if return_meta:
-        return env, CTMConvergenceInfo(
-            converged=converged, n_iter=n_iter, diff=diff_val
-        )
-    return env

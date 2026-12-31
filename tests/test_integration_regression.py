@@ -21,11 +21,6 @@ from tenax.algorithms._ctm_tensor import (
     ctm_tensor,
     initialize_ctm_tensor_env,
 )
-from tenax.algorithms._split_ctm_tensor import (
-    _split_ctm_tensor_sweep,
-    ctm_split_tensor,
-    initialize_split_ctm_tensor_env,
-)
 from tenax.algorithms.auto_mpo import build_auto_mpo
 from tenax.algorithms.dmrg import (
     DMRGConfig,
@@ -172,18 +167,6 @@ class TestBlockPreservation:
                 "Env tensor lost SymmetricTensor type after sweeps"
             )
             assert t.n_blocks > 0, "Env tensor has zero blocks after CTM"
-
-    def test_split_ctm_tensor_refuses_symmetric_input(self):
-        """The split CTM is dense-only: FermionicU1 input is refused at
-        initialization rather than swept."""
-        sym = FermionicU1()
-        virt_charges = np.array([0, 1], dtype=np.int32)
-        phys_charges = np.array([0, 1], dtype=np.int32)
-        A = _make_symmetric_peps(
-            jax.random.PRNGKey(77), sym, virt_charges, phys_charges
-        )
-        with pytest.raises(NotImplementedError, match="dense-only"):
-            initialize_split_ctm_tensor_env(A, 4, 2)
 
 
 # ------------------------------------------------------------------ #

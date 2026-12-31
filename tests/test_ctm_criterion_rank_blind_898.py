@@ -335,7 +335,7 @@ def test_a_healthy_state_still_converges_early_and_silently():
 # --------------------------------------------------------------------- #
 
 
-def test_ctm_split_compares_spectra_with_the_guarded_criterion():
+def test_ipeps_ctm_convergence_reexports_the_guarded_criterion():
     """The guard is worth nothing if a loop runs its own, unguarded comparison.
 
     One did.  ``ipeps_ctm_convergence`` carried its **own** ``_ctm_sv_diff`` --
@@ -352,18 +352,18 @@ def test_ctm_split_compares_spectra_with_the_guarded_criterion():
     value assertion would not, since a fresh unguarded copy returns the same
     number as the guarded one on every input except the collapsed ones.
 
-    Since 0.9.3 ``ctm`` and ``ctm_2site`` delegate to the 2x2 recipe, and
-    ``ctm_split`` is the one loop left in that module; it calls the name bound
-    at module scope.  ``ipeps()`` reaches the multisite loop of
+    Since 0.9.3 ``ctm`` and ``ctm_2site`` delegate to the 2x2 recipe, and the
+    module only re-exports the name (its last loop, ``ctm_split``, was removed
+    with the split CTM).  ``ipeps()`` reaches the multisite loop of
     ``_ctm_tensor_convergence`` instead (pinned by the next test).
     """
     from tenax.algorithms import ipeps_ctm_convergence
 
     assert ipeps_ctm_convergence._ctm_sv_diff is _ctm_sv_diff, (
         "ipeps_ctm_convergence._ctm_sv_diff is not the guarded implementation "
-        "from _ctm_tensor_convergence -- ctm_split compares corner spectra "
-        "with an unguarded copy again (#898), so a rank-1 corner will certify "
-        "as converged there no matter what this file's other tests say"
+        "from _ctm_tensor_convergence -- an unguarded copy is back (#898), so "
+        "a rank-1 corner would certify as converged through it no matter "
+        "what this file's other tests say"
     )
 
 
@@ -375,8 +375,8 @@ def test_the_public_loop_is_the_one_ipeps_calls(monkeypatch):
     compares corner spectra with the guarded ``_ctm_sv_diff`` defined there.
     If the routing moves, the tests above keep passing and stop meaning
     anything -- so a spy on the guarded function asserts that ``ipeps()``
-    reaches it.  The source check keeps ``ipeps_ctm_convergence``, whose
-    ``ctm_split`` loop compares spectra too, on the imported copy (#898).
+    reaches it.  The source check keeps ``ipeps_ctm_convergence`` on the
+    imported copy (#898).
     """
     import inspect
 

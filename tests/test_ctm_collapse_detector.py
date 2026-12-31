@@ -28,7 +28,6 @@ from tenax.algorithms._ctm_diagnostics import (
 )
 from tenax.algorithms._ctm_tensor_convergence import ctm_tensor
 from tenax.algorithms._ctm_tensor_energy import compute_energy_ctm_tensor
-from tenax.algorithms._split_ctm_tensor_convergence import ctm_split_tensor
 from tenax.algorithms.ipeps import heisenberg_gate, ipeps, sublattice_rotate_gate
 from tenax.algorithms.ipeps_config import CTMConfig, iPEPSConfig
 
@@ -70,16 +69,6 @@ def test_passes_the_working_2x2_environment(su_state):
     env, _ = ctm_tensor(su_state, chi=8, max_iter=100, conv_tol=1e-12)
     assert ctm_corner_rank(env) > 1
     assert not env_is_collapsed(env)
-
-
-def test_works_on_the_split_env_too(su_state):
-    """``SplitCTMTensorEnv`` exposes ``C1`` as well, so one helper covers both."""
-    collapsed = ctm_split_tensor(
-        su_state, chi=8, max_iter=100, conv_tol=1e-12, recipe="1x1"
-    )
-    healthy = ctm_split_tensor(su_state, chi=8, max_iter=100, conv_tol=1e-12)
-    assert env_is_collapsed(collapsed)
-    assert not env_is_collapsed(healthy)
 
 
 def test_check_warns_and_returns_rank(su_state):

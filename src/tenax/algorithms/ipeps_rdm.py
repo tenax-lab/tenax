@@ -13,13 +13,7 @@ from tenax.algorithms._ctm_tensor_energy import (
     _normalise_rdm_for_energy,
 )
 from tenax.algorithms._einsum_compat import einsum_promoted
-from tenax.algorithms.ipeps_config import (
-    CTMEnvironment,
-    SplitCTMEnvironment,
-)
-from tenax.algorithms.ipeps_ctm_convergence import (
-    _split_env_to_standard,
-)
+from tenax.algorithms.ipeps_config import CTMEnvironment
 
 
 def _build_double_layer_open(A: jax.Array) -> jax.Array:
@@ -345,18 +339,3 @@ def compute_energy_ctm_2site(
     E = sum(einsum_promoted("ijkl,klij->", rdm, H) for rdm in rdms)
     # 4 bonds (2 that start on A + 2 that start on B) / 2 sites per cell.
     return 0.5 * E.real
-
-
-def compute_energy_split_ctm(
-    A: jax.Array,
-    env: SplitCTMEnvironment,
-    hamiltonian_gate: jax.Array,
-    d: int,
-) -> jax.Array:
-    """Compute energy using split CTM environment.
-
-    Converts to standard CTMEnvironment then delegates to
-    :func:`compute_energy_ctm`.
-    """
-    std_env = _split_env_to_standard(env)
-    return compute_energy_ctm(A, std_env, hamiltonian_gate, d)

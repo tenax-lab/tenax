@@ -15,9 +15,13 @@ For translationally invariant states, a single-site unit cell suffices.
 
 Fast imaginary time evolution:
 
-1. For each nearest-neighbour bond, apply $\exp(-\delta\tau\, H_{\text{bond}})$.
-2. SVD to restore tensor-product form; truncate to bond dimension $D$.
-3. Update diagonal $\lambda$ matrices that approximate the bond environment.
+1. Before each bond step, re-derive the gauge of all four bonds with the
+   belief-propagation fixed point (`gauge_fix`).
+2. Apply $\exp(-\delta\tau\, H_{\text{bond}})$ on the bond.
+3. SVD to restore tensor-product form; truncate to bond dimension $D$.
+
+No bond spectrum is stored between steps (#869): a non-unitary gate on one bond
+changes the spectra of the others, so a stored one goes stale.
 
 ### CTM environment
 
@@ -118,12 +122,12 @@ H_bond = (
 config = iPEPSConfig(
     max_bond_dim=2,
     num_imaginary_steps=200,
-    dt=0.05,  # dt=0.01 has not reached the ground state by 200 steps (E > 0)
+    dt=0.05,  # dt=0.01 is still at -0.649916 after 200 steps
     ctm=CTMConfig(chi=10, max_iter=50),
 )
 
 energy, (A, B), (env_A, env_B) = ipeps(H_bond, initial_peps=None, config=config)
-print(f"Energy per site: {energy:.6f}")  # -0.656790
+print(f"Energy per site: {energy:.6f}")  # -0.658867
 ```
 
 ## Result
@@ -237,37 +241,66 @@ config = iPEPSConfig(
     ctm=CTMConfig(chi=10, max_iter=40),
 )
 energy, (A, B), (env_A, env_B) = ipeps(gate, None, config)
-print(f"Energy per site: {energy:.6f}")  # -0.656790
+print(f"Energy per site: {energy:.6f}")  # -0.658867
 ```
 
 The checkerboard has **four** inequivalent bonds — `A.r<->B.l`, `B.r<->A.l`,
-`A.d<->B.u`, `B.d<->A.u` — and by default each pair shares one Schmidt
-spectrum. On a translation-invariant Hamiltonian that is exact at the fixed
-point (the paired bonds agree to ~1e-6), and it is the more robust choice: it
-constrains the two horizontal bonds to be equal, which projects out a
-dimerising direction that four free bonds can follow. Measured at D=3 from a
-random start, four free bonds converged to a dimerised state on 3 of 8 seeds
-against 1 of 8 when shared.
+`A.d<->B.u`, `B.d<->A.u` — and the simple update gauges each one on its own
+before every bond step, so it can follow a state that breaks the AB↔BA
+symmetry (a dimerised or valence-bond phase) with no option.
 
-Give each bond its own spectrum when the *state* may genuinely break the
-AB↔BA symmetry — a spontaneously dimerised or valence-bond phase, where two
-spectra cannot represent the answer — and prefer a physical initial state with
-it:
+With `initial_peps=None` the run starts from a Néel-like product state, index
+0 on every virtual leg. `A` is mostly physical basis state `a` and `B` mostly
+`b`, where `(a, b)` is the pair with the lowest bond energy ⟨ab|H|ab⟩ among the
+pairs the bond Hamiltonian can move. On `heisenberg_gate()` that is up and
+down; on a sublattice-rotated gate it is the same physical state in that frame.
+The fully polarised pair of `xxz_gate(delta <= 0)` is excluded: it is an exact
+eigenstate, and imaginary time never leaves it. Each other physical state has
+an amplitude of about 1e-2, drawn independently for `A` and `B` from a fixed
+seed. That gives the start an overlap with every sector of a conserved quantity
+such as total Sz, and it breaks the A↔B symmetry: on the ferromagnetic
+`xxz_gate(delta=-2)` the run reaches E = −1.000000 (the polarised ground state)
+at 1600 steps of `dt=0.05`, and the X-basis Ising gate `X ⊗ X` reaches its
+product minimum −2 at D=1.
+Not a random pair: from a maximally random pair this engine converges to a
+Néel state times a virtual loop at D ≥ 4 (E = −0.5 on the Heisenberg model,
+#869). A supplied `initial_peps` is evolved as given. A supplied pair at
+another bond dimension is resized to `max_bond_dim` when
+`num_imaginary_steps` is a positive multiple of 4 (whole bond cycles);
+otherwise `ipeps()` raises (#890).
+
+#### The legacy engine (deprecated)
+
+Until 0.9.x, `ipeps()` ran an engine that stores two spectra for the four
+bonds and updates them in place. It is still there, deprecated:
 
 ```python
-config = iPEPSConfig(..., su_independent_bond_lambdas=True)
+config = iPEPSConfig(..., su_engine="legacy")  # DeprecationWarning
 ```
 
-This does **not** make the bonds inequivalent in the *Hamiltonian*: `ipeps()`
+`su_independent_bond_lambdas=True` (four stored spectra, #851) acts only with
+`su_engine="legacy"`, and is deprecated too. Fermionic states always run on the
+legacy engine, with no warning, because the new one has no fermionic grading
+yet; use `fpeps()` for them.
+
+The two engines have the same `dt → 0` limit, and their difference is linear in
+`dt`. Measured on the Heisenberg model, the new engine's energy at a converged
+β is higher by 2.6e-3·dt (D=2), 3.8e-4·dt (D=3) and 1.1e-3·dt (D=4): 2.6e-5,
+3.8e-6 and 1.1e-5 at `dt=0.01`. At a short β the start decides more than the
+engine: at the default 100 steps of `dt=0.01`, the new engine from the Néel
+start gives −0.6247 (D=2), −0.6254 (D=3) and −0.6260 (D=4); the legacy engine
+from its random start gives +0.4924, −0.4503 and −0.0063.
+
+Neither engine makes the bonds inequivalent in the *Hamiltonian*: `ipeps()`
 takes a single `hamiltonian_gate` and applies it to all four bonds, so an
-anisotropic model (`Jx != Jy`) cannot be expressed today regardless of this
-flag — setting it would silently evolve the uniform model. Per-bond
-gates are #883.
+anisotropic model (`Jx != Jy`) cannot be expressed today. Per-bond gates are
+#883.
 
 `ipeps()` measures the returned pair with the 2x2 recipe of `ctm_tensor_2site`
 at `config.ctm.chi`, and reports half the sum of the four bond energies of the
-cell. The example above prints −0.656790, and the energy is −0.6567903814 at
-χ = 10, 16, 24 and 32 (`conv_tol=1e-10`). Before 0.9.3 the same example printed
+cell. The example above prints −0.658867, and the energy is −0.6588671210 at
+χ = 16, 24 and 32 (`conv_tol=1e-10`); the legacy engine gives −0.656790 for it.
+Before 0.9.3 the same example printed
 −0.630276, with the warning "CTM did not converge in ipeps()": `ipeps()`
 measured with a legacy 2-site CTM whose two environments did not share a basis,
 so its energy moved with the bond gauge of the pair, and it summed only the two
@@ -420,6 +453,16 @@ A_opt, env, E_gs = optimize_gs_ad(H_bond, A_init=None, config=config)
 ```
 
 When ``A_init`` is provided explicitly, ``su_init`` is ignored.
+
+With the default ``su_engine="rewrite"``, ``optimize_gs_ad`` adds a small
+generic perturbation (relative norm 1e-3, fixed seed) to the simple-update
+tensors before the first step.  From the Neel start the simple update keeps
+the structure of a conserved charge: on the Heisenberg gate at D=2, 84% of
+the entries are below 1e-2 of the largest.  Without the perturbation, the
+CTM of the first L-BFGS step did not converge at chi = 6 to 12 (#1314).  The
+cause is not known yet (#1317), so the perturbation is a workaround.  The
+tensors that ``ipeps()`` returns are not perturbed, and a CTM run directly on
+them can stall the same way (#1317).
 
 #### Convergence criterion
 
@@ -615,25 +658,6 @@ Pre-built 2-site Hamiltonian tensors:
   (`FPEPSConfig.mu`), with `FermionParity` symmetry; see {doc}`fpeps`.
 
 For honeycomb and kagome lattices see {doc}`honeycomb_kagome`.
-
-## Split-CTMRG with Tensor protocol
-
-The `ctm_split_tensor()` function provides a polymorphic split-CTMRG that
-works with both `DenseTensor` and `SymmetricTensor` iPEPS site tensors.
-It uses `bar()` (conjugate + flip flows, no charge dual) for the bra layer
-instead of `dagger()`, which ensures correct physical-trace block matching
-for nontrivial U(1) or fermionic charges.
-
-```python
-from tenax import ctm_split_tensor, compute_energy_split_ctm_tensor
-
-env = ctm_split_tensor(A, chi=20, max_iter=100, chi_I=10)
-E = compute_energy_split_ctm_tensor(A, env, H_bond, d=2)
-```
-
-`A` can be either a `DenseTensor` or `SymmetricTensor` with 5 legs
-`(u, d, l, r, phys)`. For the 2-site/multisite entry points, the
-projector-cost vs memory trade-off and split-CTM AD, see {ref}`split-ctmrg`.
 
 ## Fermionic iPEPS (fPEPS)
 

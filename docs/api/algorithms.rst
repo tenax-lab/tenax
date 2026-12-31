@@ -163,19 +163,6 @@ CTM (Tensor protocol)
 
 .. autofunction:: tenax.algorithms.ctm_layout.same_layout
 
-Split-CTMRG
------------
-
-.. autofunction:: tenax.algorithms.ipeps_ctm_convergence.ctm_split
-
-.. autofunction:: tenax.algorithms.ipeps_rdm.compute_energy_split_ctm
-
-.. autofunction:: tenax.algorithms._split_ctm_tensor_convergence.ctm_split_tensor
-
-.. autofunction:: tenax.algorithms._split_ctm_tensor_energy.compute_energy_split_ctm_tensor_2site
-
-.. autofunction:: tenax.algorithms._split_ctm_tensor_energy.compute_energy_split_ctm_tensor_multisite
-
 Honeycomb iPEPS CTM
 -------------------
 

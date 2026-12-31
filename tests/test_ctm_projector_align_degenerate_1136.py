@@ -44,8 +44,16 @@ NB = CHECKERBOARD_NEIGHBORS
 
 @pytest.fixture(scope="module")
 def degenerate_state():
+    # The legacy engine (deprecated, #869): its D=3 state is the one with
+    # exactly paired corner values.  The rewrite's state has no exact pair,
+    # so the regime test below fails on it and the file tests nothing
+    # (#1314 CI); same pin as test_ctm_aligned_sweep_jacobian_1275.py.
     su = iPEPSConfig(
-        max_bond_dim=3, num_imaginary_steps=100, dt=0.05, ctm=CTMConfig(chi=CHI)
+        max_bond_dim=3,
+        num_imaginary_steps=100,
+        dt=0.05,
+        ctm=CTMConfig(chi=CHI),
+        su_engine="legacy",
     )
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")

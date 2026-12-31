@@ -95,7 +95,7 @@ def _build_double_layer_tensor(A: Tensor) -> Tensor:
     Uses ``A.bar()`` as the bra layer: element-wise conjugate with all flows
     flipped, **no charge dual and no fermionic twist**.  See
     :meth:`SymmetricTensor.bar` -- ``bar`` is deliberately the untwisted
-    operation, which is why split CTM uses it rather than :meth:`dagger`
+    operation, which is why the bra layer uses it rather than :meth:`dagger`
     (``dagger`` duals the charges, which mismatches blocks for nontrivial
     U(1)).  ``dagger`` is the one that carries the super-algebra sign
     ``(-1)^{sum_{i<j} p_i p_j}``; ``bar`` carries none.
@@ -212,7 +212,7 @@ _STD_EDGE_SPECS = {
 
 # Corner flows for the STANDARD CTM initial env.  Identical to
 # ``_ctm_utils._CORNER_SPECS`` except for C3, whose two chi legs are flipped so
-# the ring above alternates (#905).  The split-CTM path keeps the shared table.
+# the ring above alternates (#905).
 _STD_CORNER_SPECS = {
     "C1": ("c1_d", "c1_r", IN, OUT, 1),  # ref_axis=d(1)
     "C2": ("c2_l", "c2_d", IN, OUT, 0),  # ref_axis=u(0)
@@ -472,9 +472,8 @@ def _init_symmetric_standard_corner(
 ) -> SymmetricTensor:
     """Create an identity-like SymmetricTensor corner for the standard CTM.
 
-    Unlike the split CTM corner, the standard CTM corner has chi-bonds
-    whose charges are derived from D² (not D), matching the double-layer
-    tensor's fused charges.
+    The corner's chi-bonds carry charges derived from D² (not D), matching
+    the double-layer tensor's fused charges.
     """
     from tenax.algorithms._tensor_utils import _compute_fused_charges
 

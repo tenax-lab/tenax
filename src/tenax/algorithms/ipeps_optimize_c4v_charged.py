@@ -100,7 +100,7 @@ _CTM_CHECKED = frozenset(
         "chi_ramp",
         "chi_auto_bump",
         "ctmrg_heuristic_increase_chi",
-        "fuse_virtual_legs",
+        "fuse_virtual_legs",  # CTMConfig itself refuses False (split CTM removed)
         "ctm_mixing",
         "ctm_anderson_depth",
         "device_mesh",
@@ -144,7 +144,7 @@ _CTM_IMPLIED = frozenset(
         "ctmrg_heuristic_increase_chi_step_size",  # ctmrg_heuristic_increase_chi
         "chi_max",  # chi_auto_bump, ctmrg_heuristic_increase_chi
         "qr_warmup_steps",  # projector_method="qr"
-        "chi_I",  # fuse_virtual_legs=False (the split CTM)
+        "chi_I",  # deprecated, no effect anywhere
         "rel_floor",  # engine: ctm_ad_mode="root_implicit"
         "ctm_chunk_size",  # engine: the dense fused 1x1 forward
     }
@@ -196,8 +196,6 @@ def _check_charged_c4v_config(config, ctm, A_init) -> None:
     for name in ("chi_ramp", "chi_auto_bump", "ctmrg_heuristic_increase_chi"):
         if getattr(ctm, name):
             refuse(name, "the layout is frozen for the run")
-    if not ctm.fuse_virtual_legs:
-        refuse("fuse_virtual_legs=False", "the split CTM is dense-only")
     if ctm.ctm_mixing > 0:
         refuse(
             f"ctm_mixing={ctm.ctm_mixing}",

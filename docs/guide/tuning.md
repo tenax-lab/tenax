@@ -100,8 +100,8 @@ Values: `"auto"` (default), `"phase"`, `"bond_phase"`, `"qr"`, `"sigma"`,
 - `"phase"`: variPEPS-style Frobenius normalization + phase fix per
   absorption, applied on the implicit-AD path (1-site and 2-site) and by
   the legacy `ad_utils` paths; set it explicitly to opt the implicit path
-  out of the bond gauge.  Under `optimize_gs_ad` the explicit-AD and split
-  energies apply no forward gauge; explicit AD refuses it (#1074).
+  out of the bond gauge.  Under `optimize_gs_ad` the explicit-AD energy
+  applies no forward gauge; explicit AD refuses it (#1074).
 - `"bond_phase"`: `"phase"` plus a per-chi-index sign/phase aligned to
   the previous environment (#841).  Implicit AD only.
 - `"qr"`: legacy QR gauge.  Forward-only CTM, notebooks, diagnostics.
@@ -430,9 +430,8 @@ Benchmarks show 1.2–2.1× GPU speedup with identical energies.
 
 `"joint"` gets the chain rule's indirect term out of a GMRES adjoint solve
 over `(params, env)` instead of compiling a separate params-VJP program, the
-largest single backward compile at D≥3.  The default `"auto"` runs `"joint"`
-on the fused CTM; the split CTM (`fuse_virtual_legs=False`) keeps its own
-chain rule and refuses an explicit `"joint"`.  The gradient is the same as
+largest single backward compile at D≥3.  The default `"auto"` runs `"joint"`.
+The gradient is the same as
 `"separate"` to round-off and warm steps cost the same.  Measured at U(1) D=3
 chi=16 on one A100, step 1: compile 7,795 → 5,977 s (−23%), peak RSS
 51 → 39 GB.  Set `"separate"` only to reproduce runs from before the flip.  Details under "Symmetric tensors: compile time

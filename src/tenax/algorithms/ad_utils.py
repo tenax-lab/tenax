@@ -75,10 +75,6 @@ from tenax.algorithms._ctm_tensor import (
 from tenax.algorithms._ctm_tensor import (
     _max_virtual_bond_dim as _max_virtual_bond_dim,
 )
-from tenax.algorithms._split_ctm_tensor import (
-    _split_ctm_tensor_sweep,
-    ctm_split_tensor,
-)
 from tenax.algorithms.ipeps_config import CTMConfig, resolve_forward_gauge
 from tenax.contraction.contractor import contract
 from tenax.linalg import _dense_svd
@@ -547,8 +543,7 @@ def _frob_phase_fix(arr):
     2. Fix the phase by making the first "large" element (|x| >= EPS_PHASE *
        max|arr|) real-positive (variPEPS ``_post_process_CTM_tensors``).
 
-    Shared by :func:`_phase_fix_ctm_tensor` (fused env) and
-    :func:`_phase_fix_split_ctm_tensor` (split env).
+    Used by :func:`_phase_fix_ctm_tensor`.
     """
     norm = jnp.linalg.norm(arr)
     arr = arr / jax.lax.stop_gradient(norm + 1e-30)
@@ -600,54 +595,6 @@ def _phase_fix_ctm_tensor(env):
         T2=_wrap_tensor(T2, env.T2),
         T3=_wrap_tensor(T3, env.T3),
         T4=_wrap_tensor(T4, env.T4),
-    )
-
-
-def _phase_fix_split_ctm_tensor(env):
-    """Fix gauge of a ``SplitCTMTensorEnv`` (Γ phase-fix over its 12 tensors).
-
-    The split env carries the same residual U(1) gauge freedom as the fused
-    :class:`CTMTensorEnv`, but on a 12-tensor (4 corners + 8 ket/bra edge
-    halves) layout.  Without a per-tensor gauge fix the converged split env
-    has no *element-wise* fixed point: the rank-1-seeded corner spectrum
-    ``[0.5, 0.5, 0, 0]`` leaves a degenerate 2-d subspace that rotates each
-    sweep, so the residual oscillates forever while the gauge-invariant
-    energy is machine-stable (#463).  Applying :func:`_frob_phase_fix` to
-    each tensor pins that gauge, giving the element-wise fixed point the
-    implicit Neumann backward (variPEPS Eq. 18-19) needs to converge.
-
-    Mirrors :func:`_phase_fix_ctm_tensor` exactly — same per-tensor
-    Frobenius-normalize + first-large-element phase fix, same
-    ``todense``/``from_dense`` round-trip — but over the split fields.
-    """
-    C1 = _frob_phase_fix(env.C1.todense())
-    C2 = _frob_phase_fix(env.C2.todense())
-    C3 = _frob_phase_fix(env.C3.todense())
-    C4 = _frob_phase_fix(env.C4.todense())
-    T1k = _frob_phase_fix(env.T1_ket.todense())
-    T1b = _frob_phase_fix(env.T1_bra.todense())
-    T2k = _frob_phase_fix(env.T2_ket.todense())
-    T2b = _frob_phase_fix(env.T2_bra.todense())
-    T3k = _frob_phase_fix(env.T3_ket.todense())
-    T3b = _frob_phase_fix(env.T3_bra.todense())
-    T4k = _frob_phase_fix(env.T4_ket.todense())
-    T4b = _frob_phase_fix(env.T4_bra.todense())
-
-    from tenax.algorithms._split_ctm_tensor_init import SplitCTMTensorEnv
-
-    return SplitCTMTensorEnv(
-        C1=_wrap_tensor(C1, env.C1),
-        C2=_wrap_tensor(C2, env.C2),
-        C3=_wrap_tensor(C3, env.C3),
-        C4=_wrap_tensor(C4, env.C4),
-        T1_ket=_wrap_tensor(T1k, env.T1_ket),
-        T1_bra=_wrap_tensor(T1b, env.T1_bra),
-        T2_ket=_wrap_tensor(T2k, env.T2_ket),
-        T2_bra=_wrap_tensor(T2b, env.T2_bra),
-        T3_ket=_wrap_tensor(T3k, env.T3_ket),
-        T3_bra=_wrap_tensor(T3b, env.T3_bra),
-        T4_ket=_wrap_tensor(T4k, env.T4_ket),
-        T4_bra=_wrap_tensor(T4b, env.T4_bra),
     )
 
 
@@ -1812,159 +1759,3 @@ def ctm_tensor_converge_explicit(
             env_leaves_flat = _one_sweep(env_leaves_flat)
 
     return _flatten_envs(jax.tree.unflatten(env_treedef, env_leaves_flat))
-
-
-# ---------------------------------------------------------------------------
-# 5. Split CTM (Tensor protocol) fixed-point implicit differentiation
-# ---------------------------------------------------------------------------
-
-
-def _split_ctm_tensor_step(
-    A_flat: jax.Array,
-    env_tuple: tuple[jax.Array, ...],
-    chi: int,
-    chi_I: int,
-    renormalize: bool,
-    A_template,
-    env_template,
-) -> tuple[jax.Array, ...]:
-    """One split-CTM sweep as function of (A_flat, env_flat).
-
-    Reconstructs Tensor objects from flat arrays using templates,
-    runs one sweep, and returns the flattened environment.
-    """
-    # Reconstruct A from flat
-    A = jax.tree.unflatten(jax.tree.structure(A_template), (A_flat,))
-
-    # Reconstruct env from tuple of arrays
-    env_leaves = list(env_tuple)
-    env = jax.tree.unflatten(jax.tree.structure(env_template), env_leaves)
-
-    env_new = _split_ctm_tensor_sweep(env, A, chi, chi_I, renormalize)
-
-    return tuple(jax.tree.leaves(env_new))
-
-
-def ctm_split_tensor_fixed_point(
-    A,
-    chi: int,
-    max_iter: int = 100,
-    conv_tol: float = 1e-8,
-    chi_I: int | None = None,
-    renormalize: bool = True,
-):
-    """Split-CTM with implicit differentiation at fixed point.
-
-    Forward: run split-CTM to convergence.
-    Backward: solve ``(I - J^T) lambda = g`` for the VJP via GMRES.
-
-    Args:
-        A:          iPEPS site tensor (DenseTensor or SymmetricTensor).
-        chi:        Environment bond dimension.
-        max_iter:   Maximum CTM iterations.
-        conv_tol:   Convergence tolerance.
-        chi_I:      Interlayer bond dimension.
-        renormalize: Renormalize environment at each step.
-
-    Returns:
-        Converged SplitCTMTensorEnv.
-    """
-    return ctm_split_tensor(A, chi, max_iter, conv_tol, chi_I, renormalize)
-
-
-def ctm_split_tensor_converge_explicit(
-    A,
-    chi: int,
-    max_iter: int = 100,
-    chi_I: int | None = None,
-    renormalize: bool = True,
-    num_steps: int | None = None,
-    warmup_steps: int = 0,
-    recipe: str = "2x2",
-    projector_backward: str = "auto",
-    _recipe_warning_emitted: bool = False,
-):
-    """Split-CTM with explicit (unrolled) autodiff.
-
-    Same warmup/backprop structure as ``ctm_tensor_converge_explicit`` but
-    for the split-CTM (Tensor) path: runs *warmup_steps* sweeps under
-    ``stop_gradient``, then *num_steps* fully differentiable sweeps.
-
-    Args:
-        A:              iPEPS site tensor.
-        chi:            Environment bond dimension.
-        max_iter:       Default backprop steps if ``num_steps`` is None.
-        chi_I:          Interlayer bond dimension (default: ``chi``).
-        renormalize:    Renormalize environment at each step.
-        num_steps:      Backprop iterations (overrides ``max_iter``).
-        warmup_steps:   Warmup iterations wrapped in ``stop_gradient``.
-        recipe:         ``"2x2"`` (default) or ``"1x1"``.  See
-                        :func:`~tenax.algorithms._split_ctm_tensor_convergence.ctm_split_tensor`
-                        — ``"1x1"`` collapses the environment to rank-1 corners
-                        and is kept only for regression bisection (#726, #746).
-
-    Returns:
-        Converged SplitCTMTensorEnv.
-    """
-    from tenax.algorithms._ctm_tensor_convergence import (
-        SINGLE_SITE_NEIGHBORS,
-        _warn_recipe_1x1_deprecated,
-    )
-    from tenax.algorithms._split_ctm_tensor_convergence import (
-        _split_ctm_sweep_multisite,
-    )
-
-    # #911: once per convergence call, at the boundary the caller reaches.
-    # ``_recipe_warning_emitted`` is private, for the one internal caller
-    # that already warned with a stacklevel pointing at the user's line:
-    # ``ctm_energy_split_explicit`` warns and then delegates here, so
-    # without it one operation emitted two full deprecations, the second
-    # attributed to the internal delegation (#921 review r4).
-    if recipe == "1x1" and not _recipe_warning_emitted:
-        _warn_recipe_1x1_deprecated("ctm_split_tensor_converge_explicit")
-    from tenax.algorithms._split_ctm_tensor_init import (
-        initialize_split_ctm_tensor_env,
-    )
-
-    if chi_I is None:
-        chi_I = chi
-    if recipe not in ("2x2", "1x1"):
-        raise ValueError(
-            f"Unknown split CTM recipe {recipe!r}: expected '1x1' or '2x2'."
-        )
-
-    env = initialize_split_ctm_tensor_env(A, chi, chi_I)
-
-    if recipe == "2x2":
-        # A uniform 1-site lattice is the multisite path with a
-        # self-referential neighbour map, so the 2x2 plaquette projector
-        # applies verbatim (mirrors ``ctm_split_tensor``).
-        bar = A.bar()
-
-        def sweep(e):
-            return _split_ctm_sweep_multisite(
-                {(0, 0): e},
-                {(0, 0): A},
-                {(0, 0): bar},
-                SINGLE_SITE_NEIGHBORS,
-                chi,
-                chi_I,
-                renormalize,
-                recipe="2x2",
-                projector_backward=projector_backward,
-            )[(0, 0)]
-    else:
-
-        def sweep(e):
-            return _split_ctm_tensor_sweep(e, A, chi, chi_I, renormalize)
-
-    for _ in range(warmup_steps):
-        env = sweep(env)
-    if warmup_steps > 0:
-        env = jax.tree.map(jax.lax.stop_gradient, env)
-
-    n = num_steps if num_steps is not None else max_iter
-    for _ in range(n):
-        env = sweep(env)
-
-    return env
