@@ -103,11 +103,11 @@ from tenax import iPEPSConfig, CTMConfig, ipeps
 config = iPEPSConfig(
     max_bond_dim=2,              # iPEPS bond dimension D
     num_imaginary_steps=200,     # Number of Trotter steps
-    dt=0.05,                     # Imaginary time step δτ (0.3 gives E ≈ -0.645)
+    dt=0.05,                     # Imaginary time step δτ (0.3 gives E ≈ -0.6446)
     ctm=CTMConfig(chi=10, max_iter=40),  # CTM used to measure the energy
 )
 energy, (A, B), (env_A, env_B) = ipeps(gate, None, config)
-print(f"Energy per site: {energy:.6f}")  # -0.656790 for Heisenberg
+print(f"Energy per site: {energy:.6f}")  # -0.658867 for Heisenberg
 ```
 
 `ipeps()` measures the returned pair with the 2x2 recipe of `ctm_tensor_2site`
@@ -171,9 +171,10 @@ physical dimension d=2.
 ### What to watch for
 
 - **Energy not decreasing** → δτ too large (Trotter error dominates). Reduce dt.
-- **Dimerised result** → by default each bond pair shares one spectrum;
-  `su_independent_bond_lambdas=True` frees all four (for genuinely dimerised
-  phases only). Do not judge A vs B by `‖A − B‖` (gauge-dependent); compare
+- **Dimerised result** → the simple update gauges each of the four bonds on
+  its own (no stored spectrum, #869), so it can represent a dimerised phase;
+  `su_independent_bond_lambdas` is deprecated and acts only with the
+  deprecated `su_engine="legacy"`. Do not judge A vs B by `‖A − B‖` (gauge-dependent); compare
   one-site RDMs from one joint 2-site RDM.
 - **Energy converged but too high** → D too small, or CTM χ too small.
 
