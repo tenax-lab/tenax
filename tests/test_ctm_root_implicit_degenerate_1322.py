@@ -108,23 +108,28 @@ def _planted(corners, edges, sigma):
     )
 
 
-def _pair_rotations(rng, max_angle):
-    """One random 2x2 rotation per exact pair, block diagonal on every bond."""
+def _pair_rotations(rng, max_angle, reflect):
+    """One random 2x2 orthogonal block per exact pair, block diagonal on a bond.
+
+    With ``reflect`` half the blocks (on average) have determinant -1: the
+    SVD is as free to return a reflection inside a pair as a rotation, and a
+    reflection is not reachable from ``σ = 1`` by the ascent alone.
+    """
     sig = np.zeros((CHI, CHI))
     for i in range(CHI // 2):
         th = rng.uniform(-max_angle, max_angle)
-        sig[2 * i : 2 * i + 2, 2 * i : 2 * i + 2] = [
-            [np.cos(th), -np.sin(th)],
-            [np.sin(th), np.cos(th)],
-        ]
+        q = np.array([[np.cos(th), -np.sin(th)], [np.sin(th), np.cos(th)]])
+        if reflect and rng.uniform() < 0.5:
+            q = q @ np.diag([1.0, -1.0])
+        sig[2 * i : 2 * i + 2, 2 * i : 2 * i + 2] = q
     return sig
 
 
 @pytest.mark.parametrize(
     "case",
     [
-        # What a sweep sees: an O(1) rotation that the SVD chose, with the
-        # previous sweep's isometries available as the starting guess.
+        # What a sweep sees: an O(1) rotation or reflection that the SVD
+        # chose, with the previous sweep's isometries as the starting guess.
         "large_rotation_warm",
         # The ascent on its own, from sigma = 1, for a rotation it can reach.
         "small_rotation_cold",
@@ -141,10 +146,18 @@ def test_alignment_undoes_a_planted_rotation_inside_each_pair(paired_state, case
 
     s = paired_state
     rng = np.random.default_rng(1322)
-    max_angle = np.pi if case == "large_rotation_warm" else 0.2
-    sigma_true = {co: _pair_rotations(rng, max_angle) for co in s["projs"]}
+    warm = case == "large_rotation_warm"
+    max_angle = np.pi if warm else 0.2
+    sigma_true = {co: _pair_rotations(rng, max_angle, warm) for co in s["projs"]}
+    if warm:
+        dets = [
+            np.linalg.det(v[2 * i : 2 * i + 2, 2 * i : 2 * i + 2])
+            for v in sigma_true.values()
+            for i in range(CHI // 2)
+        ]
+        assert min(dets) < 0, "regime: plant at least one reflection"
     new_c, new_e = _planted(s["corners"], s["edges"], sigma_true)
-    if case == "large_rotation_warm":
+    if warm:
         projs = M._rotate_projectors(
             s["projs"], {co: jnp.asarray(v) for co, v in sigma_true.items()}, CHI
         )
