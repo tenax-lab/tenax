@@ -293,10 +293,19 @@ def symmetrize_c4v(A: jax.Array) -> jax.Array:
 
 
 def build_c4v_basis(D: int, d: int = 2) -> np.ndarray:
-    """Build orthonormal basis for the C₄ᵥ-invariant subspace.
+    """Build the canonical orthonormal basis of the C₄ᵥ-invariant subspace.
 
-    Constructs basis by symmetrizing each canonical basis vector of
-    ℝ^{dD⁴} and orthonormalizing via QR decomposition.
+    Each basis vector is the normalized sum of the canonical basis vectors
+    of ℝ^{dD⁴} over one orbit of the C₄ᵥ group, which acts by permuting
+    the virtual indices ``(u, d, l, r)``.  Distinct orbits have disjoint
+    supports, so the vectors are orthonormal with no decomposition.  Rows
+    are ordered by the smallest flat index of their orbit, and every entry
+    is non-negative.
+
+    The basis is a function of ``(D, d)`` alone.  An earlier version took
+    an SVD of the symmetrized vectors, whose singular values are all
+    equal, so the basis it returned depended on the BLAS kernel, and the
+    same coefficients gave a different tensor on a different CPU.
 
     Called once at optimizer initialization (not JIT-traced).
 
@@ -308,23 +317,41 @@ def build_c4v_basis(D: int, d: int = 2) -> np.ndarray:
         NumPy array of shape ``(n, D⁴d)`` where
         ``n = d(D⁴ + 2D³ + 3D² + 2D) / 8``.
     """
-    total = D**4 * d
     shape = (D, D, D, D, d)
-    sym_vecs = []
-    for i in range(total):
-        e = np.zeros(total)
-        e[i] = 1.0
-        e_sym = np.asarray(symmetrize_c4v(jnp.array(e.reshape(shape)))).reshape(-1)
-        if np.linalg.norm(e_sym) > 1e-14:
-            sym_vecs.append(e_sym)
-    if not sym_vecs:
+    total = D**4 * d
+    # The C4v elements as index permutations of (u, d, l, r); see
+    # symmetrize_c4v, whose transposes these invert (the group is closed,
+    # so the orbits are the same).
+    perms = (
+        (0, 1, 2, 3),
+        (3, 2, 0, 1),
+        (1, 0, 3, 2),
+        (2, 3, 1, 0),
+        (0, 1, 3, 2),
+        (1, 0, 2, 3),
+        (3, 2, 1, 0),
+        (2, 3, 0, 1),
+    )
+    seen = np.zeros(total, dtype=bool)
+    rows = []
+    for flat in range(total):
+        if seen[flat]:
+            continue
+        idx = np.unravel_index(flat, shape)
+        virt, s = idx[:4], idx[4]
+        orbit = sorted(
+            {
+                int(np.ravel_multi_index(tuple(virt[k] for k in p) + (s,), shape))
+                for p in perms
+            }
+        )
+        seen[orbit] = True
+        v = np.zeros(total)
+        v[orbit] = 1.0 / np.sqrt(len(orbit))
+        rows.append(v)
+    if not rows:
         return np.zeros((0, total))
-    mat = np.stack(sym_vecs, axis=0)  # (k, total)
-    # SVD to get orthonormal basis for the column space (= C4v subspace)
-    U, S, _ = np.linalg.svd(mat.T, full_matrices=False)
-    rank = np.sum(S > 1e-12)
-    basis = U[:, :rank].T  # (rank, total)
-    return basis
+    return np.stack(rows, axis=0)
 
 
 def c4v_coeffs_from_tensor(A: jax.Array, basis: jax.Array | np.ndarray) -> jax.Array:
