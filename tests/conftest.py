@@ -106,6 +106,9 @@ _FILE_MARKERS = {
     "test_ipeps_su.py": "algorithm",
     # #964: the SU rewrite keeps the pair at unit scale; seed 2 collapsed to 0.
     "test_su_rewrite_scale_964.py": "core",
+    # #869: ipeps() runs the rewrite by default from a Neel start; the start,
+    # the resize rules and the legacy deprecation.  21 tests, 25 s (#1314).
+    "test_ipeps_su_engine_869.py": "core",
     # #882 Task 13: every guard in test_ipeps_su.py killed by a faithful
     # re-introduction of the defect it is named for.  Each cell runs its
     # guard twice -- unmutated (which must pass) and mutated (which must
@@ -329,6 +332,8 @@ _FILE_MARKERS = {
     # also carries is explicitly @slow (#772).
     "test_root_implicit_wiring.py": "core",
     "test_root_implicit_forward_check_1084.py": "core",
+    # gs_c4v on the root-implicit path (C4v engine wiring); 16s / 4.
+    "test_root_implicit_c4v_wiring.py": "core",
     "test_svd_projector_traced_cut_1330.py": "core",
     # #858: the adjoint solver was seeded above ``||b||``, so it could return a
     # ``lambda`` that solves ``(I - J^T)lambda = dE/denv`` *worse than

@@ -37,7 +37,7 @@ import pytest  # noqa: E402
 import tenax.algorithms._line_search as _ls_mod  # noqa: E402
 import tenax.algorithms.ipeps_optimize as _opt  # noqa: E402
 from tenax import CTMConfig, heisenberg_gate, iPEPSConfig, optimize_gs_ad  # noqa: E402
-from tenax.algorithms.ipeps import ipeps  # noqa: E402
+from tenax.algorithms.ipeps import _perturb_su_start, ipeps  # noqa: E402
 
 # Reuse vs no-reuse trajectories differ only in which CTM warm start the
 # evaluation at the accepted point came from (the φ probe's env at the same α
@@ -114,7 +114,9 @@ def su_2site():
         ctm=CTMConfig(chi=4),
     )
     _, (A, B), _ = ipeps(heisenberg_gate(), None, su_cfg, compute_energy=False)
-    return A, B
+    # The perturbation optimize_gs_ad(su_init=True) adds: on the bare
+    # near-symmetric SU state the CTM stalls at chi=6 from step 1 (#1314).
+    return _perturb_su_start((A, B))
 
 
 def _ad_config(unit_cell, *, num_steps, **over):

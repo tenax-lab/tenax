@@ -1077,7 +1077,7 @@ def _gate_scale(gate: np.ndarray, gate_nnn: np.ndarray | None) -> float:
 
 # Bump when a change gives other column numbers for the same inputs: in the CTM sweep,
 # the derivative or the SVD backward. The backward and its width are hashed anyway.
-_CHECKPOINT_VERSION = 1
+_CHECKPOINT_VERSION = 2  # 2: every SVD backward takes the split core (#1328)
 
 
 def _spectrum_fingerprint(A, gate, gate_nnn, ab, config, basis) -> str:

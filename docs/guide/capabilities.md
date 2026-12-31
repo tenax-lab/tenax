@@ -77,15 +77,18 @@ research.
     checkerboard cells -- `unit_cell="2site"`, #894; arXiv:2607.15030): differentiates a system of characteristic equations
     instead of back-propagating the CTM sweep, so **no SVD or eigh backward
     appears in the gradient path**. Choose it for accuracy/stability, never
-    for speed -- it is ~63x slower than explicit AD at D=2, χ=6, matching the
-    paper's own §VI.3. Its reason to exist is that explicit backprop returns
+    for speed -- it is ~63x slower than explicit AD at D=2, χ=6, and 3.5-145x
+    slower per step than the default implicit backward (the guide's table);
+    the paper's §VI.3 also has asymmetric CTMRG winning only at large D and
+    χ. Its reason to exist is that explicit backprop returns
     NaN for every entry at D=3, χ=4, where this path stays finite and
     finite-difference-correct. Note `chi` must not be over-provisioned here:
     raising it past the directions the environment supports fires the rank
     clamp and degrades the gradient (measured 27x on one state), which is the
     opposite of the usual intuition. Its gradient accuracy is state-dependent
     and no diagnostic predicts it (#785) -- measure it with
-    `measure_gradient_error`. The `SymmetricTensor` engine
+    `measure_gradient_error`. With `gs_c4v=True` on a 1x1 cell it runs the
+    paper's C4v engine on the C4v coefficients. The `SymmetricTensor` engine
     (`"root_implicit_symmetric"`) is 1x1 only, and general lattices are refused
     with their reasons. See {doc}`algorithms/ipeps_ad_paths` Path 5.
   - Stability knobs: sigma gauge fixing (`forward_gauge="sigma"`, applied

@@ -35,7 +35,7 @@ from tenax.algorithms._ctm_python_loop import python_loop_ctm_converge  # noqa: 
 from tenax.algorithms._ctm_tensor_convergence import (  # noqa: E402
     CHECKERBOARD_NEIGHBORS,
 )
-from tenax.algorithms.ipeps import ipeps  # noqa: E402
+from tenax.algorithms.ipeps import _perturb_su_start, ipeps  # noqa: E402
 from tenax.algorithms.ipeps_ad_policy import ctm_converge_kwargs  # noqa: E402
 from tenax.core.tensor import DenseTensor, SymmetricTensor  # noqa: E402
 
@@ -80,6 +80,8 @@ def su_state():
         ctm=CTMConfig(chi=CHI),
     )
     _, (A, B), _ = ipeps(heisenberg_gate(), None, su, compute_energy=False)
+    # Off the near-symmetric SU state, whose CTM stalls at chi=8 (#1314).
+    A, B = _perturb_su_start((A, B))
     sites = {(0, 0): A * (1.0 / A.norm()), (1, 0): B * (1.0 / B.norm())}
     rng = np.random.default_rng(7)
     grads = {k: _like(sites[k], rng.normal(size=_shape(sites[k]))) for k in SITES}

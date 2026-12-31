@@ -110,7 +110,7 @@ def _layout_probe_record(M_prime_T, left_labels, right_labels, U_Mp_T, base_char
 
 @jax.custom_vjp
 def _regularized_dense_svd(M: jax.Array):
-    """``_dense_svd`` forward, Lorentzian-regularized backward.
+    """``_dense_svd`` forward, regularized backward (``_svd_sector_backward``).
 
     Deliberately *not* :func:`tenax.algorithms._ad_primitives.regularized_svd`:
     that helper applies ``_fix_svd_signs`` in its forward, and the 2x2 path
@@ -123,7 +123,10 @@ def _regularized_dense_svd(M: jax.Array):
     tail), and a repeated EXACT zero makes the textbook adjoint's
     ``F_ij = 1/(s_i^2 - s_j^2)`` evaluate ``1/(0-0)``.  Measured on a D=2
     chi=4 random site (seed 3, 2 zeroed of 16): 32 NaN gradient entries
-    unregularized, finite and FD-consistent with the Lorentzian F.
+    unregularized, finite and FD-consistent with the Lorentzian F.  Since
+    #1328 the backward is the split of ``_split_core``, as in
+    :func:`_split_dense_svd`: the Lorentzian also damped the regular relative
+    rotation of an exact pair.
 
     Note the trigger is rank deficiency, *not* the near-degeneracy the old
     comment here blamed: a seed with a 2.2e-06 adjacent gap and no exact
@@ -158,8 +161,8 @@ _SPLIT_BACKWARD_WIDTH = 1e-12
 def _split_dense_svd(M: jax.Array):
     """``_dense_svd`` forward, backward with the split of ``_split_core``.
 
-    The backward of compute_spectrum's reverse sweeps.  The Lorentzian of
-    :func:`_regularized_dense_svd` also damps the regular relative rotation of a
+    The backward of compute_spectrum's reverse sweeps, pinned to its own width.
+    The Lorentzian F-matrix also damps the regular relative rotation of a
     pair.  On a state with an exact U(1), a pair of the 2x2 projector's matrices
     splits as ``h^2`` at a finite-difference point of a column.  Whichever column
     brings the squared gap near the Lorentzian width then grows 3-7 decades per
@@ -169,7 +172,8 @@ def _split_dense_svd(M: jax.Array):
     With the split, those columns agree with FD-FD at D=2.  At D=3, a block of 72
     columns with 6 bad under the Lorentzian (up to 1e18) gives an H asymmetry of 4e-9.
 
-    The ground-state path keeps the Lorentzian.
+    Since #1328 the ground-state path (:func:`_regularized_dense_svd`) takes the
+    same split, at the default width of ``_svd_sector_backward``.
     """
     return _dense_svd(M, full_matrices=False)
 
@@ -865,8 +869,8 @@ def _compute_2x2_projector(
             slot; the rest of the budget follows the singular values (#922).
             Ignored on the dense path (no charge sectors).
         projector_backward: ``"flow"`` lets the projector response reach
-            the gradient, with the Fishman SVDs' backward
-            Lorentzian-regularized.  Every other value -- including the
+            the gradient, with the Fishman SVDs' backward regularized
+            (the split of ``_split_core``, #1328).  Every other value -- including the
             ``"auto"`` default -- returns the projectors as
             ``stop_gradient`` constants, so ``dP/dA`` is dropped.  Use
             ``"flow"`` on paths with no fixed-point adjoint solve (explicit
@@ -1823,7 +1827,7 @@ def _symmetric_projector_finish(
     # _compute_2x2_projector.  (#474 / #492 / #983.)  This branch needs no
     # regularization switch of its own: under tracing ``tenax.linalg.svd``
     # already routes each charge sector through ``truncated_svd_ad``, whose
-    # backward carries the same Lorentzian F-matrix.
+    # backward carries the same split core (#1328).
     if projector_backward != _PROJECTOR_BACKWARD_FLOW:
         P_top = jax.tree.map(jax.lax.stop_gradient, P_top)
         P_bot = jax.tree.map(jax.lax.stop_gradient, P_bot)

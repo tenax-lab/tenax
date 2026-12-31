@@ -267,13 +267,15 @@ def test_a_run_without_gate_nnn_keeps_its_fingerprint():
     """A nearest-neighbour run hashes no gate_nnn, so this digest moves only with the
     other inputs. It last moved on purpose, when the width of the split SVD backward and
     a checkpoint version joined the hash: columns from another width or version must
-    not resume into this run. Before that it moved with the split backward itself."""
+    not resume into this run. Before that it moved with the split backward itself.
+    It moved again in #1328, with the checkpoint version (1 -> 2): every SVD backward
+    took the split core."""
     A = np.arange(32.0).reshape((2,) * 5)
     gate = np.arange(16.0).reshape((2,) * 4)
     basis = np.eye(32)[:, :2]
     config = SpectrumConfig(chi=10, ctm_sweeps=30, fd_step=1e-4)
     digest = _spectrum_fingerprint(A, gate, None, (1, 0), config, basis)
-    assert digest == "96f9a89005017539d6248aeb93ded6869173cb9d5828ec8e30202c1c20502ead"
+    assert digest == "5a01ff94b7d87f9e906faaf94ae4aac6a6c72c1a1532776f4efc2341af2a04a3"
 
 
 def test_bad_nnn_gate_shape_raises():

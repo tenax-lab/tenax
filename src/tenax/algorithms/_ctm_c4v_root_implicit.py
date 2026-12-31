@@ -493,6 +493,7 @@ def c4v_root_implicit_energy_and_grad(
     on_root_residual: str = "raise",
     solve_residual_warn: float = 1e-6,
     return_diagnostics: bool = False,
+    on_forward=None,
 ):
     """Energy and ``dE/dA`` for dense C4v iPEPS via root implicit AD.
 
@@ -514,6 +515,12 @@ def c4v_root_implicit_energy_and_grad(
         solve_tol/solve_maxiter/solve_restart: GMRES controls for Eq. 17.
         return_diagnostics: Also return a dict with the forward CTM meta,
                            ``‖F(y*)‖`` and the adjoint solve residual.
+        on_forward:        When given, called with the forward's ``{"iters",
+                           "residual", "converged"}`` right after it runs, before
+                           the root-residual gate, so a caller's convergence
+                           policy sees an unconverged forward first (#1084).
+                           ``residual`` is the change of the normalised corner
+                           singular values over the last sweep.
 
     Returns:
         ``(energy, grad_A)`` where ``grad_A`` is a dense array shaped like
@@ -538,6 +545,8 @@ def c4v_root_implicit_energy_and_grad(
         min_iter=min_iter,
         projector_method=projector_method,
     )
+    if on_forward is not None:
+        on_forward(dict(meta))
     a_arr = _a_dense(a_t)
     root, root_residual = c4v_root_parametrize(
         jnp.asarray(C_t.todense()),

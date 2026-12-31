@@ -237,7 +237,7 @@ config = iPEPSConfig(
     unit_cell="2site",
 )
 energy, peps, (env_A, env_B) = ipeps(heisenberg_gate(), None, config)
-print(f"Energy per site: {energy:.6f}")  # -0.656790
+print(f"Energy per site: {energy:.6f}")  # -0.658867
 ```
 
 `ipeps()` measures the state with the 2x2 CTM at the `chi` you pass; for chi

@@ -53,18 +53,21 @@ from tenax.core.tensor import DenseTensor, Tensor
 _logger = logging.getLogger(__name__)
 
 # ``ctm_ad_mode`` values handled here.  "root_implicit" auto-selects among the
-# *dense* variants from the unit cell; the symmetric variant must be asked for
-# by name, because it is far and away the most expensive engine here -- 4.78 GB
-# and ~180 s for a single gradient at D=2, chi=4 (8.63 GB before #731).  C4v
-# (Phase 0) is deliberately not exposed -- it exists to validate the
-# characteristic equations, not to run production.
+# *dense* variants from the unit cell and ``gs_c4v``; the symmetric variant must
+# be asked for by name, because it is far and away the most expensive engine
+# here -- 4.78 GB and ~180 s for a single gradient at D=2, chi=4 (8.63 GB before
+# #731).  ``gs_c4v=True`` on a 1x1 cell selects the paper's §III C4v engine,
+# which optimises the C4v coefficients.  Measured against ``c4v_reference``
+# (benchmarks/bench_c4v_root_implicit.py): FD-accurate to 1e-7 and 1.0-2.2x
+# faster per gradient at D=2-4, chi=8-36.
 ROOT_IMPLICIT_MODES = ("root_implicit", "root_implicit_symmetric")
 
 
 def root_implicit_variant(config: iPEPSConfig) -> str:
     """Return which root-implicit engine ``config`` selects.
 
-    ``"asym"`` (dense 1x1), ``"cell"`` (dense multisite) or ``"symmetric"``.
+    ``"asym"`` (dense 1x1), ``"c4v"`` (dense 1x1 with ``gs_c4v=True``),
+    ``"cell"`` (dense multisite) or ``"symmetric"``.
 
     **This does not validate the unit cell.**  ``"root_implicit_symmetric"``
     selects the symmetric engine on the mode alone, so a non-1x1 unit cell
@@ -79,7 +82,9 @@ def root_implicit_variant(config: iPEPSConfig) -> str:
         return "symmetric"
     if mode != "root_implicit":
         raise ValueError(f"not a root-implicit mode: {mode!r}")
-    return "asym" if config.unit_cell == "1x1" else "cell"
+    if config.unit_cell != "1x1":
+        return "cell"
+    return "c4v" if getattr(config, "gs_c4v", False) else "asym"
 
 
 def validate_root_implicit_config(config: iPEPSConfig) -> None:
@@ -139,13 +144,17 @@ def validate_root_implicit_config(config: iPEPSConfig) -> None:
                 "no conjugate direction. Use 'lbfgs' or 'adam'",
             )
         )
-    if getattr(config, "gs_c4v", False):
+    # gs_c4v selects the C4v engine on a 1x1 cell.  Elsewhere nothing on this
+    # path projects into the C4v basis, so the first update could leave the
+    # requested symmetry sector.
+    if getattr(config, "gs_c4v", False) and root_implicit_variant(config) != "c4v":
         unsupported.append(
             (
                 "gs_c4v",
-                "nothing on this path projects into the C4v basis or "
-                "optimises reduced coefficients, so the first update can "
-                "leave the requested symmetry sector",
+                "only ctm_ad_mode='root_implicit' with unit_cell='1x1' has a "
+                "C4v engine; the symmetric and multisite engines do not "
+                "project into the C4v basis, so the first update could leave "
+                "the requested symmetry sector",
             )
         )
     # ``root_implicit_variant`` dispatches the symmetric mode on
@@ -268,13 +277,15 @@ def _initial_cell_tensors(hamiltonian_gate, A_init, config: iPEPSConfig, gate, d
         )
     if config.su_init:
         from tenax.algorithms.ipeps import ipeps
+        from tenax.algorithms.ipeps_config import _su_warm_start_config
 
-        su_config = iPEPSConfig(
+        su_config = _su_warm_start_config(
             max_bond_dim=config.max_bond_dim,
             num_imaginary_steps=config.num_imaginary_steps,
             dt=config.dt,
             ctm=config.ctm,
             su_independent_bond_lambdas=config.su_independent_bond_lambdas,
+            su_engine=config.su_engine,
         )
         _E, (A_su, B_su), _envs = ipeps(gate, None, su_config, compute_energy=False)
         return A_su, B_su
@@ -326,13 +337,16 @@ def _tie_checkerboard_grad(grad):
     )
 
 
-def _gradient_forward_check(ctm_cfg, step: int):
+def _gradient_forward_check(ctm_cfg, step: int, metric: str = "max element change"):
     """The engines' ``on_forward`` hook: #1059 site 1 for this path (#1084).
 
     Each engine runs its own CTM forward and records ``converged``; this
     sends it to ``check_ctm_converged``.  Under ``on_unconverged="raise"`` the
     ``CTMNotConvergedError`` leaves the optimizer: this path has no rollback
     to send it to.  ``step`` is 1-based, as on the other optimizer loops.
+    ``metric`` names what the engine's ``residual`` measures: the C4v engine
+    reports the change of the normalised corner singular values, the others
+    the largest element-wise change of the environment.
     """
     from tenax.algorithms._ctm_convergence_policy import (
         GradientForwardInfo,
@@ -344,7 +358,7 @@ def _gradient_forward_check(ctm_cfg, step: int):
             converged=bool(meta["converged"]),
             iterations=int(meta["iters"]),
             sv_diff=float(meta["residual"]),
-            metric="max element change",
+            metric=metric,
         )
         check_ctm_converged(
             info,
@@ -441,6 +455,7 @@ def optimize_gs_ad_root_implicit(
     variant = root_implicit_variant(config)
     cell = variant == "cell"
     symmetric = variant == "symmetric"
+    c4v = variant == "c4v"
 
     # #894 closed the gap the old NotImplementedError described: the multisite
     # engine now differentiates the *physical* two-site energy (gate=), whose
@@ -461,6 +476,8 @@ def optimize_gs_ad_root_implicit(
             config,
             path="1-site symmetric root-implicit"
             if symmetric
+            else "1-site C4v root-implicit"
+            if c4v
             else "1-site dense root-implicit",
         )
 
@@ -612,6 +629,47 @@ def optimize_gs_ad_root_implicit(
                     on_forward=on_forward,
                 )
                 return energy, grad
+        elif c4v:
+            from tenax.algorithms._ctm_c4v_root_implicit import (
+                c4v_root_implicit_energy_and_grad,
+            )
+            from tenax.algorithms.ipeps import (
+                build_c4v_basis,
+                c4v_coeffs_from_tensor,
+                c4v_tensor_from_coeffs,
+            )
+
+            A = _initial_tensor(hamiltonian_gate, A_init, config, gate, d_phys)
+            if not isinstance(A, DenseTensor):
+                raise TypeError(
+                    "ctm_ad_mode='root_implicit' with gs_c4v=True is "
+                    "dense-only: the C4v engine has no block-sparse form. "
+                    f"Got {type(A).__name__}."
+                )
+            indices = A.indices
+            c4v_shape = tuple(A.todense().shape)
+            c4v_basis = jnp.array(build_c4v_basis(c4v_shape[0], c4v_shape[-1]))
+
+            # The parameters are the coefficients in the orthonormal C4v
+            # basis, as on the default gs_c4v path, so no update can leave the
+            # symmetric subspace.  The basis is orthonormal, so the gradient
+            # in the coefficients is the engine's dE/dA projected on it.
+            def _tensor_of(params):
+                return DenseTensor(
+                    c4v_tensor_from_coeffs(params, c4v_basis, c4v_shape), indices
+                )
+
+            def _energy_and_grad(params, on_forward=None):
+                energy, grad_A = c4v_root_implicit_energy_and_grad(
+                    _tensor_of(params),
+                    gate,
+                    chi=ctm_cfg.chi,
+                    max_iter=ctm_cfg.max_iter,
+                    conv_tol=ctm_cfg.conv_tol,
+                    min_iter=ctm_cfg.min_iter,
+                    on_forward=on_forward,
+                )
+                return energy, c4v_coeffs_from_tensor(grad_A, c4v_basis)
         else:
             from tenax.algorithms._ctm_root_implicit_asym import (
                 asym_root_implicit_energy_and_grad,
@@ -666,7 +724,11 @@ def optimize_gs_ad_root_implicit(
             E = float(compute_energy_ctm_tensor(A_t, env, gate, d_phys))
             return A_t, env, E
 
-        params = A if symmetric else A.todense()
+        if c4v:
+            params = c4v_coeffs_from_tensor(A.todense(), c4v_basis)
+            params = params / (jnp.linalg.norm(params) + 1e-10)
+        else:
+            params = A if symmetric else A.todense()
 
     # #792: return_history was accepted and dropped, so callers of the
     # documented 1x1 history API got a 3-tuple and lost the trajectory.  The
@@ -720,7 +782,12 @@ def optimize_gs_ad_root_implicit(
         steps_run = step + 1
         _step_t0 = _time.perf_counter()
         energy_val, grads = _energy_and_grad(
-            params, on_forward=_gradient_forward_check(ctm_cfg, step + 1)
+            params,
+            on_forward=_gradient_forward_check(
+                ctm_cfg,
+                step + 1,
+                metric="corner singular-value change" if c4v else "max element change",
+            ),
         )
         # Through the pytree, not through the array.  The dense gradient is a
         # raw ``jax.Array``; the symmetric one is a ``SymmetricTensor``, and
