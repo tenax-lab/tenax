@@ -63,6 +63,22 @@ _NO_EFFECT_CTM_OPTIONS = {
 }
 
 
+# The adjoint Tikhonov term of each path when ``adjoint_tikhonov`` is None.
+_ADJOINT_TIKHONOV_DEFAULTS = {"c4v_reference": 0.0, "c4v_charged": 1e-6}
+
+
+def adjoint_tikhonov_for(config, path: str) -> float:
+    """The adjoint Tikhonov term that ``path`` uses with ``config``.
+
+    ``config.adjoint_tikhonov`` when it is set, otherwise the path default
+    in ``_ADJOINT_TIKHONOV_DEFAULTS`` (see the ``CTMConfig`` field).
+    """
+    value = getattr(config, "adjoint_tikhonov", None)
+    if value is None:
+        return _ADJOINT_TIKHONOV_DEFAULTS[path]
+    return float(value)
+
+
 def _warn_no_effect(owner: str, name: str) -> None:
     import warnings
 
@@ -386,17 +402,21 @@ class CTMConfig:
     adjoint_diag_shift: float = 1e-12
     # Tikhonov damping applied to the linear adjoint system:
     #   ((I - J^T) + tau I) lambda = g
-    # Near a CTM fixed point, J has eigenvalues approaching 1 along the
-    # slowest modes, making (I - J^T) near-singular; a small positive tau
-    # biases gradients slightly but keeps the Krylov solve stable.
+    # Two paths read it: ``ctm_ad_mode="c4v_reference"`` and the charged C4v
+    # path.  Near a CTM fixed point, J can have eigenvalues near 1 along the
+    # slowest modes, making (I - J^T) near-singular; a positive tau keeps the
+    # Krylov solve stable and biases the gradient by about tau / (1 - rho).
     #
-    # Default 1e-6 is a numerical-robustness floor: smaller than the
-    # target residual implied by ``adjoint_tol`` (×10 fudge), so it can't
-    # bias gradients beyond the tolerance we already accept in the solve,
-    # but large enough to prevent Krylov stalls near the physical GS.
-    # Set to 0.0 for a strictly exact adjoint; increase to 1e-4…1e-3 when
-    # the outer optimizer approaches a well-converged ground state and the
-    # solve otherwise fails to reach ``adjoint_tol``.
+    # ``None`` (default) selects the path's own value,
+    # ``_ADJOINT_TIKHONOV_DEFAULTS``:
+    #   - c4v_reference: 0.0.  The canonical-gauge sweep (#1327) has no gauge
+    #     eigenvalue at 1, and the undamped solve converges at the default
+    #     ``adjoint_tol``.  Measured on the 8 states of
+    #     ``benchmarks/bench_c4v_root_implicit.py`` (D=2-4, chi=8-36, svd and
+    #     eigh): every solve converged, the gradient matched a central FD to
+    #     1.0e-8-2.6e-7 (1.6e-6-9.4e-6 at 1e-6), and the cost was the same.
+    #   - charged C4v: 1e-6, not measured without damping.
+    # Pass a float to override on either path; 0.0 is a strictly exact adjoint.
     #
     # The Krylov-breakdown-near-GS phenomenon and the use of regularization
     # to stabilize implicit-diff CTM are discussed in:
@@ -408,7 +428,7 @@ class CTMConfig:
     #   - Naumann, Weerda, Rizzi, Eisert, Schmoll, "variPEPS — a versatile
     #     tensor network library for variational ground state simulations in
     #     two spatial dimensions", SciPost Phys. Codebases (arXiv:2308.12358).
-    adjoint_tikhonov: float = 1e-6
+    adjoint_tikhonov: float | None = None
     # Backward pass used for the eigh projector inside AD.
     #   "auto"       -> default; "flow" on implicit AD with the "bond_phase"
     #                   gauge (#1028, ``effective_projector_backward``).

@@ -442,7 +442,7 @@ _register(
     ParamSpec(
         name="adjoint_tikhonov",
         dataclass_name="CTMConfig",
-        type_str="float",
+        type_str="float | None",
         category=TuningCategory.STABILITY,
         description=(
             "Tikhonov damping on the linear adjoint system: solve "
