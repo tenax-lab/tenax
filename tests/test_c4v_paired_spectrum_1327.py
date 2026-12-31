@@ -146,6 +146,12 @@ def _random_unitary(rng, n):
     return q * np.sign(np.diag(r))[None, :]
 
 
+def _wrap_like(template, data):
+    from tenax.core.tensor import DenseTensor
+
+    return DenseTensor(jnp.asarray(data), template.indices)
+
+
 def _canonical(c, t):
     d = _c4v_canonical_rotation(jnp.asarray(c), jnp.asarray(t))
     return (
@@ -257,31 +263,91 @@ def test_root_engine_finds_the_root_and_matches_fd(coeffs, chi):
     assert abs(float(np.sum(np.real(g) * v)) - fd) <= 1e-6 * abs(fd)
 
 
-def test_canonical_gauge_depends_on_the_orbit_only_for_complex_input():
-    """The column phases are fixed for a complex unitary gauge too.
+def _complex_state(seed: int) -> np.ndarray:
+    basis = _basis().astype(jnp.complex128)
+    rng = np.random.default_rng(seed)
+    nb = basis.shape[0]
+    coef = rng.standard_normal(nb) + 1j * rng.standard_normal(nb)
+    data = np.array(c4v_tensor_from_coeffs(jnp.asarray(coef), basis, _SHAPE))
+    return data / np.linalg.norm(data)
 
-    With ``D' = D diag(phi)``, ``L'[0, k] = z_k phi_k`` (``phi_0 = 1``), so
-    ``phi_k = conj(z_k) / |z_k|`` makes it real and positive.  On real input
-    ``z_k / |z_k|`` is the same sign, so only a complex gauge tests this.
+
+def test_canonical_gauge_is_real_orthogonal_on_complex_input():
+    """For a complex state the C4v gauge group is real orthogonal, not unitary.
+
+    ``_c4v_to_full_env`` builds the other orientations by transposing, so a
+    complex unitary rotation changes the energy (a diagonal phase by 7.6e-4
+    on this state) and only a real orthogonal one is a gauge.  The canonical
+    ``D`` must be in that group, and the canonical pair must depend on the
+    real orthogonal orbit only.
     """
+    gate = _gate()
+    A = _wrap_as_dense_tensor(jnp.asarray(_complex_state(0)))
+    C, T = ctm_tensor_c4v_reference_converge_reduced(A, _cfg(4))
+    c = np.asarray(C.todense())
+    t = np.asarray(T.todense())
+    # Regime: a genuinely complex environment.
+    assert np.abs(t.imag).max() > 1e-2
+
+    def energy(c_, t_):
+        env = _c4v_to_full_env(_wrap_like(C, c_), _wrap_like(T, t_))
+        return float(np.real(compute_energy_ctm_tensor(A, env, gate)))
+
     rng = np.random.default_rng(5)
-    n, d2 = 4, 4
-    q = _random_unitary(rng, n)
-    c = (q @ np.diag([1.0, 0.6, 0.3, 0.1]) @ q.T).astype(np.complex128)
-    t = rng.standard_normal((n, d2, n)) + 1j * rng.standard_normal((n, d2, n))
-    z = rng.standard_normal((n, n)) + 1j * rng.standard_normal((n, n))
-    v, r = np.linalg.qr(z)
-    v = v * (np.diag(r) / np.abs(np.diag(r)))[None, :]
-    c_v = v.conj().T @ c @ v
-    t_v = np.einsum("ak,adb,bl->kdl", v.conj(), t, v)
-    # Regime: the gauge has non-real phases, and the inputs really differ.
-    assert np.abs(np.imag(v)).max() > 0.1
+    v = _random_unitary(rng, c.shape[0])  # real orthogonal
+    c_v = v.T @ c @ v
+    t_v = np.einsum("ak,adb,bl->kdl", v, t, v)
     assert np.linalg.norm(t_v - t) > 0.1
 
+    d = np.asarray(_c4v_canonical_rotation(jnp.asarray(c_v), jnp.asarray(t_v)))
+    assert np.abs(d.imag).max() == 0.0
     c1, t1 = _canonical(c, t)
     c2, t2 = _canonical(c_v, t_v)
     np.testing.assert_allclose(c1, c2, atol=1e-12)
     np.testing.assert_allclose(t1, t2, atol=1e-12)
+    e0 = energy(c, t)
+    assert abs(energy(c2, t2) - e0) <= 1e-12 * abs(e0)
+
+
+def test_both_engines_match_fd_on_a_complex_state():
+    """The complex root engine keeps its polar alignment (2e-9 against FD
+    here); a real canonical ``D`` on top of eigh's complex phases gave 2e-6,
+    and the unitary one 30% (Codex on #1331)."""
+    from tenax.algorithms._ctm_c4v_root_implicit import (
+        c4v_root_implicit_energy,
+        c4v_root_implicit_energy_and_grad,
+    )
+
+    gate = _gate()
+    cfg = _cfg(4)
+    A = _complex_state(0)
+    v = _complex_state(1)
+
+    def ref_loss(data):
+        a = _wrap_as_dense_tensor(data)
+        C, T = ctm_tensor_c4v_reference_converge_reduced(a, cfg)
+        return jnp.real(compute_energy_ctm_tensor(a, _c4v_to_full_env(C, T), gate))
+
+    g_ref = np.asarray(jax.grad(ref_loss)(jnp.asarray(A)))
+    fd_ref = _central_fd(lambda x: float(ref_loss(jnp.asarray(x))), A, v)
+    assert abs(float(np.real(np.sum(g_ref * v))) - fd_ref) <= 1e-6 * abs(fd_ref)
+
+    _e, g = c4v_root_implicit_energy_and_grad(
+        _wrap_as_dense_tensor(jnp.asarray(A)), gate, chi=4
+    )
+    g = np.asarray(g.todense() if hasattr(g, "todense") else g)
+
+    def root_energy(x):
+        return float(
+            np.real(
+                c4v_root_implicit_energy(
+                    _wrap_as_dense_tensor(jnp.asarray(x)), gate, chi=4
+                )
+            )
+        )
+
+    fd = _central_fd(root_energy, A, v)
+    assert abs(float(np.real(np.sum(g * v))) - fd) <= 1e-6 * abs(fd)
 
 
 def test_canonical_gauge_gradient_is_finite_on_a_rank_deficient_environment():
