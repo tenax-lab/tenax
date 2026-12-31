@@ -537,10 +537,11 @@ def _align_bond_gauges(
 
     Found by block coordinate ascent, one orthogonal Procrustes problem per
     bond (the bonds couple through the corners and edges).  The ascent is
-    local: from ``σ = 1`` it does not reliably undo an O(1) rotation, so
-    with ``prev`` it starts from the rotation that maps the new ``U`` onto
-    the previous sweep's -- exact once the incoming gauge has stopped
-    moving, which is the regime the element-wise test needs.
+    local: from ``σ = 1`` it cannot undo a *reflection* inside a pair, which
+    the SVD is as free to return as a rotation (a planted mix of the two was
+    left at 0.73).  So with ``prev`` it starts from the rotation that maps
+    the new ``U`` onto the previous sweep's -- exact once the incoming gauge
+    has stopped moving, which is the regime the element-wise test needs.
     """
     import numpy as np
 
