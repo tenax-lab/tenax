@@ -61,15 +61,45 @@ def _c4v_sweep(
 ) -> tuple[Tensor, Tensor]:
     """One C4v CTM sweep (single "down" move).
 
+    See :func:`_c4v_sweep_with_projector`, which this calls and which also
+    returns the projector.
+    """
+    C_new, T_new, _P = _c4v_sweep_with_projector(C, T, a, chi, projector_method)
+    return C_new, T_new
+
+
+def _c4v_sweep_with_projector(
+    C: Tensor,
+    T: Tensor,
+    a: Tensor,
+    chi: int,
+    projector_method: str = "eigh",
+    *,
+    align_to: Tensor | None = None,
+) -> tuple[Tensor, Tensor, Tensor]:
+    """One C4v CTM sweep (single "down" move), returning its projector too.
+
     Args:
         C: Corner tensor with labels ``(c_a=IN, c_b=OUT)``.
         T: Edge tensor with labels ``(t_l=IN, D2=IN, t_r=OUT)``.
         a: Double-layer tensor with labels ``(u2, d2, l2, r2)``.
         chi: Environment bond dimension.
         projector_method: ``"eigh"`` or ``"qr"``.
+        align_to: A projector from an earlier sweep.  When given, each kept
+            column of the new projector is multiplied by the phase that
+            makes its overlap with the same column of ``align_to`` real and
+            positive (:func:`_align_projector_phases`).  Dense input only.
+
+    Without ``align_to`` the eigensolver's arbitrary column phases pass
+    into ``T``.  A converged ``(C, T)`` is then a fixed point only up to a
+    gauge transform: the diagonal ``C`` does not see it, but ``T`` changes
+    element-wise on every sweep.  Fixed-point AD needs ``f(x*) = x*``
+    element-wise, so the ``c4v_reference`` path sweeps against a fixed
+    reference projector (#1324).
 
     Returns:
-        ``(C_new, T_new)`` with the same label conventions.
+        ``(C_new, T_new, P)`` with the same label conventions; ``P`` is the
+        projector after any alignment.
     """
     # 1. Enlarged corner: Q = C · T_top · T_left · a  (top-left quadrant).
     #
@@ -109,6 +139,8 @@ def _c4v_sweep(
     P, _, _eps_t = _compute_projector_tensor(
         Qf, Qf, chi, projector_method
     )  # C4v eigh/qr: P_1 == P_2, second slot intentionally discarded
+    if align_to is not None:
+        P = _align_projector_phases(P, align_to)
 
     # 4. Apply projector to edge: T_new = P† · Tg · P (paired projector
     # contraction; see _ctm_tensor_moves note for why this stays .bar())
@@ -141,7 +173,31 @@ def _c4v_sweep(
     T_norm = T_new.max_abs()
     T_new = T_new * (1.0 / (T_norm + 1e-15))
 
-    return C_new, T_new
+    return C_new, T_new, P
+
+
+def _align_projector_phases(P: Tensor, P_ref: Tensor) -> Tensor:
+    """Rephase each column of ``P`` so its overlap with ``P_ref``'s is positive.
+
+    ``eigh`` fixes each kept eigenvector only up to a phase (a sign for real
+    input).  Choosing it against a *fixed* reference makes the sweep map
+    single-valued, so its fixed point holds element-wise (#1324).  The phase
+    ``conj(o) / |o|`` of the column overlap ``o`` is smooth in ``P`` while
+    ``o != 0``.  A degenerate kept eigenvalue leaves a rotation free that
+    this does not fix; there the eigh backward is singular too.  A column
+    with zero overlap (a zero padding column, past the corner's rank) is
+    left as it is.
+    """
+    if not isinstance(P, DenseTensor) or not isinstance(P_ref, DenseTensor):
+        raise TypeError(
+            "align_to supports dense projectors only; got "
+            f"{type(P).__name__} and {type(P_ref).__name__}."
+        )
+    p = P.todense()
+    overlap = jnp.sum(jnp.conj(P_ref.todense()) * p, axis=0)
+    # Fence the argument, not the result, so the VJP stays finite (#789).
+    overlap = jnp.where(jnp.abs(overlap) > 0, overlap, jnp.ones_like(overlap))
+    return DenseTensor(p * (jnp.conj(overlap) / jnp.abs(overlap))[None, :], P.indices)
 
 
 def _c4v_to_full_env(C: Tensor, T: Tensor) -> CTMTensorEnv:
