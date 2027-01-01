@@ -197,6 +197,72 @@ class TestTRGStep:
         assert np.isfinite(float(log_norm))
 
 
+# ln(Z)/N of the 2D Ising model at beta_c on the torus of 2**n sites left after
+# n TRG steps at chi = 8.  Computed with the uni20 library
+# (github.com/Uni20-dev/uni20) in 128-bit arithmetic:
+#   ising_trg_example --precision mpreal --bits 128 --bond 8 --steps 10
+UNI20_TRG_CHI8 = (
+    "1.242453324894000155114854739919439420399",
+    "1.095506658668470403067421954764723477968",
+    "1.008863261098477239390267939582451406952",
+    "0.9700146837878220970539923443754342116355",
+    "0.9496149689693230145761537211723934872774",
+    "0.9396812634367352537703316539028164869549",
+    "0.9346705218834049449528839262244009303992",
+    "0.9321690725252411208117311391734053115735",
+    "0.9309120130576812174434203814257291622716",
+    "0.9302793057220963762331564438043724791426",
+)
+
+
+def _udlr(T):
+    """Dense array with the legs ordered (up, down, left, right)."""
+    order = [T.labels().index(leg) for leg in ("up", "down", "left", "right")]
+    return np.asarray(T.todense()).transpose(order)
+
+
+class TestTRGPlaquette:
+    """The four corners must be joined as on the lattice: right to left and
+    down to up.  Joining equal legs (up to up) gives the same result for a tensor
+    that is invariant under both reflections, as the first two Ising steps are,
+    so those steps alone cannot tell the two apart."""
+
+    @pytest.mark.parametrize("dtype", [np.float64, np.complex128])
+    def test_untruncated_step_is_exact_without_reflection_symmetry(self, dtype):
+        rng = np.random.default_rng(7)
+        A = rng.random((3, 3, 3, 3)).astype(dtype)
+        if dtype is np.complex128:
+            A += 1j * rng.random(A.shape)
+        T, log_norm = _trg_step(_make_dense_tensor(A), 9, None)
+        # The coarse site on a 1x1 torus is two sites, each the neighbour of
+        # the other in every direction.
+        exact = np.einsum("udlr,durl->", A, A)
+        got = np.einsum("uull->", _udlr(T)) * np.exp(complex(log_norm))
+        np.testing.assert_allclose(got, exact, rtol=1e-12)
+
+    @pytest.mark.parametrize("symmetric", [False, True])
+    def test_every_step_matches_uni20(self, symmetric):
+        beta_c = np.log(1 + np.sqrt(2)) / 2
+        T = compute_ising_tensor(beta_c, symmetric=symmetric)
+        log_z = 0.0
+        for n, reference in enumerate(UNI20_TRG_CHI8, start=1):
+            T, log_norm = _trg_step(T, 8, None)
+            log_z += float(log_norm) / 2**n
+            got = log_z + np.log(np.einsum("uull->", _udlr(T))) / 2**n
+            assert abs(got - float(reference)) < 1e-13, f"step {n}"
+
+    def test_error_falls_with_chi_at_criticality(self):
+        """No chi-independent plateau.  Measured: 6.5e-5 and 4.9e-6."""
+        beta_c = np.log(1 + np.sqrt(2)) / 2
+        exact = np.log(2) / 2 + 2 * 0.915965594177219015 / np.pi  # Catalan
+        err = []
+        for chi in (8, 16):
+            config = TRGConfig(max_bond_dim=chi, num_steps=20)
+            err.append(abs(float(trg(compute_ising_tensor(beta_c), config)) - exact))
+        assert err[0] < 1e-4
+        assert err[1] < 1e-5
+
+
 class TestTRGRun:
     @pytest.fixture
     def ising_tensor_near_critical(self):
@@ -252,14 +318,7 @@ class TestTRGRun:
         )
 
     def test_near_critical_free_energy(self):
-        """Near critical point (beta=0.44), TRG chi=16 free energy is within 0.5%.
-
-        The measured rel err is ~2.4e-3 (plain Levin-Nave TRG plateaus at a
-        chi-independent CDL floor near criticality, so this is close to the best
-        TRG achieves at any chi). The 0.5% bound is a ~2x-margin regression guard
-        — much tighter than the old 5% placeholder — that still tolerates
-        platform floating-point variation.
-        """
+        """Near the critical point (beta=0.44), TRG at chi=16 is within 5e-5."""
         beta = 0.44
         tensor = compute_ising_tensor(beta=beta)
         config = TRGConfig(max_bond_dim=16, num_steps=20)
@@ -269,20 +328,16 @@ class TestTRGRun:
         relative_error = abs(trg_free_energy - exact_free_energy) / abs(
             exact_free_energy
         )
-        assert relative_error < 0.005, (
+        assert relative_error < 5e-5, (
             f"TRG free energy {trg_free_energy:.6f} too far from "
             f"exact {exact_free_energy:.6f} (rel err={relative_error:.4f})"
         )
 
     def test_bond_dim_is_respected(self):
         """TRG must actually use max_bond_dim: chi=2 is distinctly less accurate
-        than chi=4 (guards against a regression that silently ignores chi and
-        hides behind the chi-independent CDL plateau — the plateau only sets in
-        for chi >~ 6, so small chi still shows clear convergence).
+        than chi=4, which guards against a regression that silently ignores chi.
 
-        Measured (beta=0.3, 20 steps): err(chi=2) ~ 1.8e-2, err(chi=4) ~ 8e-3
-        (ratio ~2.15). A broken truncation that pins the effective bond dim would
-        make these equal.
+        Measured (beta=0.3, 20 steps): err(chi=2) ~ 1.8e-2, err(chi=4) ~ 3e-5.
         """
         beta = 0.3
         tensor = compute_ising_tensor(beta=beta)
@@ -291,7 +346,7 @@ class TestTRGRun:
         for chi in (2, 4):
             f = float(-trg(tensor, TRGConfig(max_bond_dim=chi, num_steps=20)) / beta)
             err[chi] = abs(f - exact)
-        assert err[2] > 1.3 * err[4], (
+        assert err[2] > 100 * err[4], (
             f"TRG not converging in chi (max_bond_dim ignored?): "
             f"err(chi=2)={err[2]:.3e} vs err(chi=4)={err[4]:.3e}"
         )

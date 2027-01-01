@@ -77,9 +77,8 @@ the Onsager formula. Useful as a benchmark for TRG convergence.
 
 GILT (graph-independent local truncation, Hauru-Delcamp-Mizera PRB 97, 045111)
 removes corner-double-line short-range entanglement from the plaquette before
-each TRG step. At the Ising critical point this breaks through the plain-TRG
-accuracy plateau: at chi=8 the free-energy error drops from ~2e-3 to ~5e-5,
-and unlike plain TRG it keeps improving with chi.
+each TRG step. At the Ising critical point the free-energy error at chi=16 drops
+from 4.7e-6 to 4.3e-7; at chi=8 plain TRG and Gilt-TNR are equal (7e-5).
 
 ```python
 from tenax import GiltConfig, GiltTNRConfig, gilt_tnr, compute_ising_tensor
@@ -99,14 +98,18 @@ For the HOTRG counterpart (`gilt_hotrg`) see {ref}`gilt-hotrg`.
 
 ## Convergence
 
-TRG accuracy improves with `max_bond_dim`. Typical values:
+TRG accuracy improves with `max_bond_dim`. Measured for the 2D Ising model at
+$\beta_c$ after 24 steps, against the closed form
+$\ln Z/N = \tfrac12\ln 2 + 2G/\pi$ ($G$ is Catalan's constant):
 
-| `max_bond_dim` | Relative error at $\beta_c$ |
-|----------------|----------------------------|
-| 4 | ~1e-2 |
-| 8 | ~1e-3 |
-| 16 | ~1e-5 |
-| 32 | ~1e-7 |
+| `max_bond_dim` | Relative error |
+|----------------|----------------|
+| 4 | 2.9e-4 |
+| 8 | 6.9e-5 |
+| 16 | 4.7e-6 |
+| 24 | 1.1e-6 |
+| 32 | 5.7e-7 |
+| 48 | 1.8e-7 |
 
 See `examples/ising_trg.py` and `examples/ising_hotrg.py` for full TRG and HOTRG
 examples at multiple temperatures compared against the Onsager exact solution.

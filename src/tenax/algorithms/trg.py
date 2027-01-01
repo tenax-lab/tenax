@@ -141,28 +141,29 @@ def _trg_step(
     F3, F4 = absorb_sqrt_singular_values(U_v, s_v, Vh_v, "m")
     # F3: (up, right, m),  F4: (m, down, left)
 
-    # --- Relabel bond indices to avoid collision, then contract ---
-    # Plaquette arrangement:
-    #   F3 (upper-right): [up, right, m]  — m becomes new "up"
-    #   F1 (upper-left):  [up, left, k]   — k becomes new "left"
-    #   F4 (lower-left):  [m', down, left] — m' becomes new "down"
-    #   F2 (lower-right): [k', down, right] — k' becomes new "right"
+    # --- Contract the four corners of a plaquette ---
     #
-    # Shared indices for contraction:
-    #   up:    F3 ↔ F1
-    #   left:  F1 ↔ F4
-    #   right: F3 ↔ F2
-    #   down:  F4 ↔ F2
-    F2 = F2.relabel("k", "K")  # (K, down, right)
-    F4 = F4.relabel("m", "M")  # (M, down, left)
-
-    # Pairwise contraction avoids _contract_symmetric limitation where
-    # different tensor pairs share different contracted bonds.
-    top = contract(F3, F1)  # contracts "up"; result: (right, m, left, k)
-    bottom = contract(F4, F2)  # contracts "down"; result: (M, left, K, right)
-    T_new = contract(
-        top, bottom, output_labels=("m", "M", "k", "K")
-    )  # contracts left, right
+    #        K                 M
+    #         \               /
+    #          F2 -- north -- F4         F2 [K, down, right]  north-west site
+    #          |               |         F4 [M, down, left]   north-east site
+    #         west            east       F3 [up, right, m]    south-west site
+    #          |               |         F1 [up, left, k]     south-east site
+    #          F3 -- south -- F1
+    #         /               \
+    #        m                 k
+    #
+    # Every bond joins a "right" leg to a "left" leg or a "down" leg to an
+    # "up" leg, as on the lattice.  Joining equal legs (up to up) gives the same
+    # result while the tensor is invariant under both reflections, but the SVD
+    # gauge breaks that invariance: in an Ising flow, after the second step.
+    F1 = F1.relabels({"up": "east", "left": "south"})
+    F2 = F2.relabels({"k": "K", "down": "west", "right": "north"})
+    F3 = F3.relabels({"up": "west", "right": "south"})
+    F4 = F4.relabels({"m": "M", "down": "east", "left": "north"})
+    lower = contract(F3, F1)  # (west, m, east, k)
+    upper = contract(F2, F4)  # (K, west, M, east)
+    T_new = contract(lower, upper, output_labels=("m", "M", "k", "K"))
     T_new = T_new.relabels({"m": "up", "M": "down", "k": "left", "K": "right"})
 
     # --- Normalize ---
