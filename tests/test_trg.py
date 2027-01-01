@@ -138,6 +138,24 @@ class TestIsingFreeEnergyExact:
         log_z_exact = -beta_c * f
         assert abs(log_z_exact - 0.9297) < 0.01, f"log(Z)/N at Tc = {log_z_exact:.4f}"
 
+    def test_critical_closed_form(self):
+        """At beta_c, ln(Z)/N = ln(2)/2 + 2G/pi with Catalan's constant G."""
+        beta_c = np.log(1 + np.sqrt(2)) / 2
+        catalan = 0.915965594177219015
+        exact = np.log(2) / 2 + 2 * catalan / np.pi
+        # measured: 6.5e-10, from the singular end of the integral at beta_c
+        assert abs(-beta_c * ising_free_energy_exact(beta_c) - exact) < 1e-8
+
+    @pytest.mark.parametrize("beta", [0.2, 0.3, 0.6, 1.0])
+    def test_satisfies_duality(self, beta):
+        """Kramers-Wannier: ln(Z)/N - ln(sinh 2K)/2 is equal at K and its dual."""
+        dual = -0.5 * np.log(np.tanh(beta))
+        reduced = [
+            -b * ising_free_energy_exact(b) - 0.5 * np.log(np.sinh(2 * b))
+            for b in (beta, dual)
+        ]
+        assert abs(reduced[0] - reduced[1]) < 1e-12
+
     def test_below_critical(self):
         """At higher temperature (low beta), free energy is more negative."""
         f_high_T = ising_free_energy_exact(beta=0.2)

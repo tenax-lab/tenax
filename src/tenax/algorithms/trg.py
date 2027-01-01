@@ -376,7 +376,9 @@ def ising_free_energy_exact(beta: float, J: float = 1.0) -> float:
     integrand = jnp.log((A + jnp.sqrt(jnp.maximum(disc, 0.0))) / 2)
 
     # integral = (1/pi) * int_0^pi integrand dt1
-    integral = float(jnp.trapezoid(integrand, t1)) / np.pi
+    # Midpoint rule on the offset grid: every point carries a full cell.  The
+    # trapezoidal rule would drop half a cell at each end of [0, pi].
+    integral = float(jnp.sum(integrand)) * dt / np.pi
     # f = -ln(Z)/(N*beta) = -ln(2)/beta - integral/(2*beta)
     free_energy = -float(jnp.log(2.0)) / beta - integral / (2 * beta)
     return float(free_energy)
