@@ -196,7 +196,7 @@ class TestGiltTNRFreeEnergy:
         cfg = GiltTNRConfig(
             max_bond_dim=8, num_steps=20, gilt=GiltConfig(gilt_eps=1e-6)
         )
-        # measured: 1.0e-5 at chi=8 (chi-truncation limited)
+        # measured: 1.6e-5 at chi=8 (chi-truncation limited)
         assert abs(float(gilt_tnr(T, cfg)) - lz_exact) < 5e-5
 
     def test_symmetric_matches_dense(self):

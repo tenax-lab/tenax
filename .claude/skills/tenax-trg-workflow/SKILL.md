@@ -217,7 +217,7 @@ The exact free energy of the 2D Ising model (Onsager):
 
     f_exact(β) = -kT [ln(2) + (1/2π²) ∫∫ ln(cosh²(2βJ) - sinh(2βJ)(cos θ₁ + cos θ₂)) dθ₁ dθ₂]
 
-At β_c = 0.4407: f ≈ -2.10961 (per site, J=1). Students should compare their TRG result.
+At β_c = 0.4407: f ≈ -2.10963 (per site, J=1). Students should compare their TRG result.
 
 Tenax provides a built-in exact solution for validation:
 
@@ -225,7 +225,7 @@ Tenax provides a built-in exact solution for validation:
 from tenax import ising_free_energy_exact
 
 f_exact = ising_free_energy_exact(beta=0.4407)   # f = -ln(Z)/(N β)
-print(f"Exact free energy: {f_exact:.10f}")      # -2.1096089420
+print(f"Exact free energy: {f_exact:.10f}")      # -2.1096303110
 ```
 
 `ising_free_energy_exact` returns the free energy `f`, not `ln(Z)/N`: compare it
