@@ -395,8 +395,9 @@ def compute_free_wilson_fermion_tensor(
     The construction follows Akiyama & Kadoh, JHEP 2021:188 and the reference
     implementation at github.com/akiyama-es/Grassmann-BTRG.
 
-    Each bond carries two Grassmann indices (one per spinor component), giving
-    bond dimension 4 with FermionParity charges [0, 1, 1, 0].
+    Each bond carries two Grassmann indices (the forward and the backward
+    hopping line), giving bond dimension 4 with FermionParity charges
+    [0, 1, 1, 0].
 
     Args:
         mass: Fermion mass parameter.
@@ -411,13 +412,20 @@ def compute_free_wilson_fermion_tensor(
     # Combine: T[i1,j1,i2,j2,pi1,pj1,pi2,pj2] = coeff * phase
     T8 = coeff * phase
 
-    # Reshape 8 binary indices -> 4 bond indices of dim 4
-    # Bond encoding: (a, b) -> a*2 + b for pairs:
-    #   right = (i1, i2), up = (j1, j2), left = (pi1, pi2), down = (pj1, pj2)
-    # The 8-index tensor has shape [i1,j1,i2,j2,pi1,pj1,pi2,pj2]
-    # Transpose to group bond pairs: [i1,i2, j1,j2, pi1,pi2, pj1,pj2]
-    T8 = T8.transpose(0, 2, 1, 3, 4, 6, 5, 7)
+    # The subscripts 1 and 2 are the lattice directions: i1 (j1) is the forward
+    # (backward) hopping line on the "right" bond of the site, i2 (j2) the one
+    # on the "up" bond, and the p-indices are the same lines on the "left" and
+    # "down" bonds.  A projector (1 -+ gamma)/2 has rank one, so a hopping term
+    # needs one line, not one per spinor component.
+    # Bond encoding: (forward, backward) -> forward*2 + backward for the pairs
+    #   right = (i1, j1), up = (i2, j2), left = (pi1, pj1), down = (pi2, pj2),
+    # which is the order of the axes of T8.
     T4 = T8.reshape(4, 4, 4, 4)
+
+    # Joining two ends of a backward line gives -1 in the Grassmann integral.
+    # Put that sign on the "right" and "up" ends.
+    backward = np.array([1.0, -1.0, 1.0, -1.0])
+    T4 = T4 * backward[:, None, None, None] * backward[None, :, None, None]
 
     # FermionParity charges for each bond state:
     # (0,0)->0, (0,1)->1, (1,0)->1, (1,1)->0

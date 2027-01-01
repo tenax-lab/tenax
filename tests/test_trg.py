@@ -546,6 +546,25 @@ class TestFreeWilsonFermion:
             assert isinstance(idx.symmetry, FermionParity)
         assert T.n_blocks == 8
 
+    @pytest.mark.parametrize("mu", [0.0, 0.3])
+    @pytest.mark.parametrize("mass", [0.3, 1.0])
+    def test_one_site_torus_is_the_dirac_determinant(self, mass, mu):
+        """The supertrace of one tensor is det D_W on a 1x1 lattice, for all
+        four choices of periodic and antiperiodic boundary conditions."""
+        T = np.asarray(compute_free_wilson_fermion_tensor(mass, mu).todense())
+        loops = np.einsum("abab->ab", T)  # a: right = left, b: up = down
+        parity = np.array([0, 1, 1, 0])
+        crossing = np.outer(parity, parity)  # the two loops cross once
+        got, exact = [], []
+        for x in (0, 1):
+            for y in (0, 1):
+                twist = x * parity[:, None] + y * parity[None, :]
+                got.append(np.sum((-1.0) ** (twist + crossing) * loops))
+                # p1, p2 in {0, pi}: det D_W from wilson_fermion_free_energy_exact
+                diagonal = mass + 2 - (-1) ** x - (-1) ** y * np.cosh(mu)
+                exact.append(diagonal**2 - np.sinh(mu) ** 2)
+        np.testing.assert_allclose(np.sort_complex(got), np.sort(exact), atol=1e-12)
+
     def test_tensor_norm_finite(self):
         """Tensor norm should be finite for reasonable mass values."""
         for mass in [0.1, 1.0, 5.0]:
