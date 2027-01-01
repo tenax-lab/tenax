@@ -177,7 +177,7 @@ class TestGiltTNRStep:
 class TestGiltTNRFreeEnergy:
     def test_critical_ising_is_at_least_as_accurate_as_plain_trg(self):
         """At the critical point, filtering must not cost accuracy at chi=8.
-        The gain in the free energy comes at larger chi: 4.3e-7 against 4.7e-6
+        The gain in the free energy comes at larger chi: below 1e-6 against 4.7e-6
         at chi=16."""
         T = compute_ising_tensor(beta=BETA_C)
         lz_exact = float(-ising_free_energy_exact(BETA_C) * BETA_C)

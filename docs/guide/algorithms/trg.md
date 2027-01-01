@@ -16,7 +16,7 @@ reduces the lattice size by a factor of 2 via:
 
 The partition function estimate is tracked via log normalisation:
 
-$$\frac{\ln Z}{N} = \sum_k \frac{\ln \| T_k \|}{4^{k+1}}$$
+$$\frac{\ln Z}{N} = \sum_k \frac{\ln \| T_k \|}{2^{k+1}}$$
 
 Reference: Levin & Nave, PRL 99, 120601 (2007).
 
@@ -78,7 +78,7 @@ the Onsager formula. Useful as a benchmark for TRG convergence.
 GILT (graph-independent local truncation, Hauru-Delcamp-Mizera PRB 97, 045111)
 removes corner-double-line short-range entanglement from the plaquette before
 each TRG step. At the Ising critical point the free-energy error at chi=16 drops
-from 4.7e-6 to 4.3e-7; at chi=8 plain TRG and Gilt-TNR are equal (7e-5).
+from 4.7e-6 to below 1e-6; at chi=8 plain TRG and Gilt-TNR are equal (7e-5).
 
 ```python
 from tenax import GiltConfig, GiltTNRConfig, gilt_tnr, compute_ising_tensor
@@ -114,5 +114,5 @@ $\ln Z/N = \tfrac12\ln 2 + 2G/\pi$ ($G$ is Catalan's constant):
 See `examples/ising_trg.py` and `examples/ising_hotrg.py` for full TRG and HOTRG
 examples at multiple temperatures compared against the Onsager exact solution.
 
-For better accuracy at the same bond dimension, consider {doc}`hotrg` or
-{ref}`gilt-tnr` above.
+For better accuracy at the same bond dimension, consider {doc}`hotrg` with
+`isometry="eigh"`, or {ref}`gilt-tnr` above.

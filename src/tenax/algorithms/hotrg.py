@@ -194,8 +194,8 @@ def hotrg(
 ) -> jax.Array:
     """HOTRG coarse-graining for a 2D square lattice partition function.
 
-    Uses Higher-Order SVD (HOSVD) for computing truncation isometries,
-    providing better accuracy than TRG at the same bond dimension.
+    Uses Higher-Order SVD (HOSVD) for computing truncation isometries. With
+    ``isometry="eigh"`` it is more accurate than TRG at the same bond dimension.
 
     Args:
         tensor: Initial site tensor (DenseTensor or SymmetricTensor) with

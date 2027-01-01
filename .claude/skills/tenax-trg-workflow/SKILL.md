@@ -102,22 +102,22 @@ After 20 steps: 2^20 ≈ 10^6 sites — effectively the thermodynamic limit.
 ### HOTRG (Higher-Order TRG)
 
 HOTRG improves upon TRG by using a higher-order SVD (Tucker decomposition)
-for the coarse-graining step. This preserves more information and gives
-better accuracy at the same χ.
+for the coarse-graining step. With `isometry="eigh"` it is more accurate than
+TRG at the same χ.
 
 ```python
 from tenax import hotrg, HOTRGConfig  # HOTRG is a separate module
 
-config = HOTRGConfig(max_bond_dim=16, num_steps=20)
+config = HOTRGConfig(max_bond_dim=16, num_steps=20, isometry="eigh")
 f_hotrg = -float(hotrg(T, config)) / beta   # hotrg also returns ln(Z)/N
 ```
 
 ### GILT / Gilt-TNR (new in v0.9.0)
 
-Plain TRG plateaus near criticality: corner-double-line (CDL) short-range
-entanglement accumulates and a larger χ does not help. Gilt-TNR applies the
-graph-independent local truncation (Hauru–Delcamp–Mizera) to each plaquette
-before every TRG step. `gilt_tnr` is a drop-in counterpart of `trg` (same
+Near criticality plain TRG keeps corner-double-line (CDL) short-range
+entanglement, which uses up part of χ. Gilt-TNR applies the graph-independent
+local truncation (Hauru–Delcamp–Mizera) to each plaquette before every TRG
+step. `gilt_tnr` is a drop-in counterpart of `trg` (same
 input, same `ln(Z)/N` output):
 
 ```python
@@ -128,8 +128,8 @@ config = GiltTNRConfig(max_bond_dim=8, num_steps=20,
 f_gilt = -float(gilt_tnr(T, config)) / beta
 ```
 
-Measured at β_c (error in ln Z per site vs Onsager): χ=8 Gilt-TNR 5.5e-5 vs
-plain TRG 2.1e-3; χ=12 4.8e-6 vs 2.1e-3. It is several times slower per step
+Measured at β_c (error in ln Z per site vs Onsager): χ=8 Gilt-TNR 6.4e-5 vs
+plain TRG 6.5e-5; χ=12 5.0e-6 vs 1.3e-5. It is several times slower per step
 than TRG (χ=8, 20 steps: ~44 s vs ~5 s on CPU). Works on `DenseTensor` and
 bosonic `SymmetricTensor`; fermionic symmetries raise `NotImplementedError`.
 Lower-level pieces: `gilt_plaquette`, `gilt_tnr_step`.
@@ -194,9 +194,8 @@ for chi in [4, 8, 16, 32, 64]:
 ```
 
 Away from T_c, even χ=4 gives good results. At T_c, large χ is needed because
-correlations are long-range and the truncation error is largest — and plain
-TRG stalls there (measured: f error 4.8e-3 at both χ=8 and χ=16). That plateau
-is the CDL accumulation; Gilt-TNR removes it.
+correlations are long-range and the truncation error is largest (measured:
+f error 1.5e-4 at χ=8, 1.1e-5 at χ=16, 2.1e-6 at χ=32).
 
 ### TRG vs HOTRG comparison
 
@@ -204,12 +203,14 @@ is the CDL accumulation; Gilt-TNR removes it.
 for chi in [8, 16, 32]:
     T = compute_ising_tensor(0.4407)
     f_trg = -float(trg(T, TRGConfig(max_bond_dim=chi, num_steps=20))) / 0.4407
-    f_hotrg = -float(hotrg(T, HOTRGConfig(max_bond_dim=chi, num_steps=20))) / 0.4407
+    config = HOTRGConfig(max_bond_dim=chi, num_steps=20, isometry="eigh")
+    f_hotrg = -float(hotrg(T, config)) / 0.4407
     print(f"χ={chi}: TRG={f_trg:.10f}, HOTRG={f_hotrg:.10f}")
 ```
 
-HOTRG should be more accurate at the same χ, especially near criticality
-(measured at β_c, χ=8: f error 2.1e-3 vs TRG 4.8e-3; Gilt-TNR 1.2e-4).
+With `isometry="eigh"`, HOTRG is more accurate at the same χ (measured at β_c,
+χ=8: f error 3.0e-5 vs TRG 1.5e-4; Gilt-TNR 1.5e-4). With the default
+`isometry="svd"` it is less accurate than TRG: 2.6e-3 (#1340).
 
 ### Exact result for validation
 
@@ -256,7 +257,7 @@ The tensor encodes the constraint that each site is covered by exactly one dimer
 | Symptom | Cause | Fix |
 |---------|-------|-----|
 | Free energy wrong far from T_c | Too few RG steps | Increase `num_steps` |
-| Free energy wrong near T_c | χ too small, or the TRG CDL plateau | Increase `max_bond_dim`; if the error stops shrinking with χ, switch to `gilt_tnr` |
+| Free energy wrong near T_c | χ too small | Increase `max_bond_dim`, or use `gilt_tnr` or `hotrg` with `isometry="eigh"` |
 | "Free energy" ≈ +0.93 at β_c, off by a factor and sign | Printed `trg()`'s `ln(Z)/N` directly | `f = -trg(T, cfg) / beta` |
 | NaN or Inf in free energy | Overflow in exp(βJ) at large β | Use log-space arithmetic |
 | Specific heat peak at wrong T | Finite-χ shift | Increase χ and extrapolate |
