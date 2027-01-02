@@ -228,8 +228,10 @@ jobs:
   test-full:
     name: Full tests (${{ matrix.os }}, Python ${{ matrix.python-version }}, ${{ matrix.bucket }})
     needs: [changes]
+    # Not ``always()``: such a job also runs on after a new push has cancelled
+    # its run, and the new run waits for it.
     if: |
-      always() &&
+      !cancelled() &&
       ((github.event_name == 'push' && needs.changes.outputs.code == 'true') ||
        github.event_name == 'schedule' ||
        github.event_name == 'workflow_dispatch' ||
