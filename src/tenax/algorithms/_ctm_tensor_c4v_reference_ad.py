@@ -20,19 +20,28 @@ References
   dimensions", SciPost Phys. Codebases (arXiv:2308.12358). Similar Krylov
   adjoint with diagonal scaling; we mirror its damping strategy.
 
-The gauge of the fixed point (#1324)
-------------------------------------
+The gauge of the fixed point (#1324, #1327)
+-------------------------------------------
 The implicit backward differentiates ``x* = f(x*, A)`` and so needs the
 fixed point to hold element-wise.  A plain sweep does not give that: the
-eigensolver picks each kept projector column's phase freely, the diagonal
+eigensolver picks the kept projector's column basis freely, the diagonal
 ``C`` does not see it, and ``T`` changes by O(1) on every sweep while its
 gauge-invariant content has converged.  The backward then solved the
 adjoint system of a point that is not a fixed point, and the gradient
-missed finite differences by a factor of up to 3.  So the forward ends
-with a *polish*: sweeps whose projector is rephased against one fixed
-reference projector ``P*`` (``_c4v_sweep_with_projector(align_to=...)``),
-run until ``(C, T)`` stops changing element-wise, and the backward
-differentiates that same aligned map with ``P*`` held constant.
+missed finite differences by a factor of up to 3 (#1324).
+
+So the forward ends with a *polish*: sweeps that end in the canonical
+gauge of ``_ctm_tensor_c4v._c4v_canonical_rotation``
+(``_c4v_sweep_with_projector(canonical_gauge=True)``), run until ``(C, T)``
+stops changing element-wise, and the backward differentiates that same
+map.  The canonical gauge is a function of the output alone, so the map
+is invariant under a gauge transform of its input.  An earlier fix
+aligned each projector to a fixed reference projector instead.  That
+reference lives in the *input* space, whose basis is itself gauge
+dependent, so on a state with a paired corner spectrum (``w, -w`` or
+``w, w``) the aligned sweep went round a two-element gauge orbit, and its
+Jacobian had eigenvalues +1 and -1, which make the adjoint system
+singular (#1327).
 """
 
 from __future__ import annotations
@@ -158,25 +167,39 @@ def _rel_change(new: Tensor, old: Tensor) -> float:
 
 
 def _polish_to_elementwise_fixed_point(C: Tensor, T: Tensor, a: Tensor, config):
-    """Sweep against one fixed reference projector until ``(C, T)`` is fixed.
+    """Sweep in a fixed gauge until ``(C, T)`` is fixed element-wise.
 
-    The first sweep's projector becomes the reference ``P*``; every later
-    sweep rephases its projector against ``P*``.  Stops when the largest
-    relative element-wise change of ``C`` and ``T`` is below ``conv_tol``,
-    or after ``max_iter`` sweeps.  Returns ``(C, T, P*, change, sweeps)``.
-    See the module docstring (#1324).
+    Real input sweeps in the canonical gauge (#1327).  Complex input sweeps
+    against one fixed reference projector ``P*``, the first sweep's (#1324):
+    there the C4v gauge group is real orthogonal, which cannot remove the
+    eigensolver's complex column phases, and on a complex D=2 state at
+    chi=4 (``_complex_state(5)`` of the #1327 tests) the canonical-gauge
+    polish ended at a change of 0.591 after 200 sweeps.  Stops when the
+    largest relative element-wise change of ``C`` and ``T`` over one sweep
+    is below ``conv_tol``, or after ``max_iter`` sweeps.  Returns
+    ``(C, T, P*, change, sweeps)``, with ``P* = None`` on real input.
     """
-    C, T, P_ref = _c4v_sweep_with_projector(
-        C, T, a, config.chi, config.projector_method
-    )
+    P_ref = None
     change = float("inf")
-    sweeps = 1
-    for _ in range(int(config.max_iter)):
+    sweeps = 0
+    if jnp.iscomplexobj(T.todense()):
+        C, T, P_ref = _c4v_sweep_with_projector(
+            C, T, a, config.chi, config.projector_method
+        )
+        sweeps = 1
+    for _ in range(max(int(config.max_iter), 1)):
         C_new, T_new, _P = _c4v_sweep_with_projector(
-            C, T, a, config.chi, config.projector_method, align_to=P_ref
+            C,
+            T,
+            a,
+            config.chi,
+            config.projector_method,
+            canonical_gauge=P_ref is None,
+            align_to=P_ref,
         )
         sweeps += 1
-        change = max(_rel_change(C_new, C), _rel_change(T_new, T))
+        if sweeps > 1:
+            change = max(_rel_change(C_new, C), _rel_change(T_new, T))
         C, T = C_new, T_new
         if change < float(config.conv_tol):
             break
@@ -296,32 +319,39 @@ def _ctm_tensor_c4v_reference_implicit_backward(
     T: Tensor,
     g: tuple[Tensor, Tensor],
     config: CTMConfig,
-    P_ref: Tensor,
+    P_ref: Tensor | None = None,
 ) -> tuple[DenseTensor, dict[str, Any]]:
     """Matrix-free implicit backward for reference-mode C4v CTM.
 
-    Differentiates the sweep aligned to the fixed reference projector
-    ``P_ref`` that the forward polish converged against, so that
-    ``(C, T)`` is an element-wise fixed point of the map (#1324).
+    Differentiates the canonical-gauge sweep that the forward polish
+    converged with, of which ``(C, T)`` is an element-wise fixed point
+    (#1324, #1327).
     """
     a = _build_double_layer_tensor(A)
     g_c, g_t = g
 
+    # The map the forward polish converged with: the canonical gauge on real
+    # input, the alignment to the fixed reference projector on complex input.
+    def _canonical_map(c, t, a_site):
+        c, t, _P = _c4v_sweep_with_projector(
+            c,
+            t,
+            a_site,
+            config.chi,
+            config.projector_method,
+            canonical_gauge=P_ref is None,
+            align_to=P_ref,
+        )
+        return c, t
+
     def _step_env(env_pair):
         c_in, t_in = env_pair
-        c_out, t_out, _P = _c4v_sweep_with_projector(
-            c_in, t_in, a, config.chi, config.projector_method, align_to=P_ref
-        )
-        return c_out, t_out
+        return _canonical_map(c_in, t_in, a)
 
     _, vjp_env_fn = jax.vjp(_step_env, (C, T))
 
     def _step_site(A_in):
-        a_in = _build_double_layer_tensor(A_in)
-        c_out, t_out, _P = _c4v_sweep_with_projector(
-            C, T, a_in, config.chi, config.projector_method, align_to=P_ref
-        )
-        return c_out, t_out
+        return _canonical_map(C, T, _build_double_layer_tensor(A_in))
 
     _, vjp_site_fn = jax.vjp(_step_site, A)
 
@@ -368,13 +398,14 @@ def ctm_tensor_c4v_reference_backward(
     g_t: Tensor,
     config: CTMConfig,
     *,
-    P_ref: Tensor,
+    P_ref: Tensor | None = None,
 ) -> tuple[DenseTensor, dict[str, Any]]:
     """Run one implicit-adjoint solve for diagnostics/testing.
 
-    ``(C, T)`` and ``P_ref`` must come from the same forward:
-    ``_ctm_tensor_c4v_reference_fixed_point_reduced`` returns ``P_ref`` in
-    its ``meta``.  Without it the step map has no fixed gauge (#1324).
+    ``(C, T)`` must be an element-wise fixed point of the forward's polish,
+    as ``_ctm_tensor_c4v_reference_fixed_point_reduced`` returns it, and
+    ``P_ref`` its ``meta["P_ref"]``: ``None`` on real input (the canonical
+    gauge), the reference projector on complex input.
     """
     return _ctm_tensor_c4v_reference_implicit_backward(
         A, C, T, (g_c, g_t), config, P_ref

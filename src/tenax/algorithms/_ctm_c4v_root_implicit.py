@@ -60,7 +60,11 @@ from tenax.algorithms._ad_primitives import (
     _report_root_residual,
     _residual_exceeds,
 )
-from tenax.algorithms._ctm_tensor_c4v import _c4v_sweep, _c4v_to_full_env
+from tenax.algorithms._ctm_tensor_c4v import (
+    _c4v_canonical_rotation,
+    _c4v_sweep,
+    _c4v_to_full_env,
+)
 from tenax.algorithms._ctm_tensor_energy import compute_energy_ctm_tensor
 from tenax.algorithms._ctm_tensor_init import (
     _build_double_layer_tensor,
@@ -196,18 +200,17 @@ def c4v_characteristic_residual(
 def _align_isometry(U: jax.Array, U_prev: jax.Array | None) -> jax.Array:
     """Rotate ``U`` inside the kept subspace to align it with ``U_prev``.
 
-    ``eigh`` fixes the kept subspace but not the basis inside it: column
-    signs flip and near-degenerate eigenvectors rotate freely between
-    calls on infinitesimally different matrices.  That is harmless for the
-    *subspace* but it makes the corner and edge jump between gauges, so
-    the polish loop below would oscillate instead of converging.
-
+    The complex-input gauge of :func:`c4v_root_parametrize` (the real-input
+    one is :func:`_c4v_canonical_rotation`).  ``eigh`` fixes the kept
+    subspace but not the basis inside it: column phases and near-degenerate
+    eigenvectors move freely between calls on nearly equal matrices.
     Maximal alignment is the unitary polar factor of the overlap
-    ``O = U_prev† U``: writing ``O = W S Vh``, the rotation ``Q = W Vh``
-    makes ``U Q†`` the element of the gauge orbit closest to ``U_prev``.
+    ``O = U_prev^H U``: writing ``O = W S Vh``, the rotation ``Q = W Vh``
+    makes ``U Q^H`` the element of the gauge orbit closest to ``U_prev``.
 
-    This is forward-pass bookkeeping only — the backward never sees it,
-    which is the point of the null-space parametrisation (paper §III.3).
+    This is forward-pass bookkeeping only -- the backward never sees it,
+    which is the point of the null-space parametrisation (paper section
+    III.3).
     """
     if U_prev is None:
         return U
@@ -238,7 +241,7 @@ def c4v_root_parametrize(
     some other basis, because Eq. 28 is amplified by ``C*^-1`` and so
     resolves a mismatch of order ``1e-12`` into a residual of order one.
     The loop below therefore re-applies the (enlarged corner → ``eigh`` →
-    project) map, with the isometry gauge-aligned each step, until the
+    project) map, with the isometry in the canonical gauge each step, until the
     characteristic residual stops improving.
 
     Returns:
@@ -246,8 +249,8 @@ def c4v_root_parametrize(
         the CTM convergence error and is what limits gradient accuracy
         (paper Fig. 1) — callers should surface or gate on it.
     """
-    U_prev: jax.Array | None = None
     best: tuple[C4vRoot, float] | None = None
+    U_prev: jax.Array | None = None
 
     for _step in range(max(int(polish_steps), 1)):
         M = _enlarged_corner(C, E, a)
@@ -261,13 +264,34 @@ def c4v_root_parametrize(
         w, V = jnp.linalg.eigh(M)
         order = jnp.argsort(-jnp.abs(w))
         V = V[:, order]
-        U_star = _align_isometry(V[:, :chi], U_prev)
         U_perp = V[:, chi:]
+        # The kept basis in the canonical gauge of the projected (C, E): a
+        # function of the kept subspace alone, so the polish map is
+        # invariant under a gauge transform of its input and its fixed point
+        # holds element-wise (#1327).  Aligning to the previous isometry
+        # instead left a paired spectrum (w, -w or w, w) going round a gauge
+        # orbit, and the residual stalled at O(0.1).
+        #
+        # Real input only.  For complex input, eigh's column phases are not a
+        # gauge of the C4v environment (its group there is real orthogonal,
+        # see _c4v_canonical_rotation), and a real D cannot remove them: on a
+        # complex D=2 state at chi=4 the gradient then matched FD to only
+        # 2e-6.  Complex input keeps the polar alignment to the previous
+        # isometry, which matched FD to 2e-9 there; a paired spectrum on a
+        # complex state is not fixed by this.
+        U0 = V[:, :chi]
+        N = _enlarged_edge(E, a)
+        if jnp.iscomplexobj(M):
+            U_star = _align_isometry(U0, U_prev)
+            U_prev = U_star
+        else:
+            D = _c4v_canonical_rotation(_project_corner(M, U0), _project_edge(N, U0))
+            U_star = U0 @ D
 
         proj_C = _project_corner(M, U_star)
         C_star = proj_C / jnp.linalg.norm(proj_C)
 
-        proj_E = _project_edge(_enlarged_edge(E, a), U_star)
+        proj_E = _project_edge(N, U_star)
         E_star = proj_E / jnp.linalg.norm(proj_E)
 
         # C* is diagonal and positive when U* is aligned with the eigenbasis;
@@ -291,7 +315,7 @@ def c4v_root_parametrize(
             best = (root, residual)
         if residual <= polish_tol:
             break
-        C, E, U_prev = C_star, E_star, U_star
+        C, E = C_star, E_star
 
     assert best is not None
     return best
