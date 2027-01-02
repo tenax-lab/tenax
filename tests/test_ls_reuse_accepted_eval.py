@@ -173,7 +173,16 @@ def _variant(name, su_2site):
     return (
         sublattice_rotate_gate(gate),
         A,
-        _ad_config("1x1", num_steps=4, gs_c4v=True, gs_stall_recovery="reset"),
+        # conv_tol 1e-9: at 1e-10 this CTM stalls at sv_diff ~1.15e-10 and
+        # trips the plateau bail on some BLAS kernels and not others.  The
+        # test checks line-search reuse, not CTM convergence.
+        _ad_config(
+            "1x1",
+            num_steps=4,
+            gs_c4v=True,
+            gs_stall_recovery="reset",
+            ctm={"conv_tol": 1e-9},
+        ),
     )
 
 
