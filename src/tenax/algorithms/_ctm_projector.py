@@ -965,7 +965,14 @@ def _compute_projector_tensor(
             U_M_full, S_full, Vh_full = _fix_svd_signs(U_M_full, S_full, Vh_full)
             # Compute ε_T from the full spectrum before truncation.
             _eps_T = compute_truncation_error(S_full, k)
-            S_M = S_full[:k]
+            # The same sub-rank and split-multiplet rule as truncated_svd_ad
+            # on the traced branch: the implicit-AD backward differentiates
+            # that branch at the fixed point this one converged (#1330).
+            from tenax.algorithms._ad_primitives import (
+                _zero_subrank_singular_values,
+            )
+
+            S_M = _zero_subrank_singular_values(S_full[:k], S_full, k)
             U_M = U_M_full[:, :k]
             Vh_M = Vh_full[:k, :]
 
