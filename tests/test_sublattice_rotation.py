@@ -262,6 +262,34 @@ class TestC4vBasis:
                 vec, vec_sym, atol=1e-12, err_msg=f"Basis vector {i} not C4v-symmetric"
             )
 
+    def test_basis_is_the_canonical_orbit_basis(self):
+        """Each row is a normalized C4v orbit, ordered by its smallest index.
+
+        So the basis is a function of (D, d) alone.  The SVD basis before it
+        depended on the BLAS kernel (OPENBLAS_CORETYPE), and the same
+        coefficients gave another tensor on another CPU.
+        """
+        from tenax.algorithms.ipeps import build_c4v_basis
+
+        for D, d in [(2, 2), (3, 2), (2, 3)]:
+            basis = build_c4v_basis(D, d)
+            support = basis > 0
+            assert np.all(basis[~support] == 0.0)
+            # every index in exactly one orbit, and each row uniform on it
+            np.testing.assert_array_equal(support.sum(axis=0), 1)
+            k = support.sum(axis=1)
+            np.testing.assert_allclose(
+                basis[support], np.repeat(1.0 / np.sqrt(k), k), rtol=0, atol=0
+            )
+            firsts = np.argmax(support, axis=1)
+            assert np.all(np.diff(firsts) > 0)
+            # the projector it spans is the C4v symmetrizer
+            x = np.random.default_rng(0).standard_normal(basis.shape[1])
+            sx = symmetrize_c4v(jnp.asarray(x.reshape(D, D, D, D, d)))
+            np.testing.assert_allclose(
+                basis.T @ (basis @ x), np.asarray(sx).reshape(-1), atol=1e-12
+            )
+
     def test_roundtrip_coeffs(self):
         """coeffs_from_tensor -> tensor_from_coeffs should recover C4v tensor."""
         from tenax.algorithms.ipeps import (

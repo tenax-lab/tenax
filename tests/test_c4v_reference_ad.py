@@ -507,19 +507,25 @@ def test_adjoint_tikhonov_damped_system_converges_to_biased_solution():
 # at chi=8 is non-degenerate; before #1324 the c4v_reference gradient missed
 # finite differences by a factor of 3 on it.  A random C4v tensor does not
 # show the defect.
+#
+# The coefficients are in the canonical orbit basis of build_c4v_basis.  They give
+# the tensor the #1324 tests were written on: before the basis was made
+# canonical, that tensor came from other coefficients and an SVD basis
+# that depended on the BLAS kernel, so CI runners saw another state
+# (FD 0.0060 against 0.0246 here).
 _STATE_1324 = (
+    0.049128480972,
+    0.129526241742,
+    -0.184095004900,
     0.045200089198,
     -0.176833009406,
-    0.049128480972,
-    -0.179761818799,
-    0.129526241742,
-    -0.286101526047,
+    0.179761818799,
     -0.234207994529,
+    0.286101526047,
+    -0.550333120934,
+    0.033938394279,
     -0.338146813039,
     -0.571158478683,
-    -0.550333120934,
-    0.184095004900,
-    0.033938394279,
 )
 
 
