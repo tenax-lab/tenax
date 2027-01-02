@@ -42,21 +42,38 @@ the charge-distribution divergence entirely.
 - Returns a full ``CTMTensorEnv`` by expanding via C4v symmetry relations.
 - Measure the env with ``compute_energy_ctm_tensor(A, env, H, d)`` and the same
   ``A``.
-- **Fixed-point check (#833).** A C4v environment cannot represent a fixed
-  point that breaks the C4 rotation. On some states the general ``ctm_tensor``
-  converges to such a fixed point (``E_h != E_v``), and the two energies then
-  differ: on a random C4v D=3 state at chi=12 (seed 7), general E_h = 0.216598
-  and E_v = 0.220623, C4v E_h = E_v = 0.218444, a relative gap of 7.6e-4. The
-  C4v environment is then an equal superposition of the two broken ones: its
-  corner eigenvalues come in exact (+l, -l) pairs. So on ``DenseTensor`` input
-  with bosonic indices, ``ctm_tensor_c4v`` warns, or raises ``RuntimeError``
-  with ``strict=True``, when every eigenvalue pair of its corner cancels to
-  1e-8 relative. Measured: the pair defect is at most 6e-16 on the two D=3
-  seeds that break C4 (chi 6, 12, 16) and at least 0.16 on every other case
-  tried (four D=3 seeds, six D=2 seeds, a near-product state). **The check
-  does not fire at odd chi:** there the same two seeds give 1.3e-4 to 8.0e-4
-  (chi 11 and 13), against at least 0.24 on the other cases. Charged,
-  self-dual ``SymmetricTensor`` and fermionic input is not checked.
+- **Fixed-point check (#833, #1284).** A C4v environment cannot represent a
+  fixed point that breaks the C4 rotation. On some states the general
+  ``ctm_tensor`` converges to such a fixed point (``E_h != E_v``), and the two
+  energies then differ: on a random C4v D=3 state at chi=12 (seed 7), general
+  E_h = 0.216598 and E_v = 0.220623, C4v E_h = E_v = 0.218444, a relative gap
+  of 7.6e-4. The C4v environment is then an equal superposition of the two
+  broken ones, and its corner eigenvalues come in (+l, -l) pairs. On
+  ``DenseTensor`` input with bosonic indices, ``ctm_tensor_c4v`` warns, or
+  raises ``RuntimeError`` with ``strict=True``, when both stages of a check
+  fail:
+  1. **The corner pairs.** Every eigenvalue pair cancels to 1e-8 relative at
+     an even kept dimension, or to 5e-2 at an odd one. At even chi the pairs
+     are exact (at most 1.5e-15 on D=3 seeds 7 and 17). At odd chi the cut
+     keeps one eigenvalue of a pair and drops its partner, and every pair
+     splits a little: 8.3e-5 to 6.9e-3 on the same seeds at chi 5 to 15.
+  2. **The general CTM breaks C4.** Pairing alone is not proof. D=2 seed 31
+     (pair defect 3.5e-10 at chi=12) and D=3 seed 43 (5.0e-16 at chi=6) pair
+     with E_h = E_v, and the C4v energy is right. So the check runs
+     ``ctm_tensor`` with the same ``chi``, ``max_iter`` and ``conv_tol``, and
+     requires its horizontal and vertical bond RDMs to differ by more than
+     1e-6. Measured: 5.7e-2 and 2.6e-2 on seeds 7 and 17, and at most 7.7e-10
+     on the C4-symmetric states that pass stage 1 (the largest is an
+     unconverged general run).
+
+  Measured on random C4v states at conv_tol=1e-10 (D=2 seeds 7 to 37, D=3
+  seeds 7 to 53, odd chi 3 to 15, and some even chi): the check fires on all
+  16 C4-breaking cases (seeds 7 and 17 at chi 5, 6, 7, 9, 11, 12, 13, 15) and
+  on none of the 30 C4-symmetric cases that pass stage 1. Stage 2 costs one
+  general CTM run, and only states that pass stage 1 pay it. A general fixed
+  point that breaks C4 while the C4v corner does not pair is not detected
+  (D=3 seed 37 at chi=7, pair defect 0.11). Charged, self-dual
+  ``SymmetricTensor`` and fermionic input is not checked.
 
 **Charged input.** A bosonic ``SymmetricTensor`` is C4v input only when its
 four faces carry the same flow-weighted charge at each position: ``u``, ``l``

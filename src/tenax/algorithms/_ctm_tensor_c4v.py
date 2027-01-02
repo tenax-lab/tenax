@@ -302,16 +302,38 @@ def _check_c4v_faces(A: SymmetricTensor) -> None:
         )
 
 
-#: The C4 check (#833) fails when the C4v corner's eigenvalues pair as
-#: (+lambda, -lambda) to this relative precision.  Measured at conv_tol=1e-10
-#: on random C4v states: the pair defect (see ``_corner_pair_defect``) is at
-#: most 6e-16 on the two D=3 seeds whose general fixed point breaks C4 (seeds
-#: 7 and 17, at chi 6, 12 and 16), and at least 0.16 on every other case
-#: (four D=3 seeds at chi 6/12/16, six D=2 seeds at chi=8, a near-product
-#: D=2 state at chi=4).  Not at odd chi: there the same two seeds give
-#: 1.3e-4 to 8.0e-4 (chi 11 and 13), so the check is silent; the other cases
-#: give at least 0.24 (D=3 at chi 11/13, D=2 at chi 7).
+#: First stage of the C4 check (#833, #1284): the C4v corner's eigenvalues
+#: pair as (+lambda, -lambda) to this relative precision (the pair defect, see
+#: ``_corner_pair_defect``).  When the general CTM's fixed point breaks C4, the
+#: C4v env is an equal superposition of the two broken envs, and its corner
+#: spectrum is the general corner's, doubled with opposite signs (D=3 seed 7,
+#: chi=12: C4v |eigenvalues| 1, 1, 0.3215, 0.3215, ...; general singular
+#: values 1, 0.3217, ...).  At an even kept dimension the pairs are exact: at
+#: most 1.5e-15 on D=3 seeds 7 and 17 at chi 6, 8, 10, 12.  At an odd kept
+#: dimension the cut keeps one eigenvalue of a pair and drops its partner
+#: (seed 7, chi=11: the last eigenvalue, 0.106, is the 6th pair of chi=12,
+#: 0.1096), and the fixed point that comes out has every pair split a
+#: little: 8.3e-5 to 6.9e-3 on the same two seeds at chi 5 to 15 (largest at
+#: chi=5), hence the looser ``_C4_PAIR_TOL_ODD``.
+#:
+#: Pairing alone does not prove C4 breaking.  Some C4-symmetric states pair
+#: too: D=2 seed 31 (3.5e-10 to 5.8e-10 at chi 4 to 12; its general corner is
+#: doubly degenerate as well) and D=3 seed 43 (5.0e-16 at chi=6) passed the
+#: 1e-8 tolerance before #1284, and D=2 seeds 17, 31, 37 and D=3 seeds 37, 43
+#: give 2.0e-5 to 2.0e-2 at odd chi.  So a corner that passes this stage
+#: goes to the second stage, ``_C4_BOND_TOL``.  Every other random C4v state
+#: tried has a pair defect of at least 0.11.
 _C4_PAIR_TOL = 1e-8
+_C4_PAIR_TOL_ODD = 5e-2
+
+#: Second stage of the C4 check (#1284): the general CTM breaks C4 if its
+#: horizontal and vertical bond RDMs, each normalised to unit trace, differ
+#: by more than this in max-abs entry.  Measured at conv_tol=1e-10: 5.7e-2
+#: (D=3 seed 7) and 2.6e-2 (seed 17) at every chi from 5 to 15; at most
+#: 1.0e-11 on the C4-symmetric states that pass the first stage, except
+#: D=2 seed 17 at chi 11 to 15, where the general CTM does not converge in
+#: 1000 sweeps (7.7e-10 at chi=11).
+_C4_BOND_TOL = 1e-6
 
 
 def _corner_pair_defect(C: Tensor) -> float:
@@ -341,6 +363,36 @@ def _corner_pair_defect(C: Tensor) -> float:
     neg = np.pad(neg, (0, m - len(neg)))
     diff = np.abs(pos - neg)
     return float(np.max(diff)) / top if diff.size else float("inf")
+
+
+def _general_bond_asymmetry(
+    A: Tensor, chi: int, max_iter: int, conv_tol: float
+) -> tuple[float, bool]:
+    """Run the general CTM on ``A``; return ``(max |rho_h - rho_v|, converged)``.
+
+    ``rho_h`` and ``rho_v`` are the horizontal (2x1) and vertical (1x2) bond
+    RDMs of the general env, each normalised to unit trace.  On a C4v state a
+    C4-symmetric env gives equal RDMs; a C4-breaking fixed point
+    (``E_h != E_v``) does not (#833, #1284).
+    """
+    from tenax.algorithms._ctm_tensor_convergence import ctm_tensor
+    from tenax.algorithms._ctm_tensor_energy import _rdm1x2_tensor, _rdm2x1_tensor
+
+    # The caller reports the convergence itself; the general CTM's own
+    # warnings would name a function the user did not call.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        env, _, info = ctm_tensor(
+            A, chi=chi, max_iter=max_iter, conv_tol=conv_tol, return_meta=True
+        )
+    rho_h = np.asarray(_rdm2x1_tensor(A, env))
+    rho_v = np.asarray(_rdm1x2_tensor(A, env))
+    d = rho_h.shape[0]
+    rho_h = rho_h.reshape(d * d, d * d)
+    rho_v = rho_v.reshape(d * d, d * d)
+    rho_h = rho_h / np.trace(rho_h)
+    rho_v = rho_v / np.trace(rho_v)
+    return float(np.max(np.abs(rho_h - rho_v))), bool(info.converged)
 
 
 def ctm_tensor_c4v(
@@ -394,19 +446,30 @@ def ctm_tensor_c4v(
         strict:            If true, raise ``RuntimeError`` instead of a
                            ``UserWarning`` when the C4 check fails.
 
-    **C4 check (#833).**  The C4v sweep can only reach a C4v-symmetric
+    **C4 check (#833, #1284).**  The C4v sweep can only reach a C4v-symmetric
     environment.  On some states the general CTM's fixed point breaks the C4
     rotation (``E_h != E_v``).  The C4v sweep then converges to an equal
-    superposition of the two broken environments: its corner eigenvalues come
-    in exact (+l, -l) pairs, so chi holds only chi/2 distinct values, and the
-    energy differs from the general CTM's (7.6e-4 relative on a random D=3
-    state at chi=12).  So, on ``DenseTensor`` input with bosonic indices, the
-    function warns, or raises with ``strict=True``, when every eigenvalue pair
-    of the returned corner cancels to ``1e-8`` relative.  The returned
-    environment is the C4v one in both cases.  At odd ``chi`` the pairs do not
-    cancel to that precision (1.3e-4 to 8.0e-4 on the two measured states),
-    so the check does not fire there.  Compare with
-    :func:`ctm_tensor` on the same ``A``.  Other input (charged, self-dual
+    superposition of the two broken environments, whose energy differs from
+    the general CTM's (7.6e-4 relative on a random D=3 state at chi=12).  On
+    ``DenseTensor`` input with bosonic indices the function checks for this
+    in two stages, and warns, or raises with ``strict=True``, only if both
+    fail:
+
+    1. The returned corner's eigenvalues come in (+l, -l) pairs, the tell of
+       the superposition: to ``1e-8`` relative at an even kept dimension,
+       where the pairs are exact, and to ``5e-2`` at an odd one, where the
+       cut drops one eigenvalue of a pair and the pairs split by up to
+       6.9e-3 on the measured states.
+    2. Pairing alone is not proof: some C4-symmetric states pair as well.  So
+       the function then runs :func:`ctm_tensor` on ``A`` (same ``chi``,
+       ``max_iter`` and ``conv_tol``) and compares its horizontal and
+       vertical bond RDMs; they must differ by more than ``1e-6``.  This
+       stage costs one general CTM run, and only states that pass stage 1
+       pay it.
+
+    The returned environment is the C4v one in all cases.  A general fixed
+    point that breaks C4 while the C4v corner does not pair is not detected
+    (D=3 seed 37 at chi=7).  Other input (charged, self-dual
     ``SymmetricTensor``, fermionic) is not checked.
 
     Returns:
@@ -483,18 +546,25 @@ def ctm_tensor_c4v(
     env = _c4v_to_full_env(C, T)
     if isinstance(A, DenseTensor) and not A.indices[0].symmetry.is_fermionic:
         defect = _corner_pair_defect(C)
-        if defect < _C4_PAIR_TOL:
-            msg = (
-                "ctm_tensor_c4v: the C4v corner's eigenvalues come in exact "
-                f"(+l, -l) pairs (pair defect {defect:.1e}; C4v loop "
-                f"{'converged' if converged else 'NOT converged'} after "
-                f"{n_sweeps} sweeps). This is the sign of a general CTM fixed "
-                "point that breaks the C4 rotation (E_h != E_v), which a C4v "
-                "environment cannot represent: the C4v env is an equal "
-                "superposition of the two broken ones, and its energy differs "
-                "from that of ctm_tensor(A, ...) (#833)."
-            )
-            if strict:
-                raise RuntimeError(msg)
-            warnings.warn(msg, UserWarning, stacklevel=2)
+        # The pairing is exact at an even kept dimension only (#1284).
+        odd = C.todense().shape[0] % 2 == 1
+        if defect < (_C4_PAIR_TOL_ODD if odd else _C4_PAIR_TOL):
+            asym, gen_converged = _general_bond_asymmetry(A, chi, max_iter, conv_tol)
+            if asym > _C4_BOND_TOL:
+                msg = (
+                    "ctm_tensor_c4v: the general CTM fixed point breaks the C4 "
+                    "rotation (E_h != E_v): its horizontal and vertical bond "
+                    f"RDMs differ by {asym:.1e} (general CTM "
+                    f"{'converged' if gen_converged else 'NOT converged'}), and "
+                    "the C4v corner's eigenvalues come in (+l, -l) pairs (pair "
+                    f"defect {defect:.1e}; C4v loop "
+                    f"{'converged' if converged else 'NOT converged'} after "
+                    f"{n_sweeps} sweeps). A C4v environment cannot represent "
+                    "that fixed point: the C4v env is an equal superposition of "
+                    "the two broken ones, and its energy differs from that of "
+                    "ctm_tensor(A, ...) (#833)."
+                )
+                if strict:
+                    raise RuntimeError(msg)
+                warnings.warn(msg, UserWarning, stacklevel=2)
     return env
