@@ -290,8 +290,8 @@ result = idmrg(W, config)
 
 - `trg()` / `hotrg()` / `gilt_tnr()` return `ln(Z)/N`; the free energy is
   `-trg(...) / beta` (which is what `ising_free_energy_exact` returns).
-- Near criticality, increase `max_bond_dim` (32–64). If the error stops
-  shrinking with χ, plain TRG has hit its CDL plateau — use `gilt_tnr`.
+- Near criticality, increase `max_bond_dim` (32–64), or use `gilt_tnr` or
+  `hotrg` with `isometry="eigh"` for a smaller error at the same χ.
 - Ensure enough RG steps (20 steps = 2^20 sites).
 
 ### iPEPS

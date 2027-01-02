@@ -55,14 +55,16 @@ print(f"Exact f = {f_exact:.8f}")
 
 ## TRG vs HOTRG
 
-At the same bond dimension, HOTRG typically achieves better accuracy because
-the HOSVD-based isometries account for the full tensor environment rather than
-a single pairwise split.
+At the same bond dimension, HOTRG with `isometry="eigh"` is more accurate than
+TRG. With the default `isometry="svd"` it is less accurate (see
+[#1340](https://github.com/tenax-lab/tenax/issues/1340)). Relative error of
+$\ln Z/N$ for the 2D Ising model at $\beta_c$ after 20 steps:
 
-| Method | `max_bond_dim=16` relative error |
-|--------|----------------------------------|
-| TRG | ~1e-5 |
-| HOTRG | ~1e-7 |
+| Method | `max_bond_dim=8` | `max_bond_dim=16` |
+|--------|------------------|-------------------|
+| TRG | 7.0e-5 | 5.2e-6 |
+| HOTRG, `isometry="eigh"` | 1.4e-5 | 1.0e-6 |
+| HOTRG, `isometry="svd"` | 1.2e-3 | 5.6e-4 |
 
 The trade-off is that HOTRG is more expensive per step (additional SVDs for
 the environment tensor).
